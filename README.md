@@ -180,10 +180,10 @@ go test ./...
 | zcconfig | 99.5% |
 | zcdb     | 98.9% |
 | zchttp   | 99.7% |
-| zcmodel  | 98.3% |
+| zcmodel  | 98.2% |
 | zcquit   | 98.3% |
 
-> 语句覆盖率（2026-11-16 实测），运行 `go test ./... -cover` 复现（zcdb 集成测试在数据库可达时计入）。zcconfig 未覆盖语句仅剩 `config.go` 中 1 条不可达的 `return def`（`Config` 循环之后）；数值转换安全子集与 `.env` 原文存储均已由测试锁死。
+> 语句覆盖率（2026-11-29 实测），运行 `go test ./... -cover` 复现（zcdb 集成测试在数据库可达时计入）。zcconfig 未覆盖语句仅剩 `config.go` 中 1 条不可达的 `return def`（`Config` 循环之后）；数值转换安全子集与 `.env` 原文存储均已由测试锁死。
 
 本地准备 MySQL / PostgreSQL 测试环境：
 

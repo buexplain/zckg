@@ -1,6 +1,7 @@
 .idea
 .qoder
 .dsh
+/review/
 
 # Go 覆盖率产物
 coverage.out
