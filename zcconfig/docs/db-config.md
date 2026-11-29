@@ -8,7 +8,7 @@
 |---|---|---|
 | `Driver` | string | 实际的 `database/sql` 驱动注册名（如 `mysql`/`postgres`/`sqlite`）；仅用于选择 DSN 格式，**大小写敏感** |
 | `Dialect` | string | 仅在 `Driver` 为空时回退用于选择格式；不回填 `Driver` |
-| `Host` | string | 主机名或 IP |
+| `Host` | string | 主机名或 IP；MySQL 的 IPv6 接受 `::1` 与 `[::1]` 两种形态 |
 | `Port` | int | 端口（MySQL 默认 3306、PostgreSQL 默认 5432；本结构不做默认值填充） |
 | `Username` | string | 登录用户名；MySQL 不能含 `:`（见下） |
 | `Password` | string | 登录密码；MySQL 按原文输出，不做 URL 转义 |
@@ -44,6 +44,7 @@ mysql                   → user:pass@tcp(host:port)/db?charset=...&parseTime=tr
 
 | 项 | 规则 |
 |---|---|
+| `Host` | 主机名、IPv4 或 IPv6；IPv6 接受 `::1` 与 `[::1]` 两种形态，统一经 `net.JoinHostPort` 生成 `[::1]:3306` 形式 |
 | `Charset` | 为空 → `utf8mb4`；原样拼接，不能含 `&`/`?`/`=`/`/`；逗号用于驱动支持的候选字符集列表 |
 | `Loc` | 为空 → `Local`；用 `url.QueryEscape` 转义一次，传原始时区名（如 `Asia/Shanghai`），不要预编码 |
 | `Database` | 用 `url.PathEscape` 转义一次；字面库名 `a%2Fb` 会被转义成 `a%252Fb`，驱动解码后仍是 `a%2Fb` |

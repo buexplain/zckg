@@ -2,7 +2,9 @@ package zcconfig
 
 import (
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -50,7 +52,7 @@ import (
 type DBConfig struct {
 	Driver   string          // 调用方实际使用的 database/sql 驱动注册名；DSN 格式别名不代表已注册该驱动
 	Dialect  string          // 数据库方言；仅在 Driver 为空时用于选择 DSN 格式，不回填 Driver
-	Host     string          // 数据库服务器地址，如 "127.0.0.1" 或 "db.example.com"
+	Host     string          // 数据库服务器地址，如 "127.0.0.1"、"db.example.com"、"::1" 或 "[::1]"
 	Port     int             // 数据库服务器端口，如 MySQL 默认 3306、PostgreSQL 默认 5432
 	Username string          // 数据库登录用户名；MySQL DSN 不支持含冒号的用户名，百分号转义不能解决此限制
 	Password string          // 数据库登录密码；MySQL 密码可含 @、:、/，按原文输出，不做 URL 转义
@@ -71,7 +73,8 @@ type DBConfig struct {
 //     （Database 使用 url.PathEscape，Loc 使用 url.QueryEscape，输入均为原文，不识别预编码；
 //     Charset 为合法字符集名或逗号分隔列表，原样输出，空时默认 "utf8mb4"；
 //     Loc 空时默认 "Local"，parseTime 恒为 true；用户名不能含冒号，密码可含 @、:、/，
-//     凭据不做 URL 转义，百分号转义不能用于表达用户名中的冒号）
+//     凭据不做 URL 转义，百分号转义不能用于表达用户名中的冒号；
+//     Host 为 IPv6 时接受 "::1" 与 "[::1]" 两种形态，经 net.JoinHostPort 生成地址）
 //   - postgres：host=... port=... user=... password=... dbname=... sslmode=disable
 //     （键值对格式；空值或含空白/单引号/反斜杠的值以单引号包裹并按 lib/pq 规则转义；
 //     host/port/user 恒输出，空 host/user 使用两个单引号表示；
@@ -128,8 +131,12 @@ func (d DBConfig) buildDSN(host string, port int, username, password string) str
 		if loc == "" {
 			loc = "Local"
 		}
-		return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=%s&parseTime=true&loc=%s",
-			username, password, host, port, url.PathEscape(d.Database), charset, url.QueryEscape(loc))
+		if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
+			host = host[1 : len(host)-1]
+		}
+		address := net.JoinHostPort(host, strconv.Itoa(port))
+		return fmt.Sprintf("%s:%s@tcp(%s)/%s?charset=%s&parseTime=true&loc=%s",
+			username, password, address, url.PathEscape(d.Database), charset, url.QueryEscape(loc))
 	default:
 		return ""
 	}
@@ -151,7 +158,7 @@ func escapePostgresValue(v string) string {
 // DBSlaveConfig 从库配置结构体，用于承载从库连接所需的各项参数。
 // 从库复用主库的 Database / Charset / Loc，因此不重复定义这几个字段。
 type DBSlaveConfig struct {
-	Host     string // 数据库服务器地址，如 "127.0.0.1" 或 "db.example.com"
+	Host     string // 数据库服务器地址，如 "127.0.0.1"、"db.example.com"、"::1" 或 "[::1]"
 	Port     int    // 数据库服务器端口，如 MySQL 默认 3306、PostgreSQL 默认 5432
 	Username string // 数据库登录用户名；MySQL DSN 不支持含冒号的用户名，百分号转义不能解决此限制
 	Password string // 数据库登录密码；MySQL 密码可含 @、:、/，按原文输出，不做 URL 转义

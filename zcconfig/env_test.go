@@ -343,26 +343,37 @@ func TestLoadEnv_LineLimitBoundary(t *testing.T) {
 	}
 }
 
-// ZCC-04：加载失败不污染已有数据：先加载合法文件，再加载超限行文件失败后，
-// 先前 key 仍可读，失败文件的局部解析结果不得泄漏
+// ZCC-04：加载失败不污染已有数据：失败文件在超限行前包含会覆盖旧 key 和新增 key 的有效行，
+// 失败后旧值不得改变、新 key 与超限行 key 均不得泄漏，锁死整文件解析成功后才合并的原子性。
 func TestLoadEnv_FailureDoesNotPollute(t *testing.T) {
 	resetForTest(t)
-	goodPath := writeTestFile(t, "GOOD_KEY=good_value\n")
+	goodPath := writeTestFile(t, "GOOD_KEY=good_value\nOLD_KEY=old\n")
 	if err := LoadEnv(goodPath); err != nil {
 		t.Fatalf("LoadEnv 合法文件失败: %v", err)
 	}
 
 	longVal := strings.Repeat("a", 1024*1024+1)
-	badPath := writeTestFile(t, "BAD_KEY="+longVal+"\n")
-	if err := LoadEnv(badPath); err == nil {
+	badPath := writeTestFile(t, "OLD_KEY=changed\nNEW_BEFORE_ERROR=must_not_leak\nBAD_KEY="+longVal+"\n")
+	err := LoadEnv(badPath)
+	if err == nil {
 		t.Fatalf("LoadEnv 超限行文件期望返回错误")
 	}
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("期望 errors.Is(err, bufio.ErrTooLong)，实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), badPath) {
+		t.Errorf("错误信息期望包含文件路径 %q，实际 %q", badPath, err.Error())
+	}
 
-	// 先前加载的 key 完好
 	if v := Env("GOOD_KEY", "fallback"); v != "good_value" {
 		t.Errorf("加载失败后期望先前 key 仍可读 'good_value'，实际 %q", v)
 	}
-	// 失败文件的局部解析结果不得泄漏
+	if v := Env("OLD_KEY", "fallback"); v != "old" {
+		t.Errorf("加载失败后期望旧值保持 'old'，实际 %q", v)
+	}
+	if v := Env("NEW_BEFORE_ERROR", "fallback"); v != "fallback" {
+		t.Errorf("加载失败后期望超限前的有效新 key 不泄漏，实际 %q", v)
+	}
 	if v := Env("BAD_KEY", "fallback"); v != "fallback" {
 		t.Errorf("加载失败后期望 BAD_KEY 回退默认值，实际 %q", v)
 	}

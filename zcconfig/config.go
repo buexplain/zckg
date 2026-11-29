@@ -85,7 +85,7 @@ func mergeMap(dst, src map[string]any) {
 //   - key 存在但值无法转换为 T 时 panic(*TypeMismatchError)，消息携带 key、期望类型与实际类型；
 //   - 路径中间层的值存在但不是 map[string]any 时同样 panic(*TypeMismatchError)，
 //     期望类型记为 map[string]any，key 为调用方传入的完整 key；
-//   - 存储值为 nil 视为未配置，返回默认值 def，不 panic。
+//   - 存储值为 nil（含类型化 nil map）视为未配置，返回默认值 def，不 panic。
 func Config[T any](key string, def T) T {
 	configMu.RLock()
 	defer configMu.RUnlock()

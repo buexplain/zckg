@@ -4,10 +4,10 @@
 
 ```text
 func cast[T any](v any, def T) (T, bool)             // bool=false 表示未命中
-func castOrPanic[T any](key string, v any, def T) T  // nil → def；未命中 → panic(*TypeMismatchError)
+func castOrPanic[T any](key string, v any, def T) T  // nil / 类型化 nil map → def；未命中 → panic(*TypeMismatchError)
 ```
 
-`cast` 只做判定与转换，不决定「失败怎么办」；`Env` / `Config` 通过 `castOrPanic` 把未命中升级为 panic（见 [errors.md](errors.md)）。
+`cast` 只做判定与转换，不决定「失败怎么办」；`Env` / `Config` 通过 `castOrPanic` 把未命中升级为 panic（见 [errors.md](errors.md)）。`castOrPanic` 在调用 `cast` 前将 nil 与类型化 nil map 都视为未配置；该例外不扩展到类型化 nil slice、指针等其他类型。
 
 ## 判定树（10 步）
 
@@ -143,7 +143,7 @@ flowchart TD
 | 判定树与字符串解析 | `cast.go:cast` |
 | 数值 → bool / string / Duration 防护 | `cast.go:cast` |
 | 数值族判定与位宽规则 | `cast.go:isNumericFamilyKind`、`cast.go:numericFamily`、`cast.go:allowNumericConvert` |
-| 失败升级为 panic、nil → def | `cast.go:castOrPanic` |
+| 失败升级为 panic、nil / 类型化 nil map → def | `cast.go:castOrPanic` |
 
 ## 代码与测试锚点
 

@@ -151,10 +151,14 @@ func cast[T any](v any, def T) (T, bool) {
 }
 
 // castOrPanic 是 Env / Config 共用的取值策略：仅在 key 存在时调用。
-// nil 源值视为“无值”，返回默认值 def；转换失败 panic(*TypeMismatchError)，
+// nil 与类型化 nil map 源值视为“无值”，返回默认值 def；转换失败 panic(*TypeMismatchError)，
 // 携带 key、目标类型 T 与实际类型，便于启动阶段立即暴露配置错误。
+// 类型化 nil slice、指针等仍按既有转换规则处理，不扩大未配置语义。
 func castOrPanic[T any](key string, v any, def T) T {
 	if v == nil {
+		return def
+	}
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Map && rv.IsNil() {
 		return def
 	}
 	val, ok := cast(v, def)

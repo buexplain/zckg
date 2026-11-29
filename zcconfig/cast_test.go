@@ -122,13 +122,23 @@ func TestCast_NilNotConvertible(t *testing.T) {
 	}
 }
 
-// TestCastOrPanic_NilReturnsDefault 验证 key 存在但值为 nil 时按缺省处理：返回 def，不 panic。
+// TestCastOrPanic_NilReturnsDefault 验证 key 存在但值为 nil 或类型化 nil map 时按缺省处理：
+// map 与非 map 目标均返回 def，不 panic，也不把 nil map 当作已配置值直接返回。
 func TestCastOrPanic_NilReturnsDefault(t *testing.T) {
 	if got := castOrPanic("NIL_STRING", nil, "fallback"); got != "fallback" {
 		t.Errorf("nil -> string 期望 fallback，实际 %q", got)
 	}
 	if got := castOrPanic("NIL_INT", nil, 42); got != 42 {
 		t.Errorf("nil -> int 期望 42，实际 %d", got)
+	}
+
+	var nilMap map[string]any
+	defMap := map[string]any{"fallback": true}
+	if got := castOrPanic("NIL_MAP", nilMap, defMap); !reflect.DeepEqual(got, defMap) || got == nil {
+		t.Errorf("类型化 nil map -> map 期望非 nil 默认值 %#v，实际 %#v", defMap, got)
+	}
+	if got := castOrPanic("NIL_MAP_STRING", nilMap, "fallback"); got != "fallback" {
+		t.Errorf("类型化 nil map -> string 期望 fallback，实际 %q", got)
 	}
 }
 

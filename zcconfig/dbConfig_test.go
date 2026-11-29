@@ -3,6 +3,7 @@ package zcconfig
 import (
 	"database/sql"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"reflect"
@@ -428,8 +429,46 @@ func TestDBConfig_PostgresDSNRoundTrip(t *testing.T) {
 	}
 }
 
-// TestDBConfig_MySQLDSNRoundTrip 验证原始库名和常见时区经 mysql 回读保持原值，主从共享库名及时区且保留各自凭据，不连接数据库。
+// TestDBConfig_MySQLDSNRoundTrip 验证主从主机、原始库名和常见时区经 mysql 回读保持原值，
+// IPv6 接受原始与完整方括号两种形态，且经 net.SplitHostPort 分离后端口不被并入主机，不连接数据库。
 func TestDBConfig_MySQLDSNRoundTrip(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		host     string
+		wantHost string
+	}{
+		{"ipv4", "127.0.0.1", "127.0.0.1"},
+		{"domain", "db.example.com", "db.example.com"},
+		{"ipv6", "::1", "::1"},
+		{"ipv6_brackets", "[::1]", "::1"},
+		{"ipv6_zone", "fe80::1%lo0", "fe80::1%lo0"},
+		{"ipv6_zone_brackets", "[fe80::1%lo0]", "fe80::1%lo0"},
+	} {
+		t.Run("host/"+tt.name, func(t *testing.T) {
+			cfg := DBConfig{
+				Driver: "mysql", Host: tt.host, Port: 3307,
+				Username: "master", Database: "app",
+				Slaves: []DBSlaveConfig{{Host: tt.host, Port: 3308, Username: "reader"}},
+			}
+			checkDBConfigDSNs(t, cfg, func(t *testing.T, dsn string, endpoint DBSlaveConfig) {
+				got, err := mysql.ParseDSN(dsn)
+				if err != nil {
+					t.Fatalf("mysql.ParseDSN(%q): %v", dsn, err)
+				}
+				host, port, err := net.SplitHostPort(got.Addr)
+				if err != nil {
+					t.Fatalf("net.SplitHostPort(%q): %v；DSN=%q", got.Addr, err, dsn)
+				}
+				wantPort := fmt.Sprintf("%d", endpoint.Port)
+				if host != tt.wantHost || port != wantPort {
+					t.Errorf("地址期望 host=%q port=%q，实际 host=%q port=%q；DSN=%q", tt.wantHost, wantPort, host, port, dsn)
+				}
+				if wantAddr := net.JoinHostPort(tt.wantHost, wantPort); got.Addr != wantAddr {
+					t.Errorf("Addr 期望 %q，实际 %q；DSN=%q", wantAddr, got.Addr, dsn)
+				}
+			})
+		})
+	}
 	for _, database := range []struct{ name, value string }{
 		{"plain", "app"}, {"empty", ""}, {"question", "a?b"}, {"percent", "a%b"},
 		{"ampersand", "a&b"}, {"equals", "a=b"}, {"slash", "a/b"},
@@ -459,7 +498,7 @@ func TestDBConfig_MySQLDSNRoundTrip(t *testing.T) {
 					for _, field := range []struct{ name, got, want string }{
 						{"DBName", got.DBName, database.value}, {"Loc", got.Loc.String(), loc.want},
 						{"User", got.User, endpoint.Username}, {"Passwd", got.Passwd, endpoint.Password},
-						{"Net", got.Net, "tcp"}, {"Addr", got.Addr, fmt.Sprintf("%s:%d", endpoint.Host, endpoint.Port)},
+						{"Net", got.Net, "tcp"}, {"Addr", got.Addr, net.JoinHostPort(endpoint.Host, fmt.Sprintf("%d", endpoint.Port))},
 					} {
 						if field.got != field.want {
 							t.Errorf("%s 期望 %q，实际 %q；DSN=%q", field.name, field.want, field.got, dsn)

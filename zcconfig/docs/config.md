@@ -101,7 +101,7 @@ configMu   sync.RWMutex     // Register 写 Lock；Config / ConfigAll 读 RLock
 3. 任一层不存在 → 返回 `def`；
 4. 到达最后一段 → `castOrPanic(key, 值, def)`；
 5. 中间层存在但**不是** `map[string]any`：
-   - 值为 nil → 返回 `def`（视为未配置）；
+   - 值为 nil（含类型化 nil map）→ 返回 `def`（视为未配置）；
    - 否则 panic `*TypeMismatchError`，`Expected=map[string]any`、`Actual=实际类型`。
 
 **路径边界（重要）**
@@ -116,7 +116,7 @@ configMu   sync.RWMutex     // Register 写 Lock；Config / ConfigAll 读 RLock
 | 情况 | 行为 |
 |---|---|
 | 任一层级缺失 | 返回 `def` |
-| 中间层或叶子值为 nil | 返回 `def` |
+| 中间层或叶子值为 nil（含类型化 nil map） | 返回 `def` |
 | 叶子存在且可转换 | 返回转换结果 |
 | 叶子存在但转换失败 | panic |
 | 中间层存在但不是 map | panic（Expected 记为 `map[string]any`） |

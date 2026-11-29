@@ -120,8 +120,8 @@ func TestConfig_TypeMismatchPanics(t *testing.T) {
 	})
 }
 
-// TestConfig_NilValueReturnsDefault 验证存储值为 nil 视为未配置：
-// 叶子节点与路径中途节点均返回 def，不 panic。
+// TestConfig_NilValueReturnsDefault 验证存储值为 nil 或类型化 nil map 视为未配置：
+// 叶子节点与路径中途节点均返回 def，不 panic；nil map 叶子对 map 与非 map 目标采用同一规则。
 func TestConfig_NilValueReturnsDefault(t *testing.T) {
 	resetForTest(t)
 	Register("app", func() map[string]any {
@@ -133,6 +133,32 @@ func TestConfig_NilValueReturnsDefault(t *testing.T) {
 	if got := Config("app.child.sub", "def"); got != "def" {
 		t.Errorf("nil 中间节点期望默认值 def，实际 %q", got)
 	}
+
+	t.Run("typed_nil_map_leaf_map_target", func(t *testing.T) {
+		resetForTest(t)
+		var nilMap map[string]any
+		Register("app", func() map[string]any { return map[string]any{"leaf": nilMap} })
+		def := map[string]any{"fallback": true}
+		if got := Config("app.leaf", def); !reflect.DeepEqual(got, def) || got == nil {
+			t.Errorf("nil map 叶子期望非 nil 默认值 %#v，实际 %#v", def, got)
+		}
+	})
+	t.Run("typed_nil_map_leaf_scalar_target", func(t *testing.T) {
+		resetForTest(t)
+		var nilMap map[string]any
+		Register("app", func() map[string]any { return map[string]any{"leaf": nilMap} })
+		if got := Config("app.leaf", "def"); got != "def" {
+			t.Errorf("nil map 叶子读取 string 期望默认值 def，实际 %q", got)
+		}
+	})
+	t.Run("typed_nil_map_intermediate", func(t *testing.T) {
+		resetForTest(t)
+		var nilMap map[string]any
+		Register("app", func() map[string]any { return map[string]any{"child": nilMap} })
+		if got := Config("app.child.sub", "def"); got != "def" {
+			t.Errorf("nil map 中间节点期望默认值 def，实际 %q", got)
+		}
+	})
 }
 
 // TestConfig_DotSeparatorNotEscapable 锁死 "." 是唯一层级分隔符且不可转义：
