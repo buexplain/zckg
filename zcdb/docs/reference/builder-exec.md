@@ -410,7 +410,7 @@ func example() {
 
 - 绑定顺序：MySQL/SQLite 按 JOIN 逐项收集（派生表子查询 → 嵌套 join 组 → ON），最后 WHERE；PostgreSQL 先全部派生表子查询（JOIN 顺序），再全部 ON 条件（嵌套组在前、自身条件在后），最后 WHERE。完整规则见 [builder-compile](../reference/builder-compile.md)。
 - ORDER BY/LIMIT：MySQL `DeleteJoin` 与 PG/SQLite 全部拒绝，详见下一节。
-- 破坏性保护：`Delete` 与 `DeleteJoin` 无有效限定时返回 `ErrDeleteWithoutWhere`；带条件 JOIN 本身可视为有效限定。契约见「破坏性操作保护」。
+- 破坏性保护：`Delete` 与 `DeleteJoin` 无有效限定时返回 `ErrDeleteWithoutWhere`；非 `LEFT JOIN` 子树中带条件 JOIN 本身可视为有效限定。契约见「破坏性操作保护」。
 - 返回/错误：受影响行数；`ErrDeleteWithJoin`、`ErrDeleteJoinNoJoin`、`ErrDeleteWithoutWhere`、`ErrWriteOrderLimitUnsupported`、`ErrEmptyTable`、`ErrCyclicQuery`、驱动错误。
 
 ## Truncate
@@ -460,7 +460,7 @@ SQLite 特殊处理：`DELETE FROM` 不会重置 AUTOINCREMENT 序列，`Truncat
 
 使用契约：
 
-- 确需全表更新/删除时显式调用 `Force()`；`Force()` 只跳过「无有效 WHERE」的判定，不改变 SQL、不跳过 `Delete` 的 JOIN 检查。
+- 确需全表更新/删除时显式调用 `Force()`；`Force()` 只跳过「无有效限定」的判定，不改变 SQL、不跳过 `Delete` 的 JOIN 检查。
 - `WhereRaw("1 = 1")` 这类非空原始条件按「依赖行数据」计为有效限定，是刻意保留的逃生口；仍建议显式 `Force()`，便于代码审查与检索。
 - **有效限定的具体判定**（WHERE 真值归约、空条件、EXISTS 的句法判定、哪些 JOIN 计入等）见 [safety](../concepts/safety.md)，本文不重复真值表。
 - 保护判定发生在对应 `ToXxx` 编译之前，前置顺序为：`Increment`/`Decrement` 先解析参数（`ErrIncrementColumns`）；随后统一返回 Builder 图错误（`b.err`/`ErrCyclicQuery`）；再执行 `Delete` 的 JOIN 检查（`ErrDeleteWithJoin`）与 `DeleteJoin` 的无 JOIN 检查（`ErrDeleteJoinNoJoin`）；最后才是无有效限定的保护判定。因此 `ErrUpdateWithoutWhere`/`ErrDeleteWithoutWhere` 可能先于 `ErrEmptyTable`、`ErrNoFields`、`ErrWriteOrderLimitUnsupported` 返回。

@@ -254,9 +254,9 @@ SELECT * FROM "users" WHERE "id" = ? LIMIT 1
 -- args: [1]
 ```
 
-### 第 5 步：更新（Update 必须带 WHERE）
+### 第 5 步：更新（Update 必须带有效限定）
 
-`Update` 只接受单个结构体或其指针，返回受影响行数。**没有有效 WHERE 时默认拒绝执行**，返回 `ErrUpdateWithoutWhere`；确需全表更新必须显式 `Force()` 或 `WhereRaw("1=1")`。
+`Update` 只接受单个结构体或其指针，返回受影响行数。**没有有效限定时默认拒绝执行**，返回 `ErrUpdateWithoutWhere`；确需全表更新应显式 `Force()`，不要用 `WhereRaw("1=1")` 伪装成行级限定。
 
 ```sql
 UPDATE "users" SET "age" = ? WHERE "id" = ?

@@ -53,13 +53,16 @@ func example() {
 
 ### JOIN 何时算限定
 
-- `Update`/`Increment`/`Decrement`/`DeleteJoin` 会真实编译 JOIN，带 ON 条件的 JOIN 计入有效限定；无条件 JOIN（笛卡尔积）不计入。
+- `Update`/`Increment`/`Decrement`/`DeleteJoin` 会真实编译 JOIN，非 `LEFT JOIN` 子树中带 ON 条件的 JOIN 计入有效限定；无条件 JOIN（笛卡尔积）不计入。
+- `LEFT JOIN` 会保留主表无匹配行，其自身 ON 及嵌套 JOIN 条件都不能保证排除这些行，因此整个 `LEFT JOIN` 子树不计入；兄弟 JOIN 中另有有效限定时仍可放行。
 - `Delete` 不编译 JOIN：只要 Builder 带 JOIN 就返回 `ErrDeleteWithJoin`，`Force()` 也不放行。按关联删除请用 `DeleteJoin` 或 `WhereInSub`。
-- JOIN 的 ON 条件里，空/纯空白 Raw 不产生条件，不计入；嵌套 join 组中的有效 ON 条件同样计入。
+- JOIN 的 ON 条件里，空/纯空白 Raw 不产生条件，不计入；非 `LEFT JOIN` 的嵌套 join 组中的有效 ON 条件同样计入。
+
+已有仅靠 `LEFT JOIN` 放行的写操作需要迁移：只处理匹配行时改用 `InnerJoin` 或补充真实 `WHERE`；确实需要全表写入时显式 `Force()`。该规则跨方言一致，因此 PostgreSQL/SQLite 中原本只影响匹配行的 `LEFT JOIN` 写操作也会被拒绝。
 
 ### Force
 
-`Force()` 仅跳过「无有效 WHERE」的保护判定，不改变 SQL、不跳过 JOIN 检查。推荐在代码审查/检索时把它当作显式的全表操作标记。
+`Force()` 仅跳过「无有效限定」的保护判定，不改变 SQL、不跳过 JOIN 检查。推荐在代码审查/检索时把它当作显式的全表操作标记。
 
 ## 写语句的 ORDER BY / LIMIT
 

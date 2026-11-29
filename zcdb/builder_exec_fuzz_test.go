@@ -18,19 +18,20 @@ type fuzzGuardUpdate struct {
 
 // FuzzDestructiveGuard 覆盖 Update/Increment/Decrement/Delete/DeleteJoin 的无 WHERE 保护：
 // op=0 Update、1 Delete、2 DeleteJoin、3 Increment、4 Decrement；whereFlags/joinFlags 选择条件形态，
-// force 控制显式放行。参考模型独立推导 where/join 是否构成有效限定。
+// joinType=0 INNER、1 LEFT、2 RIGHT，force 控制显式放行。参考模型独立推导 where/join 是否构成有效限定。
 // 普通 go test 只运行种子；探索命令：
 //
 //	go test ./zcdb -run '^$' -fuzz '^FuzzDestructiveGuard$' -fuzztime=30s
 func FuzzDestructiveGuard(f *testing.F) {
-	seeds := []struct {
+	type guardSeed struct {
 		op         uint8
 		force      bool
 		whereFlags uint8
 		joinFlags  uint8
 		operator   string
 		value      string
-	}{
+	}
+	seeds := []guardSeed{
 		{0, false, 0, 0, "=", "x"},       // Update 无任何条件 → 拒绝
 		{0, true, 0, 0, "=", "x"},        // Force 放行
 		{0, false, 1, 0, "=", "x"},       // 普通 WHERE 放行
@@ -55,27 +56,41 @@ func FuzzDestructiveGuard(f *testing.F) {
 		{0, false, 1, 0, "INVALID", "x"}, // 非法运算符，跳过判定
 	}
 	for _, seed := range seeds {
-		f.Add(seed.op, seed.force, seed.whereFlags, seed.joinFlags, seed.operator, seed.value)
+		f.Add(seed.op, seed.force, seed.whereFlags, seed.joinFlags, seed.operator, seed.value, uint8(0))
 	}
+	leftSeeds := []guardSeed{
+		{0, false, 0, 2, "=", "x"}, // LEFT JOIN 有效 ON 仍拒绝
+		{0, false, 1, 2, "=", "x"}, // LEFT JOIN + WHERE 放行
+		{0, true, 0, 2, "=", "x"},  // LEFT JOIN + Force 放行
+		{0, false, 0, 8, "=", "x"}, // LEFT JOIN 节点内嵌套有效 ON 仍拒绝
+		{2, false, 0, 2, "=", "x"}, // DeleteJoin LEFT JOIN 拒绝
+		{3, false, 0, 2, "=", "x"}, // Increment LEFT JOIN 拒绝
+		{4, false, 0, 2, "=", "x"}, // Decrement LEFT JOIN 拒绝
+	}
+	for _, seed := range leftSeeds {
+		f.Add(seed.op, seed.force, seed.whereFlags, seed.joinFlags, seed.operator, seed.value, uint8(1))
+	}
+	f.Add(uint8(0), false, uint8(0), uint8(2), "=", "x", uint8(2)) // RIGHT JOIN 保留原放行语义
 
-	f.Fuzz(func(t *testing.T, op uint8, force bool, whereFlags, joinFlags uint8, operator, value string) {
+	f.Fuzz(func(t *testing.T, op uint8, force bool, whereFlags, joinFlags uint8, operator, value string, joinType uint8) {
 		if len(operator) > 256 || len(value) > 4<<10 {
 			return
 		}
 		op %= 5
 		joinFlags &= 0x0F // 仅低 4 位有对应 JOIN 形态
-		builder := buildGuardFuzzBuilder(NewMySQLGrammar(), op, force, whereFlags, joinFlags, operator, value)
+		joinType %= 3
+		builder := buildGuardFuzzBuilder(NewMySQLGrammar(), op, force, whereFlags, joinFlags, operator, value, joinType)
 		if err := builder.validateWriteBuilder(); err != nil {
 			return
 		}
 
 		wantWhere := fuzzGuardWhereEffective(whereFlags)
-		wantJoin := fuzzGuardJoinEffective(joinFlags)
+		wantJoin := fuzzGuardJoinEffective(joinFlags) && joinType != 1
 		if got := builder.hasEffectiveWhere(); got != wantWhere {
 			t.Fatalf("op=%d whereFlags=%#x: hasEffectiveWhere=%v, want %v", op, whereFlags, got, wantWhere)
 		}
 		if got := builder.hasEffectiveJoin(); got != wantJoin {
-			t.Fatalf("op=%d joinFlags=%#x: hasEffectiveJoin=%v, want %v", op, joinFlags, got, wantJoin)
+			t.Fatalf("op=%d joinFlags=%#x joinType=%d: hasEffectiveJoin=%v, want %v", op, joinFlags, joinType, got, wantJoin)
 		}
 
 		ctx := context.Background()
@@ -150,7 +165,7 @@ func callGuardWithoutDAO(fn func() error) (err error) {
 
 // buildGuardFuzzBuilder 按 flag 组合 WHERE/JOIN 形态；DeleteJoin 在没有任何 join flag 时
 // 追加一个无条件 JOIN，保证进入“无有效 WHERE/JOIN”保护分支而非 ErrDeleteJoinNoJoin。
-func buildGuardFuzzBuilder(g Grammar, op uint8, force bool, whereFlags, joinFlags uint8, operator, value string) *Builder {
+func buildGuardFuzzBuilder(g Grammar, op uint8, force bool, whereFlags, joinFlags uint8, operator, value string, joinType uint8) *Builder {
 	builder := newTestBuilder(g, nil).Table("t")
 	if whereFlags&1 != 0 {
 		builder.Where("id", operator, value)
@@ -178,28 +193,38 @@ func buildGuardFuzzBuilder(g Grammar, op uint8, force bool, whereFlags, joinFlag
 	if whereFlags&128 != 0 {
 		builder.WhereRaw("1=1")
 	}
+	addJoin := func(callback func(*JoinBuilder)) {
+		switch joinType % 3 {
+		case 1:
+			builder.LeftJoinOn("j", callback)
+		case 2:
+			builder.RightJoinOn("j", callback)
+		default:
+			builder.JoinOn("j", callback)
+		}
+	}
 	if joinFlags&1 != 0 {
-		builder.JoinOn("j", func(*JoinBuilder) {})
+		addJoin(func(*JoinBuilder) {})
 	}
 	if joinFlags&2 != 0 {
-		builder.JoinOn("j", func(j *JoinBuilder) {
+		addJoin(func(j *JoinBuilder) {
 			j.On("j.id", "=", "t.id")
 		})
 	}
 	if joinFlags&4 != 0 {
-		builder.JoinOn("j", func(j *JoinBuilder) {
+		addJoin(func(j *JoinBuilder) {
 			j.JoinOn("k", func(*JoinBuilder) {})
 		})
 	}
 	if joinFlags&8 != 0 {
-		builder.JoinOn("j", func(j *JoinBuilder) {
+		addJoin(func(j *JoinBuilder) {
 			j.JoinOn("k", func(k *JoinBuilder) {
 				k.On("k.id", "=", "j.id")
 			})
 		})
 	}
 	if op == 2 && joinFlags == 0 {
-		builder.JoinOn("j", func(*JoinBuilder) {})
+		addJoin(func(*JoinBuilder) {})
 	}
 	if force {
 		builder.Force()

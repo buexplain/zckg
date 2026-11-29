@@ -139,6 +139,7 @@ func example() {
 
 - 其它错误：`ErrNotPointer`/`ErrNotStruct`（dest 非法）、编译错误、查询错误、`zcdb: cursor scan failed: %w`（行扫描失败）、批内行集错误。
 - 批内出错（连接中断、`ctx` 取消）会先取 `rows.Err()` 再上报，不会被当成「本批已读完」而静默截断；下一批的查询层报错是第二道上报通道。
+- 每批取得 rows 后注册 `defer rows.Close()`；消费者 panic 时先关闭当前批连接，再继续向上传播 panic。
 - 游标列值取自 `dest` 字段**扫描后**的值（已按字段类型转换过），不是驱动返回的原始值；因此下一批的绑定参数类型是结构体字段类型。
 - 只覆盖 `limit` 与 `orders`，**不重置 `offset`**：Builder 上已设置 `Offset` 时每批都会带同一个 OFFSET，分批迭代应避免混用。
 - 只支持单列游标；复合游标（如 `(created_at, id)`）需要自行用 `WhereRaw` 分页，不要交给 `CursorBy`。

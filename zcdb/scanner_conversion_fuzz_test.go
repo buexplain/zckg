@@ -46,6 +46,7 @@ var fuzzScanTargetTypes = []reflect.Type{
 	reflect.TypeOf((*string)(nil)),
 	reflect.TypeOf((*int64)(nil)),
 	reflect.TypeOf((*bool)(nil)),
+	reflect.TypeOf((*float32)(nil)),
 	reflect.TypeOf((*time.Time)(nil)),
 	reflect.TypeOf([]int(nil)),
 	reflect.TypeOf([]string(nil)),
@@ -77,7 +78,9 @@ func FuzzNullSafeFieldScan(f *testing.F) {
 		{1, `{"a":1,"b":"x"}`, 0, 0, 0, false},
 		{1, `[1,2]`, 0, 0, 0, false},
 		{1, "not-json", 0, 0, 0, false},
+		{1, "3.5e38", 0, 0, 0, false},
 		{2, "2026-10-17T12:00:00Z", 0, 0, 0, false},
+		{2, "3.5e38", 0, 0, 0, false},
 		{3, "", 300, 0, 0, false},
 		{4, "", 0, 5, 0, false},
 		{5, "", 0, 0, 1.5, false},
@@ -236,7 +239,7 @@ func fuzzScanConvertBytes(value []byte, target reflect.Type) (reflect.Value, err
 		}
 		return reflect.ValueOf(parsed).Convert(target), nil
 	case reflect.Float32, reflect.Float64:
-		parsed, err := strconv.ParseFloat(string(value), 64)
+		parsed, err := strconv.ParseFloat(string(value), target.Bits())
 		if err != nil {
 			return zero, ErrScanConvert
 		}

@@ -170,7 +170,7 @@ func (b *Builder) Update(ctx context.Context, data any) (int64, error) {
 	if err := b.validateWriteBuilder(); err != nil {
 		return 0, err
 	}
-	// 破坏性操作保护：无有效 WHERE/JOIN 限定条件时拒绝执行，需显式 Force() 或 WhereRaw("1=1")
+	// 破坏性操作保护：无有效 WHERE/JOIN 限定条件时拒绝执行，需显式 Force()
 	if !b.force && !b.hasEffectiveWhere() && !b.hasEffectiveJoin() {
 		return 0, ErrUpdateWithoutWhere
 	}
@@ -286,7 +286,7 @@ func (b *Builder) Delete(ctx context.Context) (int64, error) {
 	if len(b.joins) > 0 {
 		return 0, ErrDeleteWithJoin
 	}
-	// 破坏性操作保护：无有效 WHERE 限定条件时拒绝执行，需显式 Force() 或 WhereRaw("1=1")
+	// 破坏性操作保护：无有效 WHERE 限定条件时拒绝执行，需显式 Force()
 	if !b.force && !b.hasEffectiveWhere() {
 		return 0, ErrDeleteWithoutWhere
 	}
@@ -315,7 +315,7 @@ func (b *Builder) Delete(ctx context.Context) (int64, error) {
 //	// PG SQL:     DELETE FROM "users" USING "orders" WHERE ...
 //	// SQLite SQL: DELETE FROM "users" WHERE "id" IN (SELECT ...)
 //
-// 无有效 WHERE 条件时默认拒绝执行（同 Delete）；带条件的 JOIN 本身视为有效限定。
+// 无有效 WHERE 或可限定主表行的 JOIN 时默认拒绝执行（同 Delete）；LEFT JOIN 子树不计入。
 func (b *Builder) DeleteJoin(ctx context.Context) (int64, error) {
 	if err := b.validateWriteBuilder(); err != nil {
 		return 0, err
@@ -324,7 +324,7 @@ func (b *Builder) DeleteJoin(ctx context.Context) (int64, error) {
 	if len(b.joins) == 0 {
 		return 0, ErrDeleteJoinNoJoin
 	}
-	// 破坏性操作保护：DeleteJoin 真实编译 JOIN，带条件的 JOIN 计为有效限定
+	// 破坏性操作保护：DeleteJoin 真实编译 JOIN，非 LEFT JOIN 子树的有效 ON 计为有效限定
 	if !b.force && !b.hasEffectiveWhere() && !b.hasEffectiveJoin() {
 		return 0, ErrDeleteWithoutWhere
 	}
@@ -456,16 +456,20 @@ func orTruth(a, b whereTruth) whereTruth {
 }
 
 // hasEffectiveJoin 判断是否存在编译后能产生实际限定条件的 JOIN（含任意深度的嵌套 join 组）。
-// Update 系列与 DeleteJoin 会真实编译 JOIN，其 ON 条件同样限定操作范围，视为有效限定；
+// Update 系列与 DeleteJoin 会真实编译 JOIN，非 LEFT JOIN 的有效 ON 条件视为有效限定；
+// LEFT JOIN 会保留主表无匹配行，其自身 ON 与嵌套 JOIN 条件都不能保证排除这些行，整个子树不计入。
 // 无条件 JOIN 产生笛卡尔积，不视为限定。空 Raw（含纯空白）编译时不产生任何条件，不能计入；
 // 空列表 NOT IN 编译为 1 = 1，同样不收窄范围。普通 Delete 不编译 JOIN，不使用本判定。
 func (b *Builder) hasEffectiveJoin() bool {
 	return hasEffectiveJoinClauses(b.joins)
 }
 
-// hasEffectiveJoinClauses 递归检查 join 列表，任意层级存在有效 ON 条件即返回 true。
+// hasEffectiveJoinClauses 递归检查 join 列表；LEFT JOIN 子树整体跳过，其它 JOIN 的有效 ON 条件计入。
 func hasEffectiveJoinClauses(joins []JoinClause) bool {
 	for _, j := range joins {
+		if j.Type == JoinTypeLeft {
+			continue
+		}
 		if hasEffectiveJoinConditions(j.Conditions) || hasEffectiveJoinClauses(j.Joins) {
 			return true
 		}

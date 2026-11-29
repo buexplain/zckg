@@ -1,6 +1,7 @@
 package zcdb
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -457,6 +458,36 @@ func TestNullSafeFieldScan_Boundaries(t *testing.T) {
 			t.Errorf("string→*int64 失败: pi=%v err=%v", pi, err)
 		}
 	})
+}
+
+// TestNullSafeFieldScan_TextToFloat32Overflow 验证 string/[]byte 超出 float32 范围时返回 ErrScanConvert，且不写入目标。
+func TestNullSafeFieldScan_TextToFloat32Overflow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		src  any
+	}{
+		{"string", "3.5e38"},
+		{"bytes", []byte("3.5e38")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := float32(7.5)
+			if err := (&nullSafeField{field: reflect.ValueOf(&value).Elem()}).Scan(tc.src); !errors.Is(err, ErrScanConvert) {
+				t.Fatalf("float32 溢出应返回 ErrScanConvert，实际 err=%v", err)
+			}
+			if value != 7.5 {
+				t.Fatalf("转换失败后 float32 目标被写入: %v", value)
+			}
+
+			original := value
+			ptr := &original
+			if err := (&nullSafeField{field: reflect.ValueOf(&ptr).Elem()}).Scan(tc.src); !errors.Is(err, ErrScanConvert) {
+				t.Fatalf("*float32 溢出应返回 ErrScanConvert，实际 err=%v", err)
+			}
+			if ptr != &original || *ptr != 7.5 {
+				t.Fatalf("转换失败后 *float32 目标被写入: %v", ptr)
+			}
+		})
+	}
 }
 
 // TestFieldByIndexSafe_NilChain 边界固化：多级嵌入指针链遇 nil 中间节点时

@@ -281,7 +281,8 @@ func (n *nullSafeField) Scan(src any) error {
 			setFinalValue(reflect.ValueOf(u).Convert(targetType))
 			return nil
 		case reflect.Float32, reflect.Float64:
-			f, err := strconv.ParseFloat(string(val.Bytes()), 64)
+			// 按目标位宽解析，避免 float64 窄化成 float32 时溢出为 Inf
+			f, err := strconv.ParseFloat(string(val.Bytes()), targetType.Bits())
 			if err != nil {
 				return fmt.Errorf("%w: cannot convert %q to %s", ErrScanConvert, string(val.Bytes()), targetKind)
 			}
@@ -385,7 +386,8 @@ func (n *nullSafeField) Scan(src any) error {
 			setFinalValue(reflect.ValueOf(u).Convert(targetType))
 			return nil
 		case reflect.Float32, reflect.Float64:
-			f, err := strconv.ParseFloat(val.String(), 64)
+			// 按目标位宽解析，避免 float64 窄化成 float32 时溢出为 Inf
+			f, err := strconv.ParseFloat(val.String(), targetType.Bits())
 			if err != nil {
 				return fmt.Errorf("%w: cannot convert %q to %s", ErrScanConvert, val.String(), targetKind)
 			}

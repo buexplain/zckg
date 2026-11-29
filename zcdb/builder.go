@@ -127,7 +127,7 @@ func toUpperASCII(s string) string {
 
 // Force 标记允许执行无 WHERE 条件的 Delete/Update（全表操作）。
 // Update/Increment/Decrement/Delete/DeleteJoin 默认拒绝无 WHERE 条件，防止误操作清空/更新整张表；
-// 确需全表操作时显式调用 Force 表示已知意图，或使用 WhereRaw("1=1") 作为逃生口。
+// 确需全表操作时显式调用 Force 表示已知意图；不要用 WhereRaw("1=1") 伪装成行级限定。
 // 该标记仅影响执行层保护逻辑，不影响 SQL 编译结果；经 Clone 保留。
 //
 //	affected, err := db.Builder().Table("users").Force().Delete(ctx)

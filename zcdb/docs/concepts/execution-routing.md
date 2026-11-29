@@ -79,7 +79,7 @@ func example() {
 | `db.Query` 返回的 rows | 调用方负责 `Close` |
 | `ScanStruct` | 不关闭；`ScanStructClose` 关闭 |
 
-`Cursor` 在 `yield` 返回 false（`break`）时会 return，`defer rows.Close()` 生效；`CursorBy` 每批单独 `Close`，错误路径也会关闭。
+`Cursor` 在 `yield` 返回 false（`break`）时会 return，`defer rows.Close()` 生效；`CursorBy` 每批在独立函数作用域内 `defer rows.Close()`，正常结束、错误路径与消费者 panic 都会关闭当前批 rows，panic 继续向上传播。
 
 ## Pool 生命周期
 

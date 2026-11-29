@@ -159,6 +159,47 @@ func TestSQLiteInteg_CursorBy_Break(t *testing.T) {
 	}
 }
 
+// TestSQLiteInteg_CursorBy_ConsumerPanicReleasesConnection 验证消费者 panic 时 defer 关闭批次连接，后续查询可继续执行。
+func TestSQLiteInteg_CursorBy_ConsumerPanicReleasesConnection(t *testing.T) {
+	db := openSQLiteTestDB(t)
+	setupSQLiteUsersTable(t, db)
+
+	type row struct {
+		ID   int    `db:"id"`
+		Name string `db:"name"`
+	}
+	var user row
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		for err := range db.Builder().Table("users").Select("id", "name").CursorBy(ctx, &user, 2, "id") {
+			if err != nil {
+				t.Fatalf("CursorBy error: %v", err)
+			}
+			panic("cursor consumer panic")
+		}
+	}()
+	if recovered != "cursor consumer panic" {
+		t.Fatalf("消费者 panic 未继续传播: %v", recovered)
+	}
+	inUse := db.Pool().PickWriteDB().Stats().InUse
+	queryCtx, queryCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	count, queryErr := db.Builder().Table("users").Count(queryCtx)
+	queryCancel()
+	cancel()
+	if inUse != 0 {
+		t.Errorf("panic 后仍有 %d 个连接占用", inUse)
+	}
+	if queryErr != nil {
+		t.Errorf("panic 后后续查询应成功，实际 err=%v", queryErr)
+	}
+	if count != 5 {
+		t.Errorf("后续 Count 应为 5，实际 %d", count)
+	}
+}
+
 // TestSQLiteInteg_CursorBy_IgnoresOrderBy 验证 CursorBy 会忽略已设置的 ORDER BY。
 func TestSQLiteInteg_CursorBy_IgnoresOrderBy(t *testing.T) {
 	db := openSQLiteTestDB(t)

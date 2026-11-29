@@ -66,7 +66,7 @@ func example() {
 
 - `op` 非法时记录 `ErrInvalidOperator`，该 JOIN **不会追加**，后续链式调用可以继续但最终编译返回错误。
 - `RightJoin` 在 SQLite 3.39 以下不支持。框架编译层**不做版本检测**，直接输出 `RIGHT JOIN`，低版本 SQLite 在数据库层面报错。
-- `CrossJoin` 没有 ON 条件、没有绑定参数；它不构成写操作保护意义上的「有效限定」，而带 ON 条件的 JOIN 会被 `Update`/`Increment`/`Decrement`/`DeleteJoin` 计入限定条件（见 [safety](../concepts/safety.md)）。
+- `CrossJoin` 没有 ON 条件、没有绑定参数；它不构成写操作保护意义上的「有效限定」。非 `LEFT JOIN` 子树中带 ON 条件的 JOIN 会被 `Update`/`Increment`/`Decrement`/`DeleteJoin` 计入限定条件；`LEFT JOIN` 子树不计入（见 [safety](../concepts/safety.md)）。
 
 **说明**：多次调用按键入顺序累积。同一张表参与多次 JOIN 时需要自行给别名（`"orders as o"`），否则列引用会歧义。简写只覆盖单条件；多条件、值比较、NULL/IN/EXISTS 或括号分组请用下一节的回调入口。
 
@@ -644,7 +644,7 @@ func example() {
 
 - 单条件简写与 `JoinSub` 的 ON 只有列比较；值比较、NULL/IN/EXISTS 一律走 `JoinBuilder`。
 - `JoinBuilder` 没有 `WhereNotExists`、`WhereBetween`、`WhereLike`、空安全比较与 OR 版的 `WhereIn`；缺失能力用 `Raw` 表达。
-- 带 ON 条件的 JOIN 会计入 `Update`/`Increment`/`Decrement`/`DeleteJoin` 的有效限定判定；无条件 JOIN 不计入（见 [safety](../concepts/safety.md) 与 [builder-query](../reference/builder-query.md)）。
+- 非 `LEFT JOIN` 子树中带 ON 条件的 JOIN 会计入 `Update`/`Increment`/`Decrement`/`DeleteJoin` 的有效限定判定；无条件 JOIN 与整个 `LEFT JOIN` 子树不计入（见 [safety](../concepts/safety.md) 与 [builder-query](../reference/builder-query.md)）。
 
 ## 相关文档
 

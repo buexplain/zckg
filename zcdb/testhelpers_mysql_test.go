@@ -12,8 +12,11 @@ import (
 	"time"
 )
 
-// mysqlTestMasterDSN 集成测试共用的主库 DSN。
+// mysqlTestMasterDSN 不指定默认数据库，仅用于探测 MySQL 与创建测试库。
 const mysqlTestMasterDSN = "root:root@tcp(127.0.0.1:3306)/?charset=utf8mb4&parseTime=true&loc=Local"
+
+// mysqlTestDatabaseDSN 让测试池的每个物理连接都默认选中 zckg_test_integ。
+const mysqlTestDatabaseDSN = "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"
 
 // openMySQLCommentDAO 独立建连，不清理既有基线表；主从池连接同一测试库，供路由观测。
 // 默认探测 DSN 为 mysqlTestMasterDSN，不可达时 Skip；建连后的 DDL/构造错误均失败。
@@ -65,11 +68,11 @@ func requireMySQLAvailable(t *testing.T) {
 	}
 }
 
-// openMySQLTestDB 打开 MySQL 连接，自动创建测试数据库（若不存在），然后清理并重建 users/orders 相关表，保证测试隔离。
+// openMySQLTestDB 用无库名 DSN 探测并创建测试库，再以含库名 DSN 重建连接池，最后清理旧表。
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func openMySQLTestDB(t *testing.T) *DBDao {
 	t.Helper()
-	pool, err := NewPool(PoolConfig{
+	bootstrap, err := NewPool(PoolConfig{
 		DriverName: "mysql",
 		DSN:        mysqlTestMasterDSN,
 	})
@@ -77,26 +80,35 @@ func openMySQLTestDB(t *testing.T) *DBDao {
 		// 门控：MySQL 不可达时跳过而非失败，保证无数据库环境下 go test 不误报
 		t.Skipf("mysql unavailable, skipping integration test: %v", err)
 	}
+	if _, err := bootstrap.PickWriteDB().ExecContext(context.Background(), "CREATE DATABASE IF NOT EXISTS `zckg_test_integ` DEFAULT CHARACTER SET utf8mb4"); err != nil {
+		if closeErr := bootstrap.Close(); closeErr != nil {
+			t.Errorf("close mysql bootstrap pool after create failure: %v", closeErr)
+		}
+		t.Fatalf("failed to create database: %v", err)
+	}
+	if err := bootstrap.Close(); err != nil {
+		t.Fatalf("failed to close mysql bootstrap pool: %v", err)
+	}
+
+	pool, err := NewPool(PoolConfig{
+		DriverName: "mysql",
+		DSN:        mysqlTestDatabaseDSN,
+	})
+	if err != nil {
+		t.Fatalf("failed to open mysql test database after successful probe: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("close mysql test pool: %v", err)
+		}
+	})
 	dao, err := NewDBDao(pool, "mysql", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		slog.Default().Info("slow sql", "sql", sqlStr, "args", args)
 	}, "", testComment)
 	if err != nil {
 		t.Fatalf("failed to open mysql: %v", err)
 	}
-	if err := dao.Pool().Ping(context.Background()); err != nil {
-		t.Fatalf("failed to ping mysql: %v", err)
-	}
 
-	// 创建测试数据库（若不存在）并切换
-	_, err = dao.Exec(context.Background(), "CREATE DATABASE IF NOT EXISTS `zckg_test_integ` DEFAULT CHARACTER SET utf8mb4")
-	if err != nil {
-		t.Fatalf("failed to create database: %v", err)
-	}
-	_, err = dao.Exec(context.Background(), "USE `zckg_test_integ`")
-	if err != nil {
-		t.Fatalf("failed to use database: %v", err)
-	}
-	t.Cleanup(func() { _ = dao.Close() })
 	// 清理旧表
 	dropMySQLTables(t, dao)
 	return dao

@@ -1750,8 +1750,8 @@ func TestBug_HasEffectiveWhere(t *testing.T) {
 	}
 }
 
-// TestBug_HasEffectiveJoin 验证有效 JOIN 判定：空 Raw/空 NOT IN 不计入，
-// 正常 ON、空 IN（0 = 1）与任意层级嵌套 join 组的 ON 计入。
+// TestBug_HasEffectiveJoin 验证有效 JOIN 判定：LEFT JOIN 子树不计入，空 Raw/空 NOT IN 不计入，
+// 正常 ON、空 IN（0 = 1）与其它 JOIN 类型的任意层级嵌套 ON 计入。
 func TestBug_HasEffectiveJoin(t *testing.T) {
 	g := NewMySQLGrammar()
 	tests := []struct {
@@ -1796,6 +1796,34 @@ func TestBug_HasEffectiveJoin(t *testing.T) {
 				j.JoinOn("items", func(q *JoinBuilder) {})
 			})
 		}, false},
+		{"LEFT JOIN ON 不计入", func() *Builder {
+			return newTestBuilder(g, nil).Table("users").LeftJoin("orders", "users.id", "=", "orders.user_id")
+		}, false},
+		{"LEFT JOIN 回调 ON 不计入", func() *Builder {
+			return newTestBuilder(g, nil).Table("users").LeftJoinOn("orders", func(j *JoinBuilder) {
+				j.On("orders.user_id", "=", "users.id")
+			})
+		}, false},
+		{"LEFT JOIN 派生表 ON 不计入", func() *Builder {
+			sub := newTestBuilder(g, nil).Table("logs").Select("user_id")
+			return newTestBuilder(g, nil).Table("users").LeftJoinSub(sub, "l", func(j *JoinBuilder) {
+				j.On("l.user_id", "=", "users.id")
+			})
+		}, false},
+		{"LEFT JOIN 节点内的嵌套 ON 不计入", func() *Builder {
+			return newTestBuilder(g, nil).Table("users").LeftJoinOn("orders", func(j *JoinBuilder) {
+				j.JoinOn("items", func(q *JoinBuilder) {
+					q.On("items.order_id", "=", "orders.id")
+				})
+			})
+		}, false},
+		{"LEFT JOIN 后其它有效 JOIN 仍计入", func() *Builder {
+			return newTestBuilder(g, nil).Table("users").
+				LeftJoin("orders", "users.id", "=", "orders.user_id").
+				JoinOn("profiles", func(j *JoinBuilder) {
+					j.On("profiles.user_id", "=", "users.id")
+				})
+		}, true},
 		{"JoinSub 无回调不计入", func() *Builder {
 			sub := newTestBuilder(g, nil).Table("logs").Select("user_id")
 			return newTestBuilder(g, nil).Table("users").JoinSub(sub, "l", nil)

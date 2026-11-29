@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 )
 
 // TestMySQLInteg_Clone 验证 Builder 克隆后独立查询。
@@ -286,6 +287,37 @@ func TestMySQLInteg_AddSlave_Multiple(t *testing.T) {
 	// Ping 应正常（主库 + 3 个从库）
 	if err := pool.Ping(context.Background()); err != nil {
 		t.Errorf("Ping error with multiple slaves: %v", err)
+	}
+}
+
+// TestMySQLInteg_TestPoolDefaultDatabase 验证池内每个物理连接都通过 DSN 选中默认数据库，而非依赖单次 USE。
+func TestMySQLInteg_TestPoolDefaultDatabase(t *testing.T) {
+	db := openMySQLTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	connections := make([]*sql.Conn, 2)
+	for i := range connections {
+		conn, err := db.Pool().PickWriteDB().Conn(ctx)
+		if err != nil {
+			t.Fatalf("获取第 %d 个连接失败: %v", i+1, err)
+		}
+		connections[i] = conn
+		connection := conn
+		t.Cleanup(func() {
+			if err := connection.Close(); err != nil {
+				t.Errorf("关闭第 %d 个连接失败: %v", i+1, err)
+			}
+		})
+	}
+	for i, conn := range connections {
+		var database sql.NullString
+		if err := conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database); err != nil {
+			t.Fatalf("第 %d 个连接查询 DATABASE() 失败: %v", i+1, err)
+		}
+		if !database.Valid || database.String != "zckg_test_integ" {
+			t.Errorf("第 %d 个连接默认数据库 = %v，want zckg_test_integ", i+1, database)
+		}
 	}
 }
 

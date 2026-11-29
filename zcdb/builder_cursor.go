@@ -192,61 +192,53 @@ func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorC
 				return
 			}
 
-			rows, err := b.query(ctx, sqlStr, args...)
-			if err != nil {
-				yield(err)
-				return
-			}
-
-			columns, err := rows.Columns()
-			if err != nil {
-				_ = rows.Close()
-				yield(err)
-				return
-			}
-
-			count := 0
-			more := false
-			for rows.Next() {
-				// 超出 chunkSize 的探测行：说明还有下一页，不扫描、不 yield
-				if count == chunkSize {
-					more = true
-					break
+			more, iterErr := func() (bool, error) {
+				rows, err := b.query(ctx, sqlStr, args...)
+				if err != nil {
+					return false, err
 				}
-				values := makeScanValues(columns, fieldInfo, destElem)
-				if err := rows.Scan(values...); err != nil {
-					_ = rows.Close()
-					yield(fmt.Errorf("zcdb: cursor scan failed: %w", err))
-					return
+				defer func() { _ = rows.Close() }()
+
+				columns, err := rows.Columns()
+				if err != nil {
+					return false, err
 				}
 
-				// 提取游标列值：使用安全取值，避免 nil 嵌入指针 panic
-				cursorField, ok := fieldByIndexSafe(destElem, cursorIdx)
-				if !ok {
-					_ = rows.Close()
-					yield(ErrCursorFieldUnavailable)
-					return
-				}
-				cursorValue := cursorField.Interface()
-				if isNilValue(cursorValue) {
-					// 游标列值为 NULL：无法继续分页（条件 cursorColumn > NULL 恒为假），
-					// 且若不终止会无限重复返回同一批数据，故直接报错终止
-					_ = rows.Close()
-					yield(ErrCursorColumnNull)
-					return
-				}
-				count++
-				lastCursorValue = cursorValue
+				count := 0
+				more := false
+				for rows.Next() {
+					// 超出 chunkSize 的探测行：说明还有下一页，不扫描、不 yield
+					if count == chunkSize {
+						more = true
+						break
+					}
+					values := makeScanValues(columns, fieldInfo, destElem)
+					if err := rows.Scan(values...); err != nil {
+						return false, fmt.Errorf("zcdb: cursor scan failed: %w", err)
+					}
 
-				if !yield(nil) {
-					_ = rows.Close()
-					return
+					// 提取游标列值：使用安全取值，避免 nil 嵌入指针 panic
+					cursorField, ok := fieldByIndexSafe(destElem, cursorIdx)
+					if !ok {
+						return false, ErrCursorFieldUnavailable
+					}
+					cursorValue := cursorField.Interface()
+					if isNilValue(cursorValue) {
+						// 游标列值为 NULL：无法继续分页（条件 cursorColumn > NULL 恒为假），
+						// 且若不终止会无限重复返回同一批数据，故直接报错终止
+						return false, ErrCursorColumnNull
+					}
+					count++
+					lastCursorValue = cursorValue
+
+					if !yield(nil) {
+						return false, nil
+					}
 				}
-			}
-			// 迭代中断（连接错误、ctx 取消等）时 rows.Err() 非 nil，
-			// 必须向调用方报告，否则「出错截断」会被误认为「正常迭代完毕」而静默丢数据
-			iterErr := rows.Err()
-			_ = rows.Close()
+				// 迭代中断（连接错误、ctx 取消等）时 rows.Err() 非 nil，
+				// 必须向调用方报告，否则「出错截断」会被误认为「正常迭代完毕」而静默丢数据
+				return more, rows.Err()
+			}()
 			if iterErr != nil {
 				yield(iterErr)
 				return

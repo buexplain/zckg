@@ -1203,6 +1203,68 @@ func crossDialectTestIncrementDecrement(t *testing.T, dao *DBDao) {
 	}
 }
 
+// crossDialectTestLeftJoinWriteGuard 验证 LEFT JOIN 不能授权全表写，INNER JOIN 仍只影响匹配行。
+func crossDialectTestLeftJoinWriteGuard(t *testing.T, dao *DBDao) {
+	t.Helper()
+	ctx := context.Background()
+	const usersTable = "cross_dialect_left_guard_users"
+	const matchesTable = "cross_dialect_left_guard_matches"
+	crossDialectDrop(t, dao, matchesTable, usersTable)
+	t.Cleanup(func() { crossDialectDrop(t, dao, matchesTable, usersTable) })
+	setup := func(t *testing.T) {
+		t.Helper()
+		crossDialectDrop(t, dao, matchesTable, usersTable)
+		crossDialectExec(t, dao, `CREATE TABLE `+usersTable+` (id INTEGER PRIMARY KEY, name TEXT, num INTEGER)`)
+		crossDialectExec(t, dao, `INSERT INTO `+usersTable+` (id, name, num) VALUES (1, 'matched', 10), (2, 'unmatched', 20)`)
+		crossDialectExec(t, dao, `CREATE TABLE `+matchesTable+` (id INTEGER PRIMARY KEY, user_id INTEGER)`)
+		crossDialectExec(t, dao, `INSERT INTO `+matchesTable+` (id, user_id) VALUES (1, 1)`)
+	}
+	leftJoin := func() *Builder {
+		return dao.Builder().Table(usersTable).
+			LeftJoin(matchesTable, usersTable+".id", "=", matchesTable+".user_id")
+	}
+	patch := crossDialectUUpd{Name: "changed"}
+	type guardCase struct {
+		name string
+		run  func() (int64, error)
+		want error
+	}
+	tests := []guardCase{
+		{"update", func() (int64, error) { return leftJoin().Update(ctx, patch) }, ErrUpdateWithoutWhere},
+		{"delete_join", func() (int64, error) { return leftJoin().DeleteJoin(ctx) }, ErrDeleteWithoutWhere},
+	}
+	if _, ok := dao.grammar.(*MySQLGrammar); ok {
+		tests = append(tests,
+			guardCase{"increment", func() (int64, error) { return leftJoin().Increment(ctx, "num", 1) }, ErrUpdateWithoutWhere},
+			guardCase{"decrement", func() (int64, error) { return leftJoin().Decrement(ctx, "num", 1) }, ErrUpdateWithoutWhere},
+		)
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setup(t)
+			affected, err := tc.run()
+			if affected != 0 || !errors.Is(err, tc.want) {
+				t.Fatalf("LEFT JOIN 写保护: affected=%d err=%v want=%v", affected, err, tc.want)
+			}
+			assertCommentRows(t, dao, usersTable, []crossDialectItemRow{{1, "matched", 10}, {2, "unmatched", 20}})
+		})
+	}
+
+	setup(t)
+	innerJoin := func() *Builder {
+		return dao.Builder().Table(usersTable).
+			Join(matchesTable, usersTable+".id", "=", matchesTable+".user_id")
+	}
+	if affected, err := innerJoin().Update(ctx, patch); err != nil || affected != 1 {
+		t.Fatalf("INNER JOIN Update: affected=%d err=%v", affected, err)
+	}
+	assertCommentRows(t, dao, usersTable, []crossDialectItemRow{{1, "changed", 10}, {2, "unmatched", 20}})
+	if affected, err := innerJoin().DeleteJoin(ctx); err != nil || affected != 1 {
+		t.Fatalf("INNER JOIN DeleteJoin: affected=%d err=%v", affected, err)
+	}
+	assertCommentRows(t, dao, usersTable, []crossDialectItemRow{{2, "unmatched", 20}})
+}
+
 // crossDialectTestInsertUsing 覆盖 InsertUsing/InsertOrIgnoreUsing 的正常路径与执行期错误分支。
 func crossDialectTestInsertUsing(t *testing.T, dao *DBDao) {
 	ctx := context.Background()

@@ -68,8 +68,8 @@ zcdb 的可导出错误都是 `errors.New` 生成的**哨兵值**（`errors.go` 
 
 | 变量 | 触发条件 | 返回入口 | 包装形态 |
 |---|---|---|---|
-| `ErrUpdateWithoutWhere` | `Update`/`Increment`/`Decrement` 没有有效 WHERE/JOIN，且未 `Force()`；空 `WhereNotIn`、空嵌套组等不算有效限定 | `Update`、`Increment`、`Decrement`（执行前） | 裸返回。优先于写语句 ORDER BY/LIMIT 的编译检查 |
-| `ErrDeleteWithoutWhere` | `Delete` 没有有效 WHERE；`DeleteJoin` 既无有效 WHERE 也无带条件的 JOIN，且未 `Force()` | `Delete`、`DeleteJoin`（执行前） | 裸返回。`Delete` 带 JOIN 时先返回 `ErrDeleteWithJoin` |
+| `ErrUpdateWithoutWhere` | `Update`/`Increment`/`Decrement` 没有有效 WHERE/JOIN，且未 `Force()`；空 `WhereNotIn`、空嵌套组、整个 `LEFT JOIN` 子树等不算有效限定 | `Update`、`Increment`、`Decrement`（执行前） | 裸返回。优先于写语句 ORDER BY/LIMIT 的编译检查 |
+| `ErrDeleteWithoutWhere` | `Delete` 没有有效 WHERE；`DeleteJoin` 既无有效 WHERE 也无非 `LEFT JOIN` 子树中的有效条件，且未 `Force()` | `Delete`、`DeleteJoin`（执行前） | 裸返回。`Delete` 带 JOIN 时先返回 `ErrDeleteWithJoin` |
 | `ErrPluckDest` | `Pluck` 的 `dest` 不是非 nil 的切片指针（map 目标应用 `PluckMap`/`KeyBy`） | `Pluck` | 裸返回 |
 | `ErrPluckMapDest` | `PluckMap` 的 `dest` 不是非 nil 的 map 指针，或键/值类型是结构体/结构体指针 | `PluckMap` | 裸返回 |
 | `ErrKeyByDest` | `KeyBy` 的 `dest` 不是非 nil 的 map 指针，或值类型不是结构体/结构体指针，或键类型是结构体/结构体指针 | `KeyBy` | 裸返回 |

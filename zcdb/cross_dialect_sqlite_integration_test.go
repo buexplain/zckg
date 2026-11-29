@@ -26,6 +26,7 @@ func TestCrossDialect_SQLite_Integration(t *testing.T) {
 		{"CursorScanErrors", crossDialectTestCursorScanErrors},
 		{"CursorByFieldNameFallback", crossDialectTestCursorByFieldNameFallback},
 		{"IncrementDecrement", crossDialectTestIncrementDecrement},
+		{"LeftJoinWriteGuard", crossDialectTestLeftJoinWriteGuard},
 		{"InsertUsing", crossDialectTestInsertUsing},
 		{"BatchInsertAndExpressionValue", crossDialectTestBatchInsertAndExpressionValue},
 		{"UpsertMultiUniqueBy", crossDialectTestUpsertMultiUniqueBy},
