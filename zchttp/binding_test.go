@@ -2037,7 +2037,7 @@ type pathParamUnitReq struct {
 }
 
 // unitParamBinding 从 pathParamUnitReq 的预计算元信息中按绑定名构造 pathParamBinding
-func unitParamBinding(name string, optional bool) pathParamBinding {
+func unitParamBinding(name string) pathParamBinding {
 	meta := buildStructMeta(reflect.TypeOf(pathParamUnitReq{}))
 	for i := range meta.fields {
 		if meta.fields[i].name == name {
@@ -2045,7 +2045,6 @@ func unitParamBinding(name string, optional bool) pathParamBinding {
 				indices:      meta.fields[i].indices,
 				timeFormat:   meta.fields[i].timeFormat,
 				timeLocation: meta.fields[i].timeLocation,
-				optional:     optional,
 			}
 		}
 	}
@@ -2055,11 +2054,11 @@ func unitParamBinding(name string, optional bool) pathParamBinding {
 // TestBindPathParamsScalars 验证各类标量类型的路径参数转换
 func TestBindPathParamsScalars(t *testing.T) {
 	params := []pathParamBinding{
-		unitParamBinding("s", false),
-		unitParamBinding("i", false),
-		unitParamBinding("u", false),
-		unitParamBinding("f", false),
-		unitParamBinding("b", false),
+		unitParamBinding("s"),
+		unitParamBinding("i"),
+		unitParamBinding("u"),
+		unitParamBinding("f"),
+		unitParamBinding("b"),
 	}
 	reqPtr := reflect.New(reflect.TypeOf(pathParamUnitReq{}))
 	if err := bindPathParams(reqPtr, params, []string{"abc", "42", "200", "3.14", "true"}); err != nil {
@@ -2073,8 +2072,8 @@ func TestBindPathParamsScalars(t *testing.T) {
 
 // TestBindPathParamsPointerAndTime 验证指针字段分配与 time_format 标签透传
 func TestBindPathParamsPointerAndTime(t *testing.T) {
-	pb := unitParamBinding("p", false)
-	tb := unitParamBinding("t", false)
+	pb := unitParamBinding("p")
+	tb := unitParamBinding("t")
 	tb.timeFormat = "2006-01-02" // 模拟字段时间格式标签透传
 
 	reqPtr := reflect.New(reflect.TypeOf(pathParamUnitReq{}))
@@ -2093,7 +2092,7 @@ func TestBindPathParamsPointerAndTime(t *testing.T) {
 
 // TestBindPathParamsInvalidValue 验证转换失败立即返回错误（非尽力绑定）
 func TestBindPathParamsInvalidValue(t *testing.T) {
-	params := []pathParamBinding{unitParamBinding("i", false)}
+	params := []pathParamBinding{unitParamBinding("i")}
 	reqPtr := reflect.New(reflect.TypeOf(pathParamUnitReq{}))
 	err := bindPathParams(reqPtr, params, []string{"abc"})
 	if err == nil {
@@ -2104,11 +2103,12 @@ func TestBindPathParamsInvalidValue(t *testing.T) {
 	}
 }
 
-// TestBindPathParamsOptionalOmitted 验证可选参数被省略（捕获值少于绑定数）时保留字段已有值
-func TestBindPathParamsOptionalOmitted(t *testing.T) {
+// TestBindPathParamsMissingCaptureKeepsValue 验证捕获值少于绑定数时（通配零段命中）
+// 剩余字段保留已有值；跳过只依赖捕获值缺失，不依赖任何可选参数标记。
+func TestBindPathParamsMissingCaptureKeepsValue(t *testing.T) {
 	params := []pathParamBinding{
-		unitParamBinding("s", false),
-		unitParamBinding("i", true),
+		unitParamBinding("s"),
+		unitParamBinding("i"),
 	}
 	reqPtr := reflect.New(reflect.TypeOf(pathParamUnitReq{}))
 	reqPtr.Elem().Field(1).SetInt(123) // 预置默认值
@@ -2120,15 +2120,14 @@ func TestBindPathParamsOptionalOmitted(t *testing.T) {
 		t.Fatalf("S = %q, want abc", got.S)
 	}
 	if got.I != 123 {
-		t.Fatalf("omitted optional param should keep preset value 123, got %d", got.I)
+		t.Fatalf("missing captured param should keep preset value 123, got %d", got.I)
 	}
 }
 
 // TestBindPathParamsCatchAllZeroSegment 验证通配参数零段命中（match 不追加捕获值，values 为空）时
-// 绑定被跳过，字段保留预置的 default 值，且不报错。绑定按生产口径构造 optional=false
-// （通配段不是可选参数），锁死"跳过"只依赖捕获值缺失、不依赖 optional 标记。
+// 绑定被跳过，字段保留预置的 default 值，且不报错。
 func TestBindPathParamsCatchAllZeroSegment(t *testing.T) {
-	params := []pathParamBinding{unitParamBinding("s", false)}
+	params := []pathParamBinding{unitParamBinding("s")}
 	reqPtr := reflect.New(reflect.TypeOf(pathParamUnitReq{}))
 	reqPtr.Elem().Field(0).SetString("preset")
 	if err := bindPathParams(reqPtr, params, nil); err != nil {
@@ -2388,7 +2387,7 @@ func TestBindBodyUnknownCTNoBody(t *testing.T) {
 
 // TestBindPathParamsNonStruct 覆盖目标非结构体时的提前返回分支
 func TestBindPathParamsNonStruct(t *testing.T) {
-	params := []pathParamBinding{unitParamBinding("i", false)}
+	params := []pathParamBinding{unitParamBinding("i")}
 	if err := bindPathParams(reflect.New(reflect.TypeOf(0)), params, []string{"1"}); err != nil {
 		t.Fatalf("non-struct target should return nil, got: %v", err)
 	}

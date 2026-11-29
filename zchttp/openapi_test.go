@@ -2580,10 +2580,9 @@ func TestGenerateOpenAPI_FileUploadSchemaNoNullable(t *testing.T) {
 
 // ======== M1: 参数路由 OpenAPI 生成 ========
 
-// TestGenerateOpenAPI_ParamRoute 验证参数路由（必选 + 可选参数）被生成到 paths：
-// 路径模板转换为 OpenAPI 形式 {name}，参数声明为 in:path；
-// OpenAPI 3.0 要求 path 参数必填，故必选与可选参数均 required:true，
-// 可选参数（{name?}）的运行时省略语义写入 description；路径参数不再作为 query 参数重复出现
+// TestGenerateOpenAPI_ParamRoute 验证参数路由被生成到 paths：路径模板保留 {name} 形式，
+// 参数声明为 in:path 且 required:true；显式短路由与完整路由分别成为独立 operation；
+// 路径参数不应同时作为 query 参数重复出现。
 func TestGenerateOpenAPI_ParamRoute(t *testing.T) {
 	type oaParamUserReq struct {
 		ID int `json:"id"`
@@ -2591,17 +2590,19 @@ func TestGenerateOpenAPI_ParamRoute(t *testing.T) {
 	type oaParamUserRes struct {
 		OK bool `json:"ok"`
 	}
+	commentHandler := func(_ context.Context, _ struct {
+		PostID    int `json:"post_id"`
+		CommentID int `json:"comment_id" default:"99"`
+	}) (oaParamUserRes, error) {
+		return oaParamUserRes{}, nil
+	}
 
 	r := NewRouter()
 	r.GET("/users/{id}", func(_ context.Context, _ oaParamUserReq) (oaParamUserRes, error) {
 		return oaParamUserRes{}, nil
 	})
-	r.GET("/posts/{post_id}/comments/{comment_id?}", func(_ context.Context, _ struct {
-		PostID    int `json:"post_id"`
-		CommentID int `json:"comment_id" default:"99"`
-	}) (oaParamUserRes, error) {
-		return oaParamUserRes{}, nil
-	})
+	r.GET("/posts/{post_id}/comments", commentHandler)
+	r.GET("/posts/{post_id}/comments/{comment_id}", commentHandler)
 
 	doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "Param", Version: "1.0.0"})
 	paths := doc["paths"].(map[string]any)
@@ -2630,33 +2631,30 @@ func TestGenerateOpenAPI_ParamRoute(t *testing.T) {
 		t.Fatalf("path parameter 'id' missing, got %v", params)
 	}
 
-	// 可选参数路由：{comment_id?} → /posts/{post_id}/comments/{comment_id}（OpenAPI 无 ? 语法）
+	// 显式短路由：只有 post_id，独立 operation
+	if _, ok := paths["/posts/{post_id}/comments"].(map[string]any); !ok {
+		t.Fatalf("/posts/{post_id}/comments missing from paths, got keys: %v", paths)
+	}
+
+	// 显式完整路由：post_id/comment_id 均为必选 path 参数
 	item2, ok := paths["/posts/{post_id}/comments/{comment_id}"].(map[string]any)
 	if !ok {
 		t.Fatalf("/posts/{post_id}/comments/{comment_id} missing from paths, got keys: %v", paths)
 	}
-	if _, ok := paths["/posts/{post_id}/comments/{comment_id?}"]; ok {
-		t.Error("path template should not contain '?' (OpenAPI uses {name} form)")
-	}
 	get2 := item2["get"].(map[string]any)
 	requiredBy := map[string]bool{}
 	inBy := map[string]any{}
-	descriptionBy := map[string]string{}
 	for _, p := range get2["parameters"].([]any) {
 		pm := p.(map[string]any)
 		name, _ := pm["name"].(string)
 		inBy[name] = pm["in"]
 		requiredBy[name], _ = pm["required"].(bool)
-		descriptionBy[name], _ = pm["description"].(string)
 	}
 	if requiredBy["post_id"] != true {
 		t.Errorf("post_id.required = %v, want true", requiredBy["post_id"])
 	}
 	if requiredBy["comment_id"] != true {
 		t.Errorf("comment_id.required = %v, want true (OpenAPI 3.0 requires all path params)", requiredBy["comment_id"])
-	}
-	if !strings.Contains(descriptionBy["comment_id"], "运行时可选") {
-		t.Errorf("comment_id.description = %q, want runtime-optional note", descriptionBy["comment_id"])
 	}
 	// 路径参数不应同时出现在 query 中
 	if inBy["post_id"] != "path" || inBy["comment_id"] != "path" {
@@ -3989,6 +3987,58 @@ func TestOpenAPICatchAllPathParam(t *testing.T) {
 	}
 }
 
+// TestGenerateOpenAPI_PathConflictPanic 锁死运行期可共存但归一化后落到同一
+// OpenAPI path+method 的原始模板必须显式 panic，不能静默覆盖任一 operation。
+func TestGenerateOpenAPI_PathConflictPanic(t *testing.T) {
+	cases := []struct {
+		name   string
+		routes []string
+		want   []string
+	}{
+		{
+			name:   "必选段与通配尾段",
+			routes: []string{"/file/{path}", "/file/{path...}"},
+			want:   []string{"OpenAPI path conflict", "GET /file/{path...}", "GET /file/{path}", "both map to GET /file/{path}"},
+		},
+	}
+	type req struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
+	type res struct{}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := NewRouter()
+			for _, route := range c.routes {
+				r.GET(route, func(_ context.Context, _ req) (res, error) { return res{}, nil })
+			}
+			expectPanicContains(t, c.want, func() {
+				GenerateOpenAPI(r, OpenAPIInfo{Title: "t", Version: "1"})
+			})
+		})
+	}
+}
+
+// TestGenerateOpenAPI_DuplicateRawTemplateNoPanic 锁死相同原始模板重复遍历不误报：
+// 只有不同原始模板归一化撞键才 panic，同一模板重复出现仍可正常生成。
+func TestGenerateOpenAPI_DuplicateRawTemplateNoPanic(t *testing.T) {
+	type req struct {
+		Name string `json:"name"`
+	}
+	r := NewRouter()
+	r.GET("/merge/{name}", func(_ context.Context, _ req) (struct{}, error) { return struct{}{}, nil })
+	if len(r.routes) != 1 {
+		t.Fatalf("route count = %d, want 1", len(r.routes))
+	}
+	r.routes = append(r.routes, r.routes[0])
+
+	doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "t", Version: "1"})
+	paths := doc["paths"].(map[string]any)
+	if _, ok := paths["/merge/{name}"]; !ok {
+		t.Fatalf("duplicate unchanged template should still generate /merge/{name}, got %v", paths)
+	}
+}
+
 type oaRawReq struct {
 	KeepRawBody
 	Rest string `json:"rest"`
@@ -4793,9 +4843,9 @@ func TestGenerateOpenAPI_DefaultValueValidation(t *testing.T) {
 	}
 }
 
-// TestGenerateOpenAPI_PathParamDefaultOnlyOptional 锁死必选 path 参数不展示
-// 永远无效的 default；可选参数省略时 default 生效，schema 保留。
-func TestGenerateOpenAPI_PathParamDefaultOnlyOptional(t *testing.T) {
+// TestGenerateOpenAPI_PathParamDefaultSuppression 锁死必选 path 参数不展示永远无效的
+// default；通配尾段零段命中时 default 生效，schema 保留。
+func TestGenerateOpenAPI_PathParamDefaultSuppression(t *testing.T) {
 	type oaPathDefaultReq struct {
 		ID int `json:"id" default:"99"`
 	}
@@ -4812,9 +4862,6 @@ func TestGenerateOpenAPI_PathParamDefaultOnlyOptional(t *testing.T) {
 	r.GET("/pd/{id}", func(_ context.Context, req oaPathDefaultReq) (oaPathDefaultRes, error) {
 		return oaPathDefaultRes(req), nil
 	})
-	r.GET("/pd-opt/{id?}", func(_ context.Context, req oaPathDefaultReq) (oaPathDefaultRes, error) {
-		return oaPathDefaultRes(req), nil
-	})
 	r.GET("/pd-catch/{rest...}", func(_ context.Context, req oaCatchDefaultReq) (oaCatchDefaultRes, error) {
 		return oaCatchDefaultRes(req), nil
 	})
@@ -4827,16 +4874,10 @@ func TestGenerateOpenAPI_PathParamDefaultOnlyOptional(t *testing.T) {
 	if got := pathSchema("/pd/{id}"); got["default"] != nil {
 		t.Errorf("必选 path 参数不应展示 default: %v", got)
 	}
-	if got := pathSchema("/pd-opt/{id}"); got["default"] != int64(99) {
-		t.Errorf("可选 path 参数应展示 default 99: %v", got)
-	}
 	if got := pathSchema("/pd-catch/{rest}"); got["default"] != "fallback" {
 		t.Errorf("通配尾段零段命中保留 default，应展示: %v", got)
 	}
 
-	if rec := serveRequest(t, r, http.MethodGet, "/pd-opt", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":99`) {
-		t.Fatalf("可选 path 省略应使用 default 99: %d %s", rec.Code, rec.Body.String())
-	}
 	if rec := serveRequest(t, r, http.MethodGet, "/pd/7", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":7`) {
 		t.Fatalf("必选 path 应使用路径值: %d %s", rec.Code, rec.Body.String())
 	}
@@ -4945,7 +4986,6 @@ func buildExternalValidatorRouter() *Router {
 		res.ID = req.ID
 		return res, nil
 	})
-	r.GET("/ext/optional/{id?}", handler)
 	r.GET("/ext/files/{rest...}", func(_ context.Context, _ oaExternalRestReq) (oaExternalRes, error) {
 		return oaExternalFixtureRes(), nil
 	})
@@ -4984,7 +5024,7 @@ func loadGeneratedOpenAPI(t *testing.T, doc map[string]any) *openapi3.T {
 
 // TestGenerateOpenAPI_ExternalValidator 用 kin-openapi 作为外部规范 oracle：
 // 将 GenerateOpenAPI 产物序列化后加载并执行完整规范校验，覆盖默认/自定义响应包装、
-// 必选与可选 path 参数、通配尾段、query、JSON/multipart 请求体、嵌套/指针/map/时间/文件 schema。
+// 必选 path 参数、通配尾段、query、JSON/multipart 请求体、嵌套/指针/map/时间/文件 schema。
 // 该测试只校验文档本身符合 OpenAPI 3.0；运行时流量一致性见 TestOpenAPI_ContractTrafficConformance。
 func TestGenerateOpenAPI_ExternalValidator(t *testing.T) {
 	cases := []struct {
@@ -5052,7 +5092,6 @@ func TestOpenAPI_ContractTrafficConformance(t *testing.T) {
 	engine.Router = router
 	cases := []oaContractExchange{
 		{name: "get_path_query", method: http.MethodGet, target: "/ext/42?q=all&at=1700000000"},
-		{name: "get_optional_present", method: http.MethodGet, target: "/ext/optional/7"},
 		{name: "get_catchall_single_segment", method: http.MethodGet, target: "/ext/files/a.txt"},
 		{name: "get_nil_collections", method: http.MethodGet, target: "/ext/nil-collections"},
 		{name: "get_root_catchall", method: http.MethodGet, target: "/elsewhere"},

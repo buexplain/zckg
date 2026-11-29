@@ -458,3 +458,53 @@ func TestNextContext_NilRequestKeepsCurrent(t *testing.T) {
 		t.Fatalf("nextContext(cur, nil) = %v, want the same ctx %v", got, cur)
 	}
 }
+
+// TestRunChainNilRequestUsesCurrentRequest 锁死 next(w, nil) 在位图（1 层）与递归（65 层）
+// 两条路径都把 nil 归一化为当前 request：下游 final 与 RequestFromContext 均看到原 request，
+// requestState 不被污染，下游错误仍正常向上传播。
+func TestRunChainNilRequestUsesCurrentRequest(t *testing.T) {
+	downstreamErr := errors.New("downstream failed")
+	for _, layers := range []int{1, 65} {
+		for _, finalErr := range []error{nil, downstreamErr} {
+			name := fmt.Sprintf("layers=%d/err=%v", layers, finalErr)
+			t.Run(name, func(t *testing.T) {
+				original := httptest.NewRequest(http.MethodGet, "/nil-next?x=1", nil)
+				st := &requestState{req: original}
+				ctx := context.WithValue(context.Background(), stateKey, st)
+				w := httptest.NewRecorder()
+
+				mws := make([]MiddlewareHandler, 0, layers)
+				for i := 0; i < layers; i++ {
+					if i == layers-1 {
+						mws = append(mws, func(_ context.Context, w http.ResponseWriter, _ *http.Request, next NextFunc) error {
+							return next(w, nil)
+						})
+						continue
+					}
+					mws = append(mws, func(_ context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+						return next(w, r)
+					})
+				}
+
+				var finalReq, ctxReq *http.Request
+				err := runChain(mws, ctx, w, original, func(ctx context.Context, _ http.ResponseWriter, r *http.Request) error {
+					finalReq = r
+					ctxReq, _ = RequestFromContext(ctx)
+					return finalErr
+				})
+				if !errors.Is(err, finalErr) {
+					t.Fatalf("runChain error = %v, want %v", err, finalErr)
+				}
+				if finalReq != original {
+					t.Fatalf("final request = %p, want original %p", finalReq, original)
+				}
+				if ctxReq != original {
+					t.Fatalf("RequestFromContext = %p, want original %p", ctxReq, original)
+				}
+				if st.req != original {
+					t.Fatalf("requestState.req = %p, want original %p", st.req, original)
+				}
+			})
+		}
+	}
+}

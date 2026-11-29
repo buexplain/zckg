@@ -46,7 +46,7 @@ type Invoice struct {
 
 ### 3. 递归范围
 
-- 嵌套 struct、`*struct`（非 nil）、单层容器：`[]Struct`、`[]*Struct`、`[N]Struct`、`[N]*Struct`、`map[K]Struct`、`map[K]*Struct`，以及它们的非 nil 指针包裹。
+- 嵌套 struct、`*struct`（非 nil）、单层容器：`[]Struct`、`[]*Struct`、`[N]Struct`、`[N]*Struct`、`map[K]Struct`、`map[K]*Struct`，以及它们的任意层非 nil 指针包裹。
 - 固定数组即使整体为零也逐元素校验；nil/空切片、nil map 无元素可校验。
 - 多层容器（`map[K][]Struct`、`[][]Struct` 等）不穿透。
 - 切片/数组错误路径不附加索引（第 3 个 `items` 元素失败仍是 `items.name`）；map 追加 `fmt.Sprint(key)`，key 中的点号不转义。

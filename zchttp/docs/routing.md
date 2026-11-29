@@ -55,12 +55,12 @@ func example() {
 | handler 必须是函数 | `nil`、非函数 panic |
 | 参数恰好 2 个 | 第 1 个 `context.Context`，第 2 个 struct 或 `*struct` |
 | 返回值恰好 2 个 | 第 1 个 struct 或 `*struct`，第 2 个实现 `error` |
-| 路由语法 | 参数必须独占段；参数名 `[A-Za-z_][A-Za-z0-9_]*`；同名不允许 |
-| 可选/通配位置 | 可选参数与通配尾段必须在路径末尾 |
+| 路由语法 | 参数必须独占段；参数名 `[A-Za-z_][A-Za-z0-9_]*`；同名不允许；仅支持 `{name}` 与 `{name...}` |
+| 通配位置 | 通配尾段必须在路径末尾 |
 | 参数名对应字段 | 参数名必须等于 Req 字段的 Form 链绑定名，否则 panic |
 | 参数类型 | 仅 string/bool/int/uint/float（含命名标量）、`time.Time` 及指向它们（多级）的指针；slice/map/struct/chan panic |
 | 文件字段 | 路径参数不能是 `*multipart.FileHeader` / `[]*multipart.FileHeader` |
-| 路由冲突 | 同 method 下重复、参数名不一致、可选性不一致 panic |
+| 路由冲突 | 同 method 下重复、参数名不一致 panic |
 
 `default` 误用只告警，不阻断注册（见 [reference.md](reference.md)）。
 
@@ -89,18 +89,21 @@ type GetCommentReq struct {
     CommentID int `json:"comment_id" default:"99"`
 }
 
-// 注册：r.GET("/posts/{post_id}/comments/{comment_id?}", getComment)
+// 可选效果由两条显式路由表达，短路由保留 default：
+// r.GET("/posts/{post_id}/comments", getComments)              // CommentID=99
+// r.GET("/posts/{post_id}/comments/{comment_id}", getComment)  // CommentID=路径值
 // /posts/1/comments/2 → PostID=1, CommentID=2
-// /posts/1/comments   → PostID=1, CommentID=99（省略，保留 default）
+// /posts/1/comments   → PostID=1, CommentID=99
 ```
 
-三种参数：
+两种参数：
 
 | 形式 | 含义 |
 | --- | --- |
 | `{name}` | 必选，必须匹配一个非空段 |
-| `{name?}` | 可选，只能位于路径末尾；省略时不写入字段 |
 | `{name...}` | 通配尾段，捕获剩余全部路径（可含 `/`，可零段） |
+
+通配语法采用 Go 1.22 `net/http.ServeMux` 的 `{name}` / `{name...}` 形态，不引入自定义通配后缀。`{name?}` 不受支持，注册时 panic；需要“可省略”效果时显式注册短路由和完整路由，不要用 query 或 catch-all 冒充可选段，因为它们的资源身份与匹配优先级不同。
 
 ### 2. 绑定与优先级
 
@@ -108,8 +111,8 @@ type GetCommentReq struct {
 - 路径参数在 query/body 绑定**成功后**写入，优先级 **path > body > query**；若 query/body 绑定失败，path 不写入。
 - 类型转换复用 `setScalar`：支持标量/`time.Time`/多级指针；`time_format`/`time_location` 生效。
 - 必选参数转换失败返回 400（`BindingError`），不是 404；段数不匹配才是 404。
-- 可选参数省略/通配零段不写入字段，保留模板 `default` 或零值；字段 `nonzero` 且取值为零时校验 400。
-- 必选 `{name}` 的 `default` 永远被路径值覆盖，OpenAPI 不展示；可选/通配零段保留 default，OpenAPI 展示。
+- 通配零段不写入字段，保留模板 `default` 或零值；字段 `nonzero` 且取值为零时校验 400。
+- 必选 `{name}` 的 `default` 永远被路径值覆盖，OpenAPI 不展示；通配零段保留 default，OpenAPI 展示。
 
 ### 3. 通配尾段
 
@@ -121,9 +124,9 @@ type GetCommentReq struct {
 ## 六、匹配规则
 
 - 静态 > 参数 > 通配；前者分支失败时回溯。
-- 静态路由始终优先：`/user` 与 `/user/{name?}` 并存，`/user` 命中静态。
+- 静态路由始终优先：`/user` 与 `/user/{name}` 并存，`/user` 命中静态。
 - 参数段不匹配空段、不跨 `/`；跨段用通配。
-- 路径耗尽时优先级：该节点终点路由 > 可选参数省略分支 > 通配零段。
+- 路径耗尽时优先级：该节点终点路由 > 通配零段。
 - 跨层静态优先：`/a/{x}` 与 `/a/b/{rest...}` 并存，`/a/b` 沿静态 `b` 命中通配零段，而不是 `{x}=b`。
 - 同节点允许静态/参数/通配三类子路由并存。
 
@@ -148,7 +151,7 @@ func example(r *zchttp.Router, auth zchttp.MiddlewareHandler) {
 ## 八、冲突与并发
 
 - 同 method + 同路径重复注册 panic；错误含双方 handler 文件名/行号。
-- 同位置参数名不一致、可选性不一致 panic。
+- 同位置参数名不一致 panic；`{name?}` 明确拒绝并提示改用两条显式路由。
 - 路由注册必须在服务对外提供请求前完成；运行期注册属数据竞争（可能 `fatal error` 或状态不一致）。
 
 ## 九、代码与测试

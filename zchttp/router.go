@@ -16,7 +16,7 @@ type Router struct {
 }
 
 // routeRecord 保存一条路由的 method/path 模板与 entry，供 GenerateOpenAPI 还原路径模板
-// （path 为归一化后的模板，参数路由含 {name}/{name?}/{name...} 段）。
+// （path 为归一化后的模板，参数路由含 {name}/{name...} 段）。
 type routeRecord struct {
 	method string
 	path   string
@@ -103,7 +103,7 @@ func (r *Router) registerAny(path string, handler any, groupMiddlewares, routeMi
 }
 
 // match 在指定 method 的基数树上匹配请求路径，
-// 命中时返回 entry 与按注册顺序捕获的参数值（被省略的尾部可选参数、零段命中的通配尾段不在切片中）；
+// 命中时返回 entry 与按注册顺序捕获的参数值（零段命中的通配尾段不在切片中）；
 // 未命中返回 nil。同节点优先级为静态段 > 参数段 > 通配尾段，前者分支失败时依次回溯；
 // 匹配采用逐段子串扫描，不预切分整个路径，捕获切片延迟到真正捕获参数时才分配
 func (r *Router) match(method, path string) (*routeEntry, []string) {
@@ -117,12 +117,11 @@ func (r *Router) match(method, path string) (*routeEntry, []string) {
 	return root.matchPath(path, nil)
 }
 
-// routeSegment 表示参数路由路径中的一段：静态字面量或 {name}/{name?}/{name...} 参数
+// routeSegment 表示参数路由路径中的一段：静态字面量或 {name}/{name...} 参数
 type routeSegment struct {
 	literal  string // 静态段内容（isParam=false 时有效）
 	name     string // 参数名（isParam=true 时有效）
 	isParam  bool   // 是否为参数段（含 {name...} 通配尾段）
-	optional bool   // 是否为可选参数 {name?}
 	catchAll bool   // 是否为通配尾段 {name...}
 }
 
@@ -140,23 +139,18 @@ func splitPathSegments(path string) []string {
 }
 
 // parseRoutePath 解析参数路由路径为段列表，并执行语法校验：
-//   - 参数必须独占整个段，形如 {name}、{name?} 或 {name...}
+//   - 参数必须独占整个段，形如 {name} 或 {name...}
 //   - 参数名仅允许 [A-Za-z_][A-Za-z0-9_]*，同一路径内不允许重复
-//   - 可选参数之后不允许再出现任何段（省略匹配会产生歧义，可选参数必须位于路径末尾）
-//   - 通配尾段 {name...} 捕获剩余全部路径，其后同样不允许再出现任何段
-//   - 后缀先判 "..." 再判 "?"：{a?...}、{a...?} 剥离后缀后的残余名不合法，由参数名校验拒绝
+//   - 通配尾段 {name...} 捕获剩余全部路径，其后不允许再出现任何段
+//   - 可选参数 {name?} 不受支持；需要可选效果时显式注册短路由与完整路由
 func parseRoutePath(path string) ([]routeSegment, error) {
 	parts := splitPathSegments(path)
 	segments := make([]routeSegment, 0, len(parts))
 	names := make(map[string]bool, len(parts))
-	seenOptional := false
 	seenCatchAll := false
 	for _, part := range parts {
 		if part == "" {
 			return nil, fmt.Errorf("empty path segment in %q", path)
-		}
-		if seenOptional {
-			return nil, fmt.Errorf("segment %q is not allowed after optional parameter in %q", part, path)
 		}
 		if seenCatchAll {
 			return nil, fmt.Errorf("segment %q is not allowed after catch-all parameter in %q", part, path)
@@ -166,16 +160,16 @@ func parseRoutePath(path string) ([]routeSegment, error) {
 			continue
 		}
 		if len(part) < 2 || part[0] != '{' || part[len(part)-1] != '}' {
-			return nil, fmt.Errorf("invalid parameter segment %q in %q: parameter must occupy a whole segment as {name}, {name?} or {name...}", part, path)
+			return nil, fmt.Errorf("invalid parameter segment %q in %q: parameter must occupy a whole segment as {name} or {name...}", part, path)
 		}
 		inner := part[1 : len(part)-1]
-		optional, catchAll := false, false
+		if strings.HasSuffix(inner, "?") {
+			return nil, fmt.Errorf("optional parameter syntax {%s} is not supported in %q; register the shorter route and {name} route separately", inner, path)
+		}
+		catchAll := false
 		if strings.HasSuffix(inner, "...") {
 			catchAll = true
 			inner = inner[:len(inner)-3]
-		} else if strings.HasSuffix(inner, "?") {
-			optional = true
-			inner = inner[:len(inner)-1]
 		}
 		if !paramNamePattern.MatchString(inner) {
 			return nil, fmt.Errorf("invalid parameter name %q in %q", inner, path)
@@ -184,9 +178,8 @@ func parseRoutePath(path string) ([]routeSegment, error) {
 			return nil, fmt.Errorf("duplicate parameter name %q in %q", inner, path)
 		}
 		names[inner] = true
-		seenOptional = optional
 		seenCatchAll = catchAll
-		segments = append(segments, routeSegment{name: inner, isParam: true, optional: optional, catchAll: catchAll})
+		segments = append(segments, routeSegment{name: inner, isParam: true, catchAll: catchAll})
 	}
 	return segments, nil
 }

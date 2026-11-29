@@ -24,6 +24,7 @@ func myMiddleware(ctx context.Context, w http.ResponseWriter, r *http.Request, n
 - `next` 之前是前置，`next` 返回之后是后置。
 - 返回值 error 向上层中间件传播；最终由引擎按类型分发。
 - 不调用 `next` 即短路，后续中间件与 handler 都不执行。
+- `next(w, nil)` 的 nil request 会归一化为当前 request；无需替换时仍应原样传 `r`。
 - `next` 必须在当前中间件所属 goroutine 内同步调用；跨 goroutine 属未定义行为。
 
 ## 二、洋葱模型

@@ -1270,6 +1270,87 @@ func TestApplyDefaults_RequestPhase_DeepNesting(t *testing.T) {
 	})
 }
 
+// TestApplyDefaults_RequestPhase_MultiLevelStructPointer 锁死请求阶段沿非 nil
+// 指针链进入 struct：单层与双层指针都补 nil 指针 default，值类型 default 仍不覆盖。
+func TestApplyDefaults_RequestPhase_MultiLevelStructPointer(t *testing.T) {
+	type inner struct {
+		Label *string `json:"label" default:"filled"`
+		Kind  string  `json:"kind" default:"ignored-in-request-phase"`
+	}
+	type singleReq struct {
+		Inner *inner `json:"inner"`
+	}
+	type doubleReq struct {
+		Inner **inner `json:"inner"`
+	}
+
+	t.Run("单层指针对照", func(t *testing.T) {
+		req := &singleReq{Inner: &inner{}}
+		applyDefaults(reflect.ValueOf(req), buildStructMeta(reflect.TypeOf(singleReq{})), true)
+		if req.Inner.Label == nil || *req.Inner.Label != "filled" {
+			t.Fatalf("single pointer nested default = %v, want filled", req.Inner.Label)
+		}
+		if req.Inner.Kind != "" {
+			t.Fatalf("value-type default must not be filled in request phase, got %q", req.Inner.Kind)
+		}
+	})
+
+	t.Run("双层指针填充", func(t *testing.T) {
+		innerPtr := &inner{}
+		req := &doubleReq{Inner: &innerPtr}
+		applyDefaults(reflect.ValueOf(req), buildStructMeta(reflect.TypeOf(doubleReq{})), true)
+		if req.Inner == nil || *req.Inner == nil {
+			t.Fatal("non-nil double pointer chain should stay non-nil")
+		}
+		if (*req.Inner).Label == nil || *(*req.Inner).Label != "filled" {
+			t.Fatalf("double pointer nested default = %v, want filled", (*req.Inner).Label)
+		}
+		if (*req.Inner).Kind != "" {
+			t.Fatalf("value-type default must not be filled in request phase, got %q", (*req.Inner).Kind)
+		}
+	})
+
+	t.Run("外层nil不创建", func(t *testing.T) {
+		req := &doubleReq{}
+		applyDefaults(reflect.ValueOf(req), buildStructMeta(reflect.TypeOf(doubleReq{})), true)
+		if req.Inner != nil {
+			t.Fatal("nil outer pointer must remain nil")
+		}
+	})
+
+	t.Run("内层nil不创建", func(t *testing.T) {
+		var innerPtr *inner
+		req := &doubleReq{Inner: &innerPtr}
+		applyDefaults(reflect.ValueOf(req), buildStructMeta(reflect.TypeOf(doubleReq{})), true)
+		if req.Inner == nil || *req.Inner != nil {
+			t.Fatal("nil inner pointer must remain nil")
+		}
+	})
+}
+
+// TestApplyDefaults_PointerCycleTerminates 锁死自引用指针类型不会让默认可达性遍历死循环。
+func TestApplyDefaults_PointerCycleTerminates(t *testing.T) {
+	type selfPtr *selfPtr
+	type req struct {
+		Loop selfPtr `json:"loop"`
+	}
+	var loop selfPtr
+	loop = &loop
+	value := req{Loop: loop}
+	meta := buildStructMeta(reflect.TypeOf(value))
+
+	done := make(chan struct{}, 1)
+	go func() {
+		applyDefaults(reflect.ValueOf(&value), meta, true)
+		done <- struct{}{}
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("applyDefaults did not terminate on self-referential pointer chain")
+	}
+}
+
 // ========== 默认值端到端绑定测试（经 HTTP 引擎完整链路验证） ==========
 
 // defaultReq 通过 default 标签为字段设置默认值

@@ -106,6 +106,20 @@ func derefType(t reflect.Type) reflect.Type {
 	return t
 }
 
+// derefValue 沿非 nil 指针链解引用，直到得到非指针值、遇到 nil 或达到深度上限。
+// deref 表示至少解引用过一层；nil 指针与超限的循环指针原样返回。
+func derefValue(v reflect.Value) (reflect.Value, bool) {
+	deref := false
+	for i := 0; i < maxPtrDerefDepth && v.Kind() == reflect.Ptr; i++ {
+		if v.IsNil() {
+			break
+		}
+		v = v.Elem()
+		deref = true
+	}
+	return v, deref
+}
+
 // structMetaCache 全局缓存已构建的 structMeta（reflect.Type -> structMeta）。
 // 请求阶段的嵌套遍历（nonzero 校验 / 请求阶段默认值填充）会遇到注册期未预计算的
 // 嵌套类型，若每次请求都重新执行 buildStructMeta 会产生大量重复反射与标签解析；

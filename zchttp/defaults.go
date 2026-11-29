@@ -222,7 +222,7 @@ func checkUnsupportedDefaults(t reflect.Type, viaValue bool, viaDefaults bool, m
 // 注册阶段（requestPhase=false）：对模板中的所有零值字段填充默认值。
 // 请求阶段（requestPhase=true）：递归范围不变，但仅对 nil 指针字段填充默认值
 // （值类型如 int/string 不填充，避免覆盖用户显式传入的零值），
-// 用于补填 JSON/表单绑定后动态创建的子元素（切片/数组/map/nested ptr）中的默认值。
+// 用于补填 JSON/表单绑定后动态创建的子元素（切片/数组/map/nested ptr 链）中的默认值。
 // meta 为注册阶段预计算的 structMeta，直接遍历其 fields 避免请求阶段反射。
 func applyDefaults(reqPtr reflect.Value, meta structMeta, requestPhase ...bool) {
 	rp := len(requestPhase) > 0 && requestPhase[0]
@@ -284,14 +284,8 @@ func applyDefaultsWithVisiting(reqPtr reflect.Value, meta structMeta, rp bool, v
 			_ = setFieldValue(fv, values, fm.timeFormat, fm.timeLocation)
 		}
 
-		// 递归进入嵌套结构体/指针/切片/map 字段
-		subV := fv
-		if subV.Kind() == reflect.Ptr {
-			if subV.IsNil() {
-				continue
-			}
-			subV = subV.Elem()
-		}
+		// 递归进入嵌套结构体/指针/切片/map 字段；沿非 nil 指针链解引用
+		subV, _ := derefValue(fv)
 		if subV.Kind() == reflect.Struct {
 			subMeta := cachedStructMeta(subV.Type())
 			applyDefaultsWithVisiting(subV.Addr(), subMeta, rp, visiting)

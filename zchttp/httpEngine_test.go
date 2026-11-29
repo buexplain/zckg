@@ -436,7 +436,7 @@ func TestDefaultValidationErrorHandler_SkipWhenWritten(t *testing.T) {
 
 // ======== 路由参数 e2e ========
 
-// e2ePathParamReq 覆盖必选 int 参数与带默认值的可选参数
+// e2ePathParamReq 覆盖必选 int 参数与短路由保留 default 的字段
 type e2ePathParamReq struct {
 	PostID    int `json:"post_id"`
 	CommentID int `json:"comment_id" default:"99"`
@@ -450,10 +450,17 @@ func e2ePathParamHandler(_ context.Context, req e2ePathParamReq) (e2ePathParamRe
 	return e2ePathParamRes{PostID: req.PostID, CommentID: req.CommentID}, nil
 }
 
-// TestPathParamE2E_BindAndOptional 验证必选参数绑定、可选参数命中与省略（省略时保留 default）
-func TestPathParamE2E_BindAndOptional(t *testing.T) {
+// registerE2EPathParamRoutes 用显式短路由 + 完整路由替代已移除的 {name?} 语法。
+func registerE2EPathParamRoutes(router *Router) {
+	router.GET("/posts/{post_id}/comments", e2ePathParamHandler)
+	router.GET("/posts/{post_id}/comments/{comment_id}", e2ePathParamHandler)
+}
+
+// TestPathParamE2E_BindShortAndFullRoutes 验证显式短路由与完整路由：完整路由绑定两个参数，
+// 短路由省略 comment_id 并保留 default；末尾斜杠归一化后命中短路由。
+func TestPathParamE2E_BindShortAndFullRoutes(t *testing.T) {
 	router := NewRouter()
-	router.GET("/posts/{post_id}/comments/{comment_id?}", e2ePathParamHandler)
+	registerE2EPathParamRoutes(router)
 
 	engine := NewEngine()
 	engine.Router = router
@@ -463,9 +470,9 @@ func TestPathParamE2E_BindAndOptional(t *testing.T) {
 		wantPost  int
 		wantReply int
 	}{
-		{"/posts/1/comments/5", 1, 5},   // 可选参数提供
-		{"/posts/1/comments", 1, 99},    // 可选参数省略，保留 default
-		{"/posts/42/comments/", 42, 99}, // 末尾斜杠归一化后命中省略分支
+		{"/posts/1/comments/5", 1, 5},   // 完整路由提供两个参数
+		{"/posts/1/comments", 1, 99},    // 短路由省略 comment_id，保留 default
+		{"/posts/42/comments/", 42, 99}, // 末尾斜杠归一化后命中短路由
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest(http.MethodGet, c.path, nil)
@@ -485,7 +492,7 @@ func TestPathParamE2E_BindAndOptional(t *testing.T) {
 // TestPathParamE2E_InvalidValue400 验证必选参数类型转换失败返回 400（BindingError 通道）
 func TestPathParamE2E_InvalidValue400(t *testing.T) {
 	router := NewRouter()
-	router.GET("/posts/{post_id}/comments/{comment_id?}", e2ePathParamHandler)
+	registerE2EPathParamRoutes(router)
 
 	engine := NewEngine()
 	engine.Router = router
@@ -505,7 +512,7 @@ func TestPathParamE2E_InvalidValue400(t *testing.T) {
 // TestPathParamE2E_NoMatch404 验证参数段数不匹配时返回 404
 func TestPathParamE2E_NoMatch404(t *testing.T) {
 	router := NewRouter()
-	router.GET("/posts/{post_id}/comments/{comment_id?}", e2ePathParamHandler)
+	registerE2EPathParamRoutes(router)
 
 	engine := NewEngine()
 	engine.Router = router
@@ -523,12 +530,12 @@ func TestPathParamE2E_NoMatch404(t *testing.T) {
 // TestPathParamE2E_OverridesQuery 验证路径参数覆盖同名 query 参数
 func TestPathParamE2E_OverridesQuery(t *testing.T) {
 	router := NewRouter()
-	router.GET("/posts/{post_id}/comments/{comment_id?}", e2ePathParamHandler)
+	registerE2EPathParamRoutes(router)
 
 	engine := NewEngine()
 	engine.Router = router
 
-	req := httptest.NewRequest(http.MethodGet, "/posts/7/comments?post_id=999&comment_id=888", nil)
+	req := httptest.NewRequest(http.MethodGet, "/posts/7/comments/5?post_id=999&comment_id=888", nil)
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
 
@@ -537,8 +544,8 @@ func TestPathParamE2E_OverridesQuery(t *testing.T) {
 	}
 	var res e2ePathParamRes
 	decodeData(t, rec, &res)
-	if res.PostID != 7 || res.CommentID != 888 {
-		t.Fatalf("path param should override query: got %+v, want post=7 comment=888", res)
+	if res.PostID != 7 || res.CommentID != 5 {
+		t.Fatalf("path param should override query: got %+v, want post=7 comment=5", res)
 	}
 }
 
@@ -599,13 +606,13 @@ func TestPathParamE2E_GroupPrefix(t *testing.T) {
 	}
 }
 
-// TestPathParamE2E_StaticRoutePreferred 验证静态路由优先于可选参数路由的省略分支
+// TestPathParamE2E_StaticRoutePreferred 验证较短静态路由优先于同位置的必选参数路由。
 func TestPathParamE2E_StaticRoutePreferred(t *testing.T) {
 	router := NewRouter()
 	router.GET("/user", func(_ context.Context, _ helloReq) (helloRes, error) {
 		return helloRes{Message: "static"}, nil
 	})
-	router.GET("/user/{name?}", hello)
+	router.GET("/user/{name}", hello)
 
 	engine := NewEngine()
 	engine.Router = router
@@ -1868,5 +1875,119 @@ func TestServeHTTP_BindErrorSkipsPath(t *testing.T) {
 	}
 	if handlerCalled {
 		t.Fatal("绑定失败时 handler 不应被调用")
+	}
+}
+
+// TestHttpEngine_MultiLevelStructPointerE2E 验证 JSON 绑定产生 **struct 后，
+// nonzero 校验与请求阶段 default 都会穿透非 nil 指针链；空必填返回 400，合法请求补默认值后 200。
+func TestHttpEngine_MultiLevelStructPointerE2E(t *testing.T) {
+	type inner struct {
+		Name  string  `json:"name" nonzero:"true"`
+		Label *string `json:"label" default:"filled"`
+	}
+	type req struct {
+		Inner **inner `json:"inner"`
+	}
+	type res struct {
+		Name  string `json:"name"`
+		Label string `json:"label"`
+	}
+	router := NewRouter()
+	router.POST("/deep", func(_ context.Context, req req) (res, error) {
+		out := res{}
+		if req.Inner != nil && *req.Inner != nil {
+			out.Name = (*req.Inner).Name
+			if (*req.Inner).Label != nil {
+				out.Label = *(*req.Inner).Label
+			}
+		}
+		return out, nil
+	})
+	engine := NewEngine()
+	engine.Router = router
+
+	rec := serveJSONOn(t, engine, http.MethodPost, "/deep", `{"inner":{"name":""}}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty nested required field: status = %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "inner.name") {
+		t.Fatalf("validation error should identify inner.name, body=%s", rec.Body.String())
+	}
+
+	rec = serveJSONOn(t, engine, http.MethodPost, "/deep", `{"inner":{"name":"ok"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid nested request: status = %d, want 200, body=%s", rec.Code, rec.Body.String())
+	}
+	var got res
+	decodeData(t, rec, &got)
+	if got.Name != "ok" || got.Label != "filled" {
+		t.Fatalf("nested result = %+v, want name=ok label=filled", got)
+	}
+}
+
+// TestHttpEngine_NilRequestFromNext 验证 next(w, nil) 不会污染错误与 panic 收尾：
+// 位图与递归两条链路径下，成功、普通错误、handler panic 均使用当前 request，
+// 普通错误/panic 返回默认 500 且不逃逸引擎恢复；RequestFromContext 仍返回原 request。
+func TestHttpEngine_NilRequestFromNext(t *testing.T) {
+	type req struct{}
+	type res struct {
+		Path string `json:"path"`
+	}
+	for _, layers := range []int{1, 65} {
+		for _, mode := range []string{"success", "error", "panic"} {
+			t.Run(fmt.Sprintf("layers=%d/%s", layers, mode), func(t *testing.T) {
+				var seenReq *http.Request
+				router := NewRouter()
+				handler := func(ctx context.Context, _ req) (res, error) {
+					seenReq, _ = RequestFromContext(ctx)
+					switch mode {
+					case "error":
+						return res{}, errors.New("handler failed")
+					case "panic":
+						panic("handler panic")
+					default:
+						return res{Path: seenReq.URL.Path}, nil
+					}
+				}
+				mws := make([]MiddlewareHandler, 0, layers)
+				for i := 0; i < layers; i++ {
+					if i == layers-1 {
+						mws = append(mws, func(_ context.Context, w http.ResponseWriter, _ *http.Request, next NextFunc) error {
+							return next(w, nil)
+						})
+						continue
+					}
+					mws = append(mws, func(_ context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+						return next(w, r)
+					})
+				}
+				router.GET("/nil-next", handler, mws...)
+
+				engine := NewEngine()
+				engine.Router = router
+				original := httptest.NewRequest(http.MethodGet, "/nil-next", nil)
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, original)
+
+				if seenReq != original {
+					t.Fatalf("handler RequestFromContext = %p, want original %p", seenReq, original)
+				}
+				switch mode {
+				case "success":
+					if rec.Code != http.StatusOK {
+						t.Fatalf("status = %d, want 200, body=%s", rec.Code, rec.Body.String())
+					}
+					var got res
+					decodeData(t, rec, &got)
+					if got.Path != "/nil-next" {
+						t.Fatalf("response path = %q, want /nil-next", got.Path)
+					}
+				default:
+					if rec.Code != http.StatusInternalServerError {
+						t.Fatalf("status = %d, want 500, body=%s", rec.Code, rec.Body.String())
+					}
+				}
+			})
+		}
 	}
 }

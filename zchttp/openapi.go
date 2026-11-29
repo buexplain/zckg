@@ -117,6 +117,13 @@ func GenerateOpenAPI(r *Router, info OpenAPIInfo) map[string]any {
 	g.collectDefaultsReachability(r)
 
 	paths := map[string]any{}
+	// 记录归一化 path+method 对应的原始模板：不同模板映射到同一 OpenAPI operation 时
+	// 无法无损表达，必须显式报错而不是静默覆盖。
+	type operationKey struct {
+		path   string
+		method string
+	}
+	operationOwners := make(map[operationKey]string, len(r.routes))
 	// 排序 method 与 path 保证输出确定性（不同包同名类型的 schema 序号稳定，快照/增量 diff 友好）
 	sortedRoutes := make([]routeRecord, len(r.routes))
 	copy(sortedRoutes, r.routes)
@@ -127,10 +134,10 @@ func GenerateOpenAPI(r *Router, info OpenAPIInfo) map[string]any {
 		return sortedRoutes[i].path < sortedRoutes[j].path
 	})
 	for _, rec := range sortedRoutes {
-		// 参数路由的 {name}/{name?}/{name...} 段声明为 path 参数并从 query 排除；
+		// 参数路由的 {name}/{name...} 段声明为 path 参数并从 query 排除；
 		// 静态路由无参数段，paramNames/pathParamNotes 为空集。
-		// OpenAPI 无 {name?}/{name...} 语法，二者转换为 {name} 形式；
-		// OpenAPI 3.0 要求 path 参数必须 required:true，运行时可选/通配语义写入 description。
+		// OpenAPI 无 {name...} 语法，转换为 {name} 形式；
+		// OpenAPI 3.0 要求 path 参数必须 required:true，运行时通配语义写入 description。
 		segments, perr := parseRoutePath(rec.path)
 		if perr != nil {
 			continue // 注册阶段已校验，防御性跳过
@@ -143,15 +150,10 @@ func GenerateOpenAPI(r *Router, info OpenAPIInfo) map[string]any {
 				continue
 			}
 			paramNames[seg.name] = true
-			// 可选参数省略与通配尾段零段命中都不会写入字段，default 仍会生效；
-			// 只有必选 {name} 的路径值必然覆盖 default，需要抑制展示。
-			if seg.optional || seg.catchAll {
+			// 通配尾段零段命中不会写入字段，default 仍会生效；
+			// 必选 {name} 的路径值必然覆盖 default，需要抑制展示。
+			if seg.catchAll {
 				pathParamDefaultable[seg.name] = true
-			}
-			switch {
-			case seg.optional:
-				pathParamNotes[seg.name] = "运行时可选：省略该段时路由仍可命中；OpenAPI 3.0 要求 path 参数必须声明为 required。"
-			case seg.catchAll:
 				pathParamNotes[seg.name] = "运行时为通配尾段：捕获剩余路径（可为空）；OpenAPI 3.0 要求 path 参数必须声明为 required。"
 			}
 		}
@@ -159,15 +161,23 @@ func GenerateOpenAPI(r *Router, info OpenAPIInfo) map[string]any {
 		if op == nil {
 			continue
 		}
-		// 路径模板转换为 OpenAPI 规范形式：{name?} → {name}、{name...} → {name}（参数名不含 "."，替换无误伤）
-		openapiPath := strings.ReplaceAll(rec.path, "?}", "}")
-		openapiPath = strings.ReplaceAll(openapiPath, "...}", "}")
+		// 路径模板转换为 OpenAPI 规范形式：{name...} → {name}（参数名不含 "."，替换无误伤）
+		openapiPath := strings.ReplaceAll(rec.path, "...}", "}")
+		method := strings.ToLower(rec.method)
+		key := operationKey{path: openapiPath, method: method}
+		if prev, ok := operationOwners[key]; ok && prev != rec.path {
+			panic(fmt.Sprintf(
+				"OpenAPI path conflict: %s %s and %s %s both map to %s %s; OpenAPI 3.0 cannot represent both templates in one operation",
+				rec.method, prev, rec.method, rec.path, rec.method, openapiPath,
+			))
+		}
+		operationOwners[key] = rec.path
 		item, ok := paths[openapiPath].(map[string]any)
 		if !ok {
 			item = map[string]any{}
 			paths[openapiPath] = item
 		}
-		item[strings.ToLower(rec.method)] = op
+		item[method] = op
 	}
 
 	infoMap := map[string]any{
@@ -370,13 +380,13 @@ func (g *openAPIGenerator) walkDefaultsReachability(t reflect.Type, viaDefaults 
 }
 
 // buildOperation 构造单个操作对象（parameters/requestBody/responses/tags/summary/deprecated）。
-// paramNames 为路径模板中的 {name}/{name?}/{name...} 参数名集合（无参数段的路由为空集）：所有方法均声明
+// paramNames 为路径模板中的 {name}/{name...} 参数名集合（无参数段的路由为空集）：所有方法均声明
 // path 参数（含被 ignore 的字段——path 声明受规范强制，见 buildPathParams），
-// GET/DELETE/HEAD 不再重复展示为 query；pathParamNotes 为可选参数与通配尾段的运行时语义说明。
+// GET/DELETE/HEAD 不再重复展示为 query；pathParamNotes 为通配尾段的运行时语义说明。
 // Req 嵌入 KeepRawBody 时与 GET 同样只绑定 query：其余方法的非路径字段输出为 query 参数，
 // requestBody 输出通用声明 {"content": {"*/*": {"schema": {}}}}（接受任意请求体、原样处理，不从字段推导）。
-// pathParamDefaultable 标记哪些 path 参数在省略/零段命中时仍会保留 default：
-// 可选参数 {name?} 与通配尾段 {name...} 为 true，必选 {name} 为 false（路径值必然覆盖 default）。
+// pathParamDefaultable 标记哪些 path 参数在零段命中时仍会保留 default：
+// 通配尾段 {name...} 为 true，必选 {name} 为 false（路径值必然覆盖 default）。
 // 只有为 true 时才在 schema 展示 default。
 func (g *openAPIGenerator) buildOperation(method string, entry *routeEntry, paramNames map[string]bool, pathParamNotes map[string]string, pathParamDefaultable map[string]bool) map[string]any {
 	// 使用注册阶段预计算的类型信息，避免重复反射
@@ -485,15 +495,15 @@ func (g *openAPIGenerator) buildQueryParams(reqType reflect.Type, meta structMet
 	return params
 }
 
-// buildPathParams 为所有方法的参数路由 {name}/{name?}/{name...} 段声明 path 参数。
+// buildPathParams 为所有方法的参数路由 {name}/{name...} 段声明 path 参数。
 // path 声明受 OpenAPI 规范强制（每个模板表达式都必须有对应参数），因此**不受 ignore 影响**：
 // 被 ignore 的路径字段仍声明为 path 参数，只是不再出现在 body schema 与 query 中，
 // 从而避免生成"占位符无对应声明"的非法文档。
 // meta 为注册阶段预计算的 structMeta；paramNames 为路径模板中的参数名集合；
-// pathParamNotes 为可选参数（{name?}）与通配尾段（{name...}）的运行时语义说明；
-// pathParamDefaultable 标记参数在省略/零段命中时是否会保留 default；必选 {name} 不展示无效的 default。
+// pathParamNotes 为通配尾段（{name...}）的运行时语义说明；
+// pathParamDefaultable 标记参数在零段命中时是否会保留 default；必选 {name} 不展示无效的 default。
 // OpenAPI 3.0 强制 path 参数 required:true，因此所有 path 参数一律输出 required:true，
-// 可省略语义只能通过 description 表达（生成文档仍可被规范校验器接受）。
+// 通配语义只能通过 description 表达（生成文档仍可被规范校验器接受）。
 // 带 deprecated:"true" 的字段在 Parameter Object 顶层输出 deprecated: true。
 func (g *openAPIGenerator) buildPathParams(reqType reflect.Type, meta structMeta, paramNames map[string]bool, pathParamNotes map[string]string, pathParamDefaultable map[string]bool) []any {
 	if reqType.Kind() != reflect.Struct {

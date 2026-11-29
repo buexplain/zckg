@@ -60,9 +60,9 @@ structMeta
 `routeNode` 同一节点可同时持有：
 
 - `static map[string]*routeNode`：静态段；
-- `param *routeNode`：参数段（`{name}` / `{name?}`）；
+- `param *routeNode`：参数段（`{name}`）；
 - `catchAll *routeNode`：通配尾段（`{name...}`）；
-- `entries[0]`：该节点终点路由；`entries[1]`：可选参数省略分支；
+- `entry`：该节点终点路由；
 - `regEntry`：该节点代表的路由（用于冲突提示）。
 
 ### 2. 插入
@@ -70,8 +70,8 @@ structMeta
 `insertRoute` 逐段下探：
 
 - 静态段：新建/复用 `static[literal]`；
-- 通配段：写入 `catchAll`，同名冲突 panic，终点写 `entries[0]`；
-- 参数段：同名、可选性必须一致，否则 panic；可选参数同时写 `param.entries[1]`（省略分支），并继续下探以支持后续段命中 `entries[0]`；
+- 通配段：写入 `catchAll`，同名冲突 panic，终点写 `entry`；
+- 参数段：同位置参数名必须一致，否则 panic，然后继续下探；
 - 终点重复注册 panic；冲突消息含双方 handler 文件/行号。
 
 `Any` 先对所有 9 个方法 `prepareRegistration`，再克隆树逐方法预检，全部通过才提交；任一步 panic 都不会残留部分方法。
@@ -80,7 +80,7 @@ structMeta
 
 `matchPath` 逐段子串扫描，不预切分整个路径：
 
-1. 路径为空：终点 `entries[0]` > 可选省略 `param.entries[1]` > 通配零段 `catchAll.entries[0]`；
+1. 路径为空：终点 `entry` > 通配零段 `catchAll.entry`；
 2. 静态段优先，失败回溯；
 3. 参数段不匹配空段，捕获当前段；
 4. 静态/参数都失败时，通配槽捕获进入本层时的剩余路径（去掉前导 `/`，可含多段）。
@@ -139,7 +139,7 @@ bindRequestData(r, reqPtr, meta, multipartMaxMemory, keepRawBody)
 `bindPathParams` 按注册顺序取 `pathParamBinding.indices`，用同一个 `setScalar` 写字段：
 
 - 覆盖同名 query/body；
-- 尾部可选参数省略/通配零段命中时捕获值不足，`break`，保留模板 default/零值；
+- 通配零段命中时捕获值不足，`break`，保留模板 default/零值；
 - 单个参数转换失败立即 400（`BindingError`）。
 
 ### 5. 来源参与后的严格性
@@ -156,7 +156,7 @@ query、urlencoded/multipart body、路径参数一旦参与绑定，已知字�
 
 `applyDefaults(reqPtr, meta, requestPhase)`：
 
-- 注册阶段：`hasDefault && CanSet && IsZero` → 填充；递归进入值 struct、固定数组、有元素的切片/map、非 nil 指针。
+- 注册阶段：`hasDefault && CanSet && IsZero` → 填充；递归进入值 struct、固定数组、有元素的切片/map、非 nil 指针链。
 - 请求阶段：`hasDefault && CanSet && Kind==Ptr && IsNil` → 填充；值类型一律跳过。
 
 容器递归规则：
@@ -227,9 +227,10 @@ validateRequest(reqPtr, meta, needsNonzero)
 
 1. 按当前层号检查 `calledBits`；已调用 → `ErrNextCalledMultipleTimes`；
 2. 置位；
-3. 若 `r` 换了，`c.ctx = nextContext(c.ctx, r)`（用 `r.Context()`，缺 requestState 时补挂）；
-4. 更新 `c.w/c.r` 与 `requestState.w/req`；
-5. 执行下一层。
+3. `r` 为 nil 时归一化为当前 request；
+4. 若 `r` 换了，`c.ctx = nextContext(c.ctx, r)`（用 `r.Context()`，缺 requestState 时补挂）；
+5. 更新 `c.w/c.r` 与 `requestState.w/req`；
+6. 执行下一层。
 
 外层中间件的 `ctx` 参数不会被下游替换改变；它通过 `BoundResFromContext(ctx)` 读的是同一个 `requestState`，所以后置阶段能看到 handler 的 Res。
 
@@ -322,7 +323,7 @@ JSON 编码使用池化 `json.Encoder`，关闭 HTML 转义；先编码到缓冲
 ### 5. 参数与 required
 
 - `buildQueryParams`：GET/DELETE/HEAD，跳过 `name==""`/`"-"`、path 字段、`ignore`、文件、非 `isQueryBindableType`。
-- `buildPathParams`：所有方法声明 path，`required:true`；可选/通配语义写 description；必选 path 抑制 default。
+- `buildPathParams`：所有方法声明 path，`required:true`；通配语义写 description；必选 path 抑制 default。
 - `requestBodyRequired`：以 `defaultReq` 为初始状态，排除 path 字段后跑 `validateNonzero`；失败 → body required。自定义 `Validate` 不参与。
 - `KeepRawBody`：其余方法把非路径字段作 query，requestBody 固定 `{"content":{"*/*":{"schema":{}}}}`。
 - 响应：统一包装 `Response_<Type>`，data 指向 `<Type>Response`；`OpenAPIInfo.ResponseWrapper` 可自定义包装并校验占位符。

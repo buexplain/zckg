@@ -422,6 +422,76 @@ func TestValidateCustomPlainError(t *testing.T) {
 
 // ========== 嵌套结构体递归校验 ==========
 
+// TestValidateNonzero_MultiLevelStructPointer 锁死非 nil 多级指针包裹的 struct
+// 仍会穿透校验 nonzero：单层与双层指针结果一致，nil 外层/内层则因不可达跳过。
+func TestValidateNonzero_MultiLevelStructPointer(t *testing.T) {
+	type inner struct {
+		Name string `json:"name" nonzero:"true"`
+	}
+	type req struct {
+		Inner **inner `json:"inner"`
+	}
+	meta := buildStructMeta(reflect.TypeOf(req{}))
+
+	validInner := &inner{Name: "ok"}
+	emptyInner := &inner{}
+	var nilInner *inner
+	cases := []struct {
+		name      string
+		req       req
+		wantField string
+	}{
+		{name: "双层指针合法值", req: req{Inner: &validInner}},
+		{name: "双层指针空必填", req: req{Inner: &emptyInner}, wantField: "inner.name"},
+		{name: "外层nil跳过", req: req{}},
+		{name: "外层非nil内层nil跳过", req: req{Inner: &nilInner}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := validateNonzero(reflect.ValueOf(&c.req), meta)
+			if c.wantField == "" {
+				if err != nil {
+					t.Fatalf("expected no error, got %v", err)
+				}
+				return
+			}
+			var ve *ValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("expected *ValidationError, got %v", err)
+			}
+			if ve.Field != c.wantField {
+				t.Fatalf("error field = %q, want %q", ve.Field, c.wantField)
+			}
+		})
+	}
+}
+
+// TestValidateNonzero_PointerCycleTerminates 锁死自引用指针类型（type P *P）不会让
+// 指针链解引用死循环；无法到达 struct 的循环链应被深度上限截断并跳过。
+func TestValidateNonzero_PointerCycleTerminates(t *testing.T) {
+	type selfPtr *selfPtr
+	type req struct {
+		Loop selfPtr `json:"loop"`
+	}
+	var loop selfPtr
+	loop = &loop
+	value := req{Loop: loop}
+	meta := buildStructMeta(reflect.TypeOf(value))
+
+	done := make(chan error, 1)
+	go func() {
+		done <- validateNonzero(reflect.ValueOf(&value), meta)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("self-referential pointer chain should be skipped, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("validateNonzero did not terminate on self-referential pointer chain")
+	}
+}
+
 // TestValidateRequiredNestedAllPass 全部字段正确填写，校验通过
 func TestValidateRequiredNestedAllPass(t *testing.T) {
 	router := NewRouter()

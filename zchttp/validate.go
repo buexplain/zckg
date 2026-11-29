@@ -53,7 +53,7 @@ func validateCustom(reqPtr reflect.Value, meta structMeta) error {
 }
 
 // validateNonzero 在参数绑定完成后，校验 nonzero 字段不得为零值。
-// 递归进入嵌套结构体字段（含 *struct 指针穿透），使用 visited 防止循环引用。
+// 递归进入嵌套结构体字段（含任意层非 nil 指针穿透），使用 visited 防止循环引用。
 //
 // 校验规则：
 //   - 只要字段标注 nonzero:"true"，就校验零值，所见即所得；
@@ -159,8 +159,8 @@ func releaseVisitMap(m map[visitKey]bool) {
 // validateNonzeroWalk 递归遍历结构体树，校验每个结构体的 nonzero 字段。
 // 规则：
 //   - 若字段 nonzero 且零值 → 报错
-//   - 若字段 nonzero 且非零 → 校验通过，若为嵌套结构体/指针/结构体切片/结构体数组/map 则递归进入
-//   - 若字段非 nonzero 但为嵌套结构体/指针/结构体切片/结构体数组/map 且非零值 → 不报本级，但递归进入子字段校验
+//   - 若字段 nonzero 且非零 → 校验通过，若为嵌套结构体/非 nil 指针链/结构体切片/结构体数组/map 则递归进入
+//   - 若字段非 nonzero 但为嵌套结构体/非 nil 指针链/结构体切片/结构体数组/map 且非零值 → 不报本级，但递归进入子字段校验
 //
 // prefix 为嵌套路径前缀（如 "company."），顶层调用时传空字符串。
 // 报错时 Field 为 prefix + 字段绑定名，如 "company.name"，与 API 命名一致，便于客户端定位。
@@ -201,11 +201,7 @@ func validateNonzeroWalk(v reflect.Value, meta structMeta, visited map[visitKey]
 		if fv.IsZero() && fv.Kind() != reflect.Array {
 			continue
 		}
-		subV := fv
-		wasPtr := subV.Kind() == reflect.Ptr
-		if wasPtr {
-			subV = subV.Elem()
-		}
+		subV, wasPtr := derefValue(fv)
 		if subV.Kind() == reflect.Struct {
 			subMeta := cachedStructMeta(subV.Type())
 			// 指针解引用后的目标是真实堆对象（地址稳定）；

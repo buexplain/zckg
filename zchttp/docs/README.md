@@ -103,7 +103,7 @@ ServeHTTP
 | --- | --- | --- |
 | 引擎入口、默认回调、MaxBodyBytes | `httpEngine.go` | `httpEngine_test.go` |
 | 路由器、分组、注册冲突 | `router.go` | `router_test.go` |
-| 基数树匹配、可选/通配 | `router_trie.go` | `router_trie_test.go` |
+| 基数树匹配、参数/通配 | `router_trie.go` | `router_trie_test.go` |
 | 注册期预计算、KeepRawBody、路径参数绑定 | `buildEntry.go` | `buildEntry_test.go` |
 | 字段元信息、来源投影、重复名 | `meta.go` | `meta_test.go` |
 | query/body/path 绑定、时间解析、文件 | `binding.go` | `binding_test.go` |

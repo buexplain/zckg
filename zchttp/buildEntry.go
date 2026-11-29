@@ -53,7 +53,6 @@ type pathParamBinding struct {
 	indices      []int          // 从 Req 根结构体出发的字段索引路径（复用 fieldMeta.indices 机制）
 	timeFormat   string         // 复用字段的 time_format 标签
 	timeLocation *time.Location // 复用字段的 time_location 标签
-	optional     bool           // 对应的路由参数是否为可选参数 {name?}（通配尾段 {name...} 为 false，零段命中由捕获值缺失表达）
 }
 
 // buildEntry 校验 handler 签名、构建中间件链、预计算反射信息，返回完整的 routeEntry。
@@ -290,7 +289,6 @@ func attachPathParamBindings(entry *routeEntry, segments []routeSegment, method,
 			indices:      found.indices,
 			timeFormat:   found.timeFormat,
 			timeLocation: found.timeLocation,
-			optional:     seg.optional,
 		})
 	}
 }

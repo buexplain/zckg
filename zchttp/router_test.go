@@ -1018,7 +1018,7 @@ func TestParamRouteInvalidSyntaxPanic(t *testing.T) {
 		{"digit-leading name", "/p/{1id}", "invalid parameter name"},
 		{"empty name", "/p/{}", "invalid parameter name"},
 		{"param mixed with literal", "/p/abc{id}", "invalid parameter segment"},
-		{"required after optional", "/p/{post_id?}/{comment_id}", "not allowed after optional"},
+		{"optional syntax unsupported", "/p/{post_id?}", "optional parameter syntax"},
 		{"duplicate name", "/p/{post_id}/{post_id}", "duplicate parameter name"},
 	}
 	for _, c := range cases {
@@ -1096,15 +1096,16 @@ func TestMatch_UnknownMethod(t *testing.T) {
 	if entry != nil || vals != nil {
 		t.Fatalf("expected nil for bare router, got %v %v", entry, vals)
 	}
-	// 根路径 "/" 归一化为空串后无可选参数注册时应未命中
+	// 根路径 "/" 归一化为空串且无终点路由时应未命中
 	entry, vals = router.match(http.MethodGet, "/")
 	if entry != nil || vals != nil {
 		t.Fatalf("expected nil for root path, got %v %v", entry, vals)
 	}
 }
 
-// TestParamRouteOptionalDuplicatePanic 验证可选参数终点 entries[1] 重复注册时 panic
-func TestParamRouteOptionalDuplicatePanic(t *testing.T) {
+// TestParamRouteOptionalSyntaxPanic 锁死可选参数语法不再支持：注册期 panic 并提示
+// 显式注册短路由与 {name} 路由，而不是继续提供隐式零段匹配。
+func TestParamRouteOptionalSyntaxPanic(t *testing.T) {
 	type optReq struct {
 		ID string `json:"id"`
 	}
@@ -1112,9 +1113,8 @@ func TestParamRouteOptionalDuplicatePanic(t *testing.T) {
 	h := func(_ context.Context, req optReq) (optRes, error) {
 		return optRes{}, nil
 	}
-	expectPanicContains(t, []string{"conflict"}, func() {
+	expectPanicContains(t, []string{"invalid route path", "optional parameter syntax", "{id?}", "register the shorter route"}, func() {
 		router := NewRouter()
-		router.GET("/opt/{id?}", h)
 		router.GET("/opt/{id?}", h)
 	})
 }
@@ -1177,7 +1177,7 @@ func TestSplitPathSegments(t *testing.T) {
 }
 
 func TestParseRoutePathValid(t *testing.T) {
-	segments, err := parseRoutePath("/posts/{post_id}/comments/{comment_id?}")
+	segments, err := parseRoutePath("/posts/{post_id}/comments/{comment_id}")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1185,7 +1185,7 @@ func TestParseRoutePathValid(t *testing.T) {
 		{literal: "posts"},
 		{name: "post_id", isParam: true},
 		{literal: "comments"},
-		{name: "comment_id", isParam: true, optional: true},
+		{name: "comment_id", isParam: true},
 	}
 	if !reflect.DeepEqual(segments, want) {
 		t.Fatalf("segments = %+v, want %+v", segments, want)
@@ -1204,14 +1204,14 @@ func TestParseRoutePathInvalid(t *testing.T) {
 		{"param not whole segment prefix", "/p/abc{id}", "invalid parameter segment"},
 		{"param not whole segment suffix", "/p/{id}x", "invalid parameter segment"},
 		{"unbalanced braces", "/p/{id", "invalid parameter segment"},
-		{"required after optional param", "/p/{a?}/{b}", "not allowed after optional"},
-		{"static after optional param", "/p/{a?}/x", "not allowed after optional"},
+		{"optional syntax", "/p/{a?}", "optional parameter syntax"},
+		{"optional after required", "/p/{a}/{b?}", "optional parameter syntax"},
 		{"duplicate param name", "/p/{a}/{a}", "duplicate parameter name"},
 		{"empty segment", "/p//{a}", "empty path segment"},
 		{"param after catch-all", "/p/{rest...}/{b}", "not allowed after catch-all"},
 		{"static after catch-all", "/p/{rest...}/x", "not allowed after catch-all"},
 		{"optional then catch-all suffix", "/p/{a?...}", `invalid parameter name "a?"`},
-		{"catch-all then optional suffix", "/p/{a...?}", `invalid parameter name "a..."`},
+		{"catch-all then optional suffix", "/p/{a...?}", "optional parameter syntax"},
 		{"catch-all without name", "/p/{...}", `invalid parameter name ""`},
 		{"catch-all not whole segment", "/p/x{a...}", "{name...}"},
 	}
@@ -1228,8 +1228,8 @@ func TestParseRoutePathInvalid(t *testing.T) {
 	}
 }
 
-// TestParseRoutePathCatchAllValid 验证通配尾段 {name...} 解析为 isParam=true、catchAll=true，
-// 且不标记 optional；覆盖单独使用、跟在必选参数后、根路径三种合法位置
+// TestParseRoutePathCatchAllValid 验证通配尾段 {name...} 解析为 isParam=true、catchAll=true；
+// 覆盖单独使用、跟在必选参数后、根路径三种合法位置
 func TestParseRoutePathCatchAllValid(t *testing.T) {
 	cases := []struct {
 		name string

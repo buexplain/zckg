@@ -58,7 +58,7 @@
 - `nonzero:"true"` 校验零值；`"false"`、未标注、非法值都不校验。
 - 校验使用 `reflect.Value.IsZero`：nil 指针/切片、空字符串、0、false 都是零值。
 - 与 `default` 独立解析：校验阶段看的是默认值填充后的值；OpenAPI 只有“能解析且本身非零”的 default 才能取消 required。
-- 递归：嵌套 struct/指针、单层容器（`[]Struct`、`[]*Struct`、`[N]Struct`、`[N]*Struct`、`map[K]Struct`、`map[K]*Struct`）及其非 nil 指针包裹；固定数组即使整体为零也逐元素；nil/空切片、nil map 无元素；多层容器不穿透。
+- 递归：嵌套 struct/指针、单层容器（`[]Struct`、`[]*Struct`、`[N]Struct`、`[N]*Struct`、`map[K]Struct`、`map[K]*Struct`）及其任意层非 nil 指针包裹；固定数组即使整体为零也逐元素；nil/空切片、nil map 无元素；多层容器不穿透。
 - 错误路径使用 Form 链绑定名；切片/数组不附加索引；map 追加 `fmt.Sprint(key)`，key 中的点号不转义。
 
 ### 5. `time_format` / `time_location`
@@ -234,7 +234,7 @@
 | 值类型嵌套 struct | `$ref`，兄弟键可能被工具忽略 | `$ref` |
 | 指针 struct | `{nullable:true, allOf:[$ref]}` | 同左 |
 | 文件字段 | multipart `string/binary` | — |
-| path 参数 | 所有方法都声明，`required:true`；可选/通配语义写 description | — |
+| path 参数 | 所有方法都声明，`required:true`；通配语义写 description | — |
 | KeepRawBody | 非路径字段作 query，requestBody `*/*` | — |
 
 完整的 schema 生成流程见 [internals.md](internals.md) 的“OpenAPI 生成器”一节，标签角色清单见 [openapi.md](openapi.md)。

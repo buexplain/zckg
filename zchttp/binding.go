@@ -242,7 +242,7 @@ func bindValuesMode(reqPtr reflect.Value, values map[string][]string, files map[
 // bindPathParams 将捕获的路由路径参数值按注册顺序写入 Req 字段。
 // 路径参数覆盖同名 query/body 值，必须在 bindRequestData 之后调用。
 // 单个参数转换失败立即返回错误（区别于 bindValues 的尽力绑定策略）；
-// 尾部可选参数省略或通配零段命中时无捕获值，跳过绑定以保留模板默认值或零值。
+// 通配零段命中时无捕获值，跳过绑定以保留模板默认值或零值。
 func bindPathParams(reqPtr reflect.Value, params []pathParamBinding, values []string) error {
 	elem := reqPtr.Elem()
 	if elem.Kind() != reflect.Struct {
@@ -250,7 +250,7 @@ func bindPathParams(reqPtr reflect.Value, params []pathParamBinding, values []st
 	}
 	for i := range params {
 		if i >= len(values) {
-			// 尾部可选参数省略或通配零段命中，剩余绑定均跳过
+			// 通配零段命中时捕获值不足，剩余绑定均跳过
 			break
 		}
 		fieldValue := fieldByIndex(elem, params[i].indices)

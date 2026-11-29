@@ -48,43 +48,6 @@ func TestTrieRequiredParamMatch(t *testing.T) {
 	}
 }
 
-func TestTrieOptionalParamMatch(t *testing.T) {
-	router := NewRouter()
-	router.GET("/user/{name?}", hello)
-
-	// 提供参数时
-	entry, values := router.match("GET", "/user/guest")
-	if entry == nil || !reflect.DeepEqual(values, []string{"guest"}) {
-		t.Fatalf("match /user/guest = %v, %v; want hit with [guest]", entry, values)
-	}
-	// 省略可选参数时
-	entry, values = router.match("GET", "/user")
-	if entry == nil || len(values) != 0 {
-		t.Fatalf("match /user = %v, %v; want omitted branch with empty values", entry, values)
-	}
-	// 多一段不命中
-	if e, _ := router.match("GET", "/user/a/b"); e != nil {
-		t.Fatal("/user/a/b should not match /user/{name?}")
-	}
-}
-
-func TestTrieMultiParamsTrailingOptional(t *testing.T) {
-	router := NewRouter()
-	router.GET("/posts/{post_id}/comments/{comment_id?}", paramEcho)
-
-	entry, values := router.match("GET", "/posts/1/comments")
-	if entry == nil || !reflect.DeepEqual(values, []string{"1"}) {
-		t.Fatalf("omitted trailing optional: entry=%v values=%v", entry, values)
-	}
-	entry, values = router.match("GET", "/posts/1/comments/2")
-	if entry == nil || !reflect.DeepEqual(values, []string{"1", "2"}) {
-		t.Fatalf("present trailing optional: entry=%v values=%v", entry, values)
-	}
-	if e, _ := router.match("GET", "/posts/1"); e != nil {
-		t.Fatal("/posts/1 should not match (no terminal entry)")
-	}
-}
-
 func TestTrieStaticPreferredOverParam(t *testing.T) {
 	router := NewRouter()
 	router.GET("/user/list", hello)
@@ -135,12 +98,6 @@ func TestTrieParamConflictPanics(t *testing.T) {
 		router := NewRouter()
 		router.GET("/a/{x}/b", paramEcho)
 		router.GET("/a/{y}/c", paramEcho)
-	})
-	// 同一参数可选性不一致
-	expectPanicContains(t, []string{"optionality conflict", "{post_id}"}, func() {
-		router := NewRouter()
-		router.GET("/p/{post_id}", paramEcho)
-		router.GET("/p/{post_id?}", paramEcho)
 	})
 }
 
@@ -193,10 +150,9 @@ type catchAllReq struct {
 }
 
 // 以下 handler 仅用于区分命中的是哪条路由（按 handlerName 后缀识别）
-func caRest(_ context.Context, _ catchAllReq) (paramRes, error)     { return paramRes{}, nil }
-func caParam(_ context.Context, _ catchAllReq) (paramRes, error)    { return paramRes{}, nil }
-func caStatic(_ context.Context, _ catchAllReq) (paramRes, error)   { return paramRes{}, nil }
-func caOptional(_ context.Context, _ catchAllReq) (paramRes, error) { return paramRes{}, nil }
+func caRest(_ context.Context, _ catchAllReq) (paramRes, error)   { return paramRes{}, nil }
+func caParam(_ context.Context, _ catchAllReq) (paramRes, error)  { return paramRes{}, nil }
+func caStatic(_ context.Context, _ catchAllReq) (paramRes, error) { return paramRes{}, nil }
 
 // trieMatchCase 描述一次 GET 匹配的期望：handler 为期望命中的 handler 函数名（"" 表示不命中），
 // values 为期望捕获值（nil 与空切片等价，均表示无捕获）
@@ -328,15 +284,15 @@ func TestTrieCatchAllCrossLevelPriority(t *testing.T) {
 	})
 }
 
-// TestTrieCatchAllCoexistOptional 锁死同节点可选参数与通配并存时的零段优先级：
-// 可选参数省略分支优先于通配零段；单段命中可选参数；多段落通配
-func TestTrieCatchAllCoexistOptional(t *testing.T) {
+// TestTrieCatchAllCoexistParam 锁死同节点必选参数与通配并存：
+// 单段命中参数；零段命中通配；多段同样落通配。
+func TestTrieCatchAllCoexistParam(t *testing.T) {
 	router := NewRouter()
-	router.GET("/a/{x?}", caOptional)
+	router.GET("/a/{x}", caParam)
 	router.GET("/a/{rest...}", caRest)
 	assertTrieMatches(t, router, []trieMatchCase{
-		{"optional omitted over zero segment", "/a", "caOptional", nil},
-		{"optional present", "/a/1", "caOptional", []string{"1"}},
+		{"param present", "/a/1", "caParam", []string{"1"}},
+		{"zero segment catch-all", "/a", "caRest", nil},
 		{"multi segments", "/a/1/2", "caRest", []string{"1/2"}},
 	})
 }
@@ -415,7 +371,7 @@ func BenchmarkMatchCatchAllAfterParamMiss(b *testing.B) {
 }
 
 // TestTrieParamRejectsEmptySegment 锁死参数段不匹配空段：/a/{x}/b 对 /a//b 不命中（而非以 x="" 命中），
-// "必选参数 + 通配尾段"同样不以空段命中（可选参数只能位于末尾，末尾空段已被归一化去除，无需单列）；同节点存在通配尾段时空段改由通配捕获（含前导 "/"）；
+// "必选参数 + 通配尾段"同样不以空段命中；同节点存在通配尾段时空段改由通配捕获（含前导 "/"）；
 // 非空段照常命中参数分支。
 func TestTrieParamRejectsEmptySegment(t *testing.T) {
 	required := NewRouter()
@@ -449,7 +405,6 @@ type refSegKind int
 const (
 	refStaticSeg refSegKind = iota
 	refParamSeg
-	refOptionalSeg
 	refCatchAllSeg
 )
 
@@ -466,7 +421,6 @@ type refRoute struct {
 
 func refStatic(text string) refSegment   { return refSegment{kind: refStaticSeg, text: text} }
 func refParam(name string) refSegment    { return refSegment{kind: refParamSeg, text: name} }
-func refOptional(name string) refSegment { return refSegment{kind: refOptionalSeg, text: name} }
 func refCatchAll(name string) refSegment { return refSegment{kind: refCatchAllSeg, text: name} }
 
 // path 将参考路由渲染为可交给被测 Router 注册的路径模板。
@@ -481,8 +435,6 @@ func (r refRoute) path() string {
 			parts[i] = seg.text
 		case refParamSeg:
 			parts[i] = "{" + seg.text + "}"
-		case refOptionalSeg:
-			parts[i] = "{" + seg.text + "?}"
 		case refCatchAllSeg:
 			parts[i] = "{" + seg.text + "...}"
 		}
@@ -507,7 +459,7 @@ func refMatchHandler(_ context.Context, _ refMatchReq) (refMatchRes, error) {
 
 // refRoutesConflict 独立判定两条参考路由在注册期是否会冲突：
 // 静态段与参数/通配槽可共存；同位置通配名不一致或重复终点冲突；
-// 同位置参数名或可选性不一致冲突；一方是另一方前缀时可共存。
+// 同位置参数名不一致冲突；一方是另一方前缀时可共存。
 func refRoutesConflict(a, b refRoute) bool {
 	for i := 0; i < len(a.segments) && i < len(b.segments); i++ {
 		x, y := a.segments[i], b.segments[i]
@@ -523,7 +475,7 @@ func refRoutesConflict(a, b refRoute) bool {
 		case x.kind == refCatchAllSeg || y.kind == refCatchAllSeg:
 			return false
 		default:
-			if x.text != y.text || (x.kind == refOptionalSeg) != (y.kind == refOptionalSeg) {
+			if x.text != y.text {
 				return true
 			}
 		}
@@ -532,11 +484,10 @@ func refRoutesConflict(a, b refRoute) bool {
 }
 
 // 参考匹配器为每个决策位置打分，按字典序取最高分，等价于基数树的
-// 静态 > 参数 > 通配、路径耗尽时终点 > 可选省略 > 通配零段。
+// 静态 > 参数 > 通配、路径耗尽时终点 > 通配零段。
 const (
 	refRankStatic   = 3
 	refRankParam    = 2
-	refRankOmit     = 2
 	refRankCatchAll = 1
 	refRankTerminal = 3
 )
@@ -554,16 +505,8 @@ func (r refRoute) match(pathSegs []string) (values []string, ranks []int, ok boo
 			}
 			ranks = append(ranks, refRankStatic)
 			i++
-		case refParamSeg, refOptionalSeg:
-			if i == len(pathSegs) {
-				// 可选参数只能位于末尾（路由语法保证），路径恰在此处耗尽时走省略分支
-				if seg.kind != refOptionalSeg {
-					return nil, nil, false
-				}
-				ranks = append(ranks, refRankOmit)
-				continue
-			}
-			if pathSegs[i] == "" {
+		case refParamSeg:
+			if i == len(pathSegs) || pathSegs[i] == "" {
 				return nil, nil, false
 			}
 			values = append(values, pathSegs[i])
@@ -677,12 +620,7 @@ func generateRefRoutes(rng *rand.Rand, want int) []refRoute {
 			}
 			segments = append(segments, refStatic(refStaticWords[rng.Intn(len(refStaticWords))]))
 		}
-		switch rng.Intn(6) {
-		case 0:
-			if name := refPickParamName(rng, used); name != "" {
-				segments = append(segments, refOptional(name))
-			}
-		case 1:
+		if rng.Intn(6) == 0 {
 			segments = append(segments, refCatchAll("rest"))
 		}
 		candidate := refRoute{segments: segments}
@@ -726,13 +664,6 @@ var refCuratedRouteTables = []struct {
 		},
 	},
 	{
-		name: "optional_and_catchall",
-		routes: []refRoute{
-			{[]refSegment{refStatic("a"), refOptional("x")}},
-			{[]refSegment{refStatic("a"), refCatchAll("rest")}},
-		},
-	},
-	{
 		name: "backtrack_to_param",
 		routes: []refRoute{
 			{[]refSegment{refStatic("a"), refParam("x"), refStatic("b")}},
@@ -743,14 +674,14 @@ var refCuratedRouteTables = []struct {
 		name: "root_variants",
 		routes: []refRoute{
 			{},
-			{[]refSegment{refOptional("x")}},
+			{[]refSegment{refParam("x")}},
 			{[]refSegment{refCatchAll("rest")}},
 		},
 	},
 	{
-		name: "exact_beats_optional",
+		name: "exact_beats_param",
 		routes: []refRoute{
-			{[]refSegment{refStatic("posts"), refParam("id"), refStatic("comments"), refOptional("name")}},
+			{[]refSegment{refStatic("posts"), refParam("id"), refStatic("comments"), refParam("name")}},
 			{[]refSegment{refStatic("posts"), refParam("id"), refStatic("comments")}},
 		},
 	},
@@ -820,7 +751,7 @@ func refExhaustivePaths(alphabet []string, maxDepth int) []string {
 	return paths
 }
 
-// refRequestPaths 由路由模板实例化出命中路径与逐段前缀（覆盖可选省略、通配零段），
+// refRequestPaths 由路由模板实例化出命中路径与逐段前缀（覆盖通配零段），
 // 再补充随机路径（含内部空段），使每条路由与不命中分支都有机会被比较。
 func refRequestPaths(rng *rand.Rand, routes []refRoute, randomCount int) []string {
 	paths := make([]string, 0, len(routes)*4+randomCount+1)
@@ -838,7 +769,7 @@ func refRequestPaths(rng *rand.Rand, routes []refRoute, randomCount int) []strin
 			switch seg.kind {
 			case refStaticSeg:
 				concrete = append(concrete, seg.text)
-			case refParamSeg, refOptionalSeg:
+			case refParamSeg:
 				concrete = append(concrete, fmt.Sprintf("v%d", i))
 			case refCatchAllSeg:
 				concrete = append(concrete, fmt.Sprintf("c%d", i))
@@ -943,7 +874,7 @@ func assertTrieMatchesReference(t *testing.T, router *Router, routes []refRoute,
 }
 
 // TestTrieLinearReferenceDifferential 用独立实现的线性参考匹配器对基数树做差分校验：
-// 定向表覆盖文档锁死的静态/参数/通配优先级、可选省略与零段命中；
+// 定向表覆盖文档锁死的静态/参数/通配优先级与零段命中；
 // 随机表覆盖组合爆炸的路由形状与请求路径（含内部空段），逐条比较命中路由与捕获值。
 // 参考实现按决策位置打分取字典序最高分，与被测基数树不共享匹配或解析代码。
 func TestTrieLinearReferenceDifferential(t *testing.T) {
@@ -1001,7 +932,7 @@ func assertNormalizePathContract(t *testing.T, raw, normalized string) {
 // FuzzRouterMatch 用线性参考匹配器差分校验基数树：fuzzer 变异路由表索引与请求路径，
 // 断言命中路由与捕获值一致，并拒绝参考实现的同优先级歧义。
 // 原始路径先校验 normalizePath 契约，再经归一化交给差分，使归一化逻辑本身也在 fuzz 覆盖内。
-// 路由表固定为 8 组定向用例（静态/参数/通配优先级、可选省略、回溯、根路径），
+// 路由表固定为若干组定向用例（静态/参数/通配优先级、回溯、根路径），
 // 路径上限 64 KB，避免单次执行放大到不可控耗时。
 // 普通 go test 只运行 f.Add 种子；探索命令：
 //
@@ -1016,7 +947,7 @@ func FuzzRouterMatch(f *testing.F) {
 	pathSeeds := []string{
 		"", "/", "/a", "/a/s", "/a/1", "/a/1/2", "/a//b", "/a/s/t",
 		"/a/b", "/a/b/c", "/a/b/c/d", "/posts/1/comments", "/posts/1/comments/2",
-		"/optional/7", "/elsewhere", "//b", "/static/c",
+		"/posts/1/comments/2/x", "/elsewhere", "//b", "/static/c",
 	}
 	for i := range tables {
 		for _, seed := range pathSeeds {

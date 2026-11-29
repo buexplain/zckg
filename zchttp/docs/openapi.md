@@ -173,8 +173,9 @@ Go 原始字符串不能转义反引号；`\x60` 由 `reflect.StructTag.Get` 还
 ### 路径参数
 
 - 所有方法都声明 `in: path`、`required: true`。
-- `{name?}`/`{name...}` 转为 OpenAPI `{name}`；可选/通配语义写入 description。
-- 必选 `{name}` 不展示 default（值必被覆盖）；可选/通配零段保留 default 并展示。
+- `{name...}` 转为 OpenAPI `{name}`；通配语义写入 description。`{name?}` 不属于路由语言，注册期即 panic。
+- 不同原始模板归一化到同一 `path + method` 时生成会 panic（错误列出双方原始路径），因为 OpenAPI 3.0 无法在一个 operation 中区分；相同原始模板重复遍历不报错。
+- 必选 `{name}` 不展示 default（值必被覆盖）；通配零段保留 default 并展示。
 - `ignore` 不抑制 path 声明；字段仍从 body/query schema 排除。
 
 ## 八、响应
