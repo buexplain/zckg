@@ -3,7 +3,9 @@ package zcmodel
 import (
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/build"
+	"go/parser"
 	"go/token"
 	"io"
 	"os"
@@ -264,20 +266,68 @@ func isPathWithinDir(dir, path string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
 }
 
-// neededImportsOf 收集生成代码需要的 import 路径：
-// 遍历列的 StructFieldInfo.Import（调用者显式指定或 Generate 自动填充），去重并按字典序排序。
-// Import 为空（内置类型或无需引入包的类型）时不收集。
-func neededImportsOf(columns []*Column) []string {
-	seen := make(map[string]bool)
-	var imports []string
+// neededImport 表示生成代码对一个 import 的需求：路径及其实际使用的 selector 本地名。
+// local 为该路径在生成代码中出现的包标识符（如 rand.Source 的 rand），无法确定时为空。
+type neededImport struct {
+	path  string
+	local string
+}
+
+// neededImportsOf 收集生成代码需要的 import：
+// 遍历列的 StructFieldInfo.Import（调用者显式指定或 Generate 自动填充），按「路径 + 本地名」去重并排序。
+// Import 为空（内置类型或无需引入包的类型）时不收集；本地名优先从 StructFieldInfo.Type 的
+// selector 提取，提取不到时回退到路径末段（包名不可推导的路径保持为空）。
+func neededImportsOf(columns []*Column) []neededImport {
+	seen := make(map[neededImport]bool)
+	var imports []neededImport
 	for _, c := range columns {
 		path := c.StructFieldInfo.Import
-		if path == "" || seen[path] {
+		req := neededImport{
+			path:  path,
+			local: importLocalNameOfType(path, c.StructFieldInfo.Type),
+		}
+		if path == "" || seen[req] {
 			continue
 		}
-		seen[path] = true
-		imports = append(imports, path)
+		seen[req] = true
+		imports = append(imports, req)
 	}
-	sort.Strings(imports)
+	sort.Slice(imports, func(i, j int) bool {
+		if imports[i].path != imports[j].path {
+			return imports[i].path < imports[j].path
+		}
+		return imports[i].local < imports[j].local
+	})
 	return imports
+}
+
+// importLocalNameOfType 从字段类型表达式的 selector 中提取生成代码实际使用的包本地名，
+// 如 rand.Source -> rand、pkg.JSON[Other] -> pkg；无 selector 或存在多个候选时回退到
+// importPathLocalName(path)，后者无法推导包名时返回空串。
+func importLocalNameOfType(path, typeExpr string) string {
+	fallback := importPathLocalName(path)
+	expr, err := parser.ParseExpr(typeExpr)
+	if err != nil {
+		return fallback
+	}
+	names := make(map[string]bool)
+	ast.Inspect(expr, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); ok {
+			names[id.Name] = true
+		}
+		return true
+	})
+	if fallback != "" && names[fallback] {
+		return fallback
+	}
+	if len(names) == 1 {
+		for name := range names {
+			return name
+		}
+	}
+	return fallback
 }

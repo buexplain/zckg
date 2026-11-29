@@ -15,13 +15,13 @@
 | `columnTypeToGoType_test.go` | 归一化、映射表、fuzz |
 | `integration_test.go` | 真实 MySQL/PostgreSQL/SQLite 的列类型与 Schema 桥接 |
 | `docs_examples_compile_test.go` | 文档示例的编译级镜像（手工收录，需随文档同步） |
-| `testhelpers_test.go` | 共享 helper：`writeAndVerify`、`typeCheckGoSource`、断言、样例列/索引 |
+| `testhelpers_test.go` | 共享 helper：`writeAndVerify`、`typeCheckSingleFile`、`requireGoBuild`、断言、样例列/索引 |
 
 ## 测试分层
 
 - **纯单元**：映射表、命名、tag 转义、ddl 片段、索引块、错误文本；不触碰文件系统。
 - **端到端/golden**：临时目录 `t.TempDir()` 中调用 `Generate`，逐字段核对 tag、索引块、gofmt 一致性（`TestGenerate_SampleWithMetadataGolden`）。
-- **合并回归**：`writeAndVerify` 写存量文件 → 调用 `writeOrReplaceStruct` → 断言顺序/保留/移除，并用 `typeCheckGoSource` 做 `go/types` 编译级检查。
+- **合并回归**：`writeAndVerify` 写存量文件 → 调用 `writeOrReplaceStruct` → 断言顺序/保留/移除；普通用例用 `typeCheckSingleFile` 做单文件 `go/types` 检查，声称“可编译”的 import/方法冲突关键用例用 `requireGoBuild` 在独立临时 module 中真实构建。
 - **增量场景**：幂等（二次生成逐字节相同）、CRLF、权限位、只读目录（Windows 按平台 Skip）。
 - **集成**：真实数据库建表 → `SchemaInspector` → 桥接 → 生成 → 核对类型/注释/索引；数据库不可达时 `t.Skip`，SQLite 用内存库始终执行。
 - **fuzz**：`FuzzGenerate`、`FuzzWriteOrReplaceStruct`、`FuzzAssembleDDLFragment`、`FuzzColumnTypeToGoType`、`FuzzNameConversion`；`f.Add` 种子写在测试函数内，发现的失败语料写入 `testdata/fuzz/<Target>/`，普通 `go test` 跑种子与已存语料。
@@ -74,7 +74,9 @@ go test ./zcmodel -run '^$' -fuzz '^FuzzNameConversion$' -fuzztime=10s
 | helper | 用途 |
 |---|---|
 | `writeAndVerify(t, initialContent, entityCode, doCode, neededImports)` | 在临时目录 `model/` 中写存量文件、调用 `writeOrReplaceStruct`、返回产物 |
-| `typeCheckGoSource(t, src)` | 把产物放入临时 package 做 `go/types` 编译级检查（能发现 imported and not used、字段与方法同名、未定义标识符等 parser 层发现不了的错误） |
+| `typeCheckSingleFile(t, src)` | 把单个源文件当作独立 package 做 `go/types` 检查（能发现 imported and not used、字段与方法同名、未定义标识符等 parser 层发现不了的错误）；不覆盖多文件包、build tags、module 包加载 |
+| `requireGoBuild(t, files)` / `requireGoBuildSource(t, src)` | 在 `t.TempDir()` 建独立临时 module，写入文件后执行 `GOWORK=off go build ./...`；用于关键“可编译”断言 |
+| `goBuildTempPackage(t, files)` | `requireGoBuild` 的返回错误版本，供反向自检确认不可编译输入必失败 |
 | `assertDeclOrder` / `assertContains` / `assertNotContains` / `assertContainsAll` | 声明顺序与内容断言 |
 | `importPathsOf` | 从 AST 提取 import 路径 |
 | `fieldTagOf` | 从 AST 提取字段 tag 并按 `strconv.Unquote` 还原 |
@@ -83,7 +85,7 @@ go test ./zcmodel -run '^$' -fuzz '^FuzzNameConversion$' -fuzztime=10s
 
 ## 排障方法
 
-1. **先确认复现层级**：`go/parser` 可解析、`go/format` 可格式化、`go/types` 可编译是三个不同层级；生成失败时看错误文本属于哪个阶段（见 [失败矩阵](pipeline.md)）。
+1. **先确认复现层级**：`go/parser` 可解析、`go/format` 可格式化、单文件 `go/types` 检查、独立 module 的真实 `go build` 是不同层级；生成失败时看错误文本属于哪个阶段（见 [失败矩阵](pipeline.md)）。
 2. **最小化输入**：把 `Input` 缩到一列、一个存量声明，确认是校验、组装还是合并阶段。
 3. **看中间产物**：需要检查包内未导出行为（槽位、`beforeMap`、import 增删）时，用 `go test -overlay` 把临时 `_test.go` 映射进 `zcmodel` 包，不修改仓库文件：
    ```shell

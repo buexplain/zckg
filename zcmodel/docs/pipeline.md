@@ -55,7 +55,7 @@
 
 - `buildStruct` 生成 Entity（具体类型）与 DO（`any`）结构体：doc 注释（表注释 + 索引块）、字段 tag、对齐；
 - `buildToDOMethod`/`buildToEntityMethod` 生成互转方法；
-- `neededImportsOf` 汇总 `StructFieldInfo.Import`，去重排序；
+- `neededImportsOf` 汇总 `StructFieldInfo.Import` 与字段类型 selector 本地名，按「路径 + 本地名」去重排序；
 - 生成文本只做字符串拼装，最终由 gofmt 统一格式；此时不解析、不落盘。
 
 ## 阶段 4：输出路径

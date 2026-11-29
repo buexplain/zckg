@@ -317,28 +317,46 @@ func buildStruct(name string, columns []Column, useAny bool, comment string, col
 	return buf.String()
 }
 
-// buildImportDecl 将 import 路径列表组装为合法的 import 声明：
-// 单个路径输出 import "time"，多个路径输出 import (…) 块；空列表返回空字符串。
-// 路径按字典序排序，保证输出稳定且符合 gofmt 风格。
-func buildImportDecl(paths []string) string {
-	if len(paths) == 0 {
+// formatNeededImport 输出一条 import spec：本地名与路径可推导的默认包名一致时省略别名，
+// 否则显式写出生成代码需要的本地名（如 rand "math/rand/v2"），确保 selector 必然可解析。
+func formatNeededImport(req neededImport) string {
+	spec := strconv.Quote(req.path)
+	if req.local != "" && req.local != importPathLocalName(req.path) {
+		return req.local + " " + spec
+	}
+	return spec
+}
+
+// buildImportDecl 将 import 需求列表组装为合法的 import 声明：
+// 单条输出 import "time"，多条输出 import (…) 块；空列表返回空字符串。
+// 按「路径 + 本地名」排序，保证输出稳定且符合 gofmt 风格。
+func buildImportDecl(needed []neededImport) string {
+	if len(needed) == 0 {
 		return ""
 	}
-	sort.Strings(paths)
-	if len(paths) == 1 {
-		return fmt.Sprintf("import %q", paths[0])
+	sorted := append([]neededImport(nil), needed...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].path != sorted[j].path {
+			return sorted[i].path < sorted[j].path
+		}
+		return sorted[i].local < sorted[j].local
+	})
+	if len(sorted) == 1 {
+		return "import " + formatNeededImport(sorted[0])
 	}
 	var buf bytes.Buffer
 	buf.WriteString("import (\n")
-	for _, p := range paths {
-		buf.WriteString(fmt.Sprintf("\t%q\n", p))
+	for _, req := range sorted {
+		buf.WriteString("\t")
+		buf.WriteString(formatNeededImport(req))
+		buf.WriteString("\n")
 	}
 	buf.WriteString(")")
 	return buf.String()
 }
 
 // buildFileContent 组装新建文件的完整内容：package + imports + Entity 生成代码 + DO 生成代码。
-func buildFileContent(pkgName, entityCode, doCode string, neededImports []string) string {
+func buildFileContent(pkgName, entityCode, doCode string, neededImports []neededImport) string {
 	var buf bytes.Buffer
 	buf.WriteString(fmt.Sprintf("package %s\n", pkgName))
 	if imp := buildImportDecl(neededImports); imp != "" {
@@ -573,10 +591,11 @@ func structSpecText(declText, name string) string {
 // 显式前置保留；已有文件的包名尊重原文件，仅新建文件使用目录推导包名（见 packageNameOf）。
 // 最终产物统一经 go/format 格式化并原子写入，保留原文件权限位。
 //
-// neededImports 为生成代码引用的包（如 time.Time 需要 time），写入时若文件缺少对应 import 会自动补上
-// （合并进第一个保留的 import 块，避免形成两个 import 块）；
-// 存量文件以不同名的别名（含 _、. 导入）引入所需包时，默认包名仍不可用，会补充默认导入；
-// 若别名恰好等于默认包名（如 time "time"），该导入已满足生成代码，不再重复追加；
+// neededImports 为生成代码引用的包及实际 selector 本地名（如 time.Time 需要路径 time、本地名 time），
+// 写入时若文件缺少对应 import 会自动补上（合并进第一个保留的 import 块，避免形成两个 import 块）；
+// 存量文件已用同名别名（如 time "time"）或默认导入绑定该本地名时视为已满足，不重复追加；
+// 路径可推导默认包名而生成代码使用其他本地名时，补充显式别名导入（如 t "time"）；
+// 路径末段无法推导包名时，按生成代码实际 selector 显式写别名（如 rand "math/rand/v2"）；
 // 若同一本地名已绑定到另一路径，则返回冲突错误而不是写出重复绑定的不可编译文件。
 // 反向地，旧生成代码引用过、而新生成代码与保留的用户代码都不再引用的 import spec 会被移除
 // （如删去最后一个时间列后的 time），块内 spec 全部移除时整个 import 声明一并移除；
@@ -586,8 +605,8 @@ func structSpecText(declText, name string) string {
 // entityCode: Entity 结构体及 ToDO 方法的生成代码
 // doName: DO 结构体名
 // doCode: DO 结构体及 ToEntity 方法的生成代码
-// neededImports: 生成代码需要导入的包路径列表
-func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode string, neededImports []string) error {
+// neededImports: 生成代码需要导入的包及实际 selector 本地名
+func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode string, neededImports []neededImport) error {
 	pkgName := packageNameOf(filePath)
 
 	// 文件不存在时直接创建，自动引入生成代码需要的 import
@@ -880,8 +899,8 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 	collectSelectorRefs(genFile, usedRefs)
 
 	neededSet := make(map[string]bool, len(neededImports))
-	for _, p := range neededImports {
-		neededSet[p] = true
+	for _, req := range neededImports {
+		neededSet[req.path] = true
 	}
 	removedSpecs := make(map[ast.Spec]bool)
 	droppedImportDecls := make(map[*ast.GenDecl]bool)
@@ -929,8 +948,9 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 	seenGen := make(map[genKind]bool)   // 已建立槽位的生成声明种类（重复出现时去重）
 	existingImports := make(map[string]bool)
 	// existingImportNames 记录现有 import spec 绑定的本地包名（含具名别名）。
-	// 生成代码按默认包名引用（如 time.Time），因此同名别名 time "time" 也能满足需要；
-	// 若同一本地名已绑定到别的路径，追加默认导入会形成重复绑定，必须报错而不是写出坏文件。
+	// 生成代码所需本地名来自字段类型 selector（如 time.Time 的 time、rand.Source 的 rand），
+	// 同路径且绑定该本地名的默认导入或别名均视为满足；若该本地名已绑定到别的路径，
+	// 继续追加导入会形成重复绑定，必须报错而不是写出坏文件。
 	existingImportNames := make(map[string]string)
 
 	prev := skipDeclSeparators(pkgEnd)
@@ -957,9 +977,9 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 				}
 				imports = append(imports, importEntry{decl: d, lead: takeLead(lead), start: start, end: end})
 				// 记录现有文件已导入的包路径与本地包名，供 neededImports 校验缺失时补充。
-				// 无别名导入绑定默认包名（如 "time" 绑定 time），直接标记为已存在；
-				// 具名别名（如 mytime "time"）不绑定默认名，仍视为缺失并补充默认导入；
-				// 但同名别名（如 time "time"）已经绑定了生成代码需要的本地名，不能重复追加。
+				// 无别名导入按路径直接标记为已存在；具名别名（如 mytime "time"）不满足
+				// 生成代码所需的 time 本地名，仍会补充导入；同路径同本地名的别名
+				// （如 time "time"、rand "math/rand/v2"）则由 existingImportNames 判定为已满足。
 				for _, spec := range d.Specs {
 					impSpec, ok := spec.(*ast.ImportSpec)
 					if !ok || removedSpecs[spec] {
@@ -1092,33 +1112,37 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 	// 重建文件：文件头 + 原 package 行 + imports + Entity生成代码 + Entity自定义方法 + DO生成代码 + DO自定义方法 + 其他用户代码 + 文件尾注释
 	// 生成代码需要的 import 缺失时自动补充：若文件仍有保留的 import 声明则合并进第一个
 	// （避免形成两个 import 块），否则新建一个 import 声明。
-	var missingImports []string
-	for _, p := range neededImports {
-		if existingImports[p] {
-			continue
-		}
-		// 生成代码按默认包名引用依赖；若该本地名已被现有导入绑定：
-		//   - 绑定到同一路径（典型是同名别名 time "time"）：已经满足，不再追加；
-		//   - 绑定到其他路径：追加默认导入会产生重复绑定，返回明确错误而不是写出不可编译的文件。
-		if local := importPathLocalName(p); local != "" {
-			if boundPath, ok := existingImportNames[local]; ok {
-				if boundPath == p {
-					continue
-				}
-				return fmt.Errorf("import 别名冲突: 本地名 %q 已绑定到 %q，生成代码需要 %q", local, boundPath, p)
+	var missingImports []neededImport
+	for _, req := range neededImports {
+		if existingImports[req.path] {
+			// 无别名导入已绑定该路径：包名可推导且与生成代码所需本地名一致时满足；
+			// 包名不可推导时沿用保守策略视为满足，避免再追加别名造成同一本地名重复绑定。
+			defaultLocal := importPathLocalName(req.path)
+			if req.local == "" || defaultLocal == "" || req.local == defaultLocal {
+				continue
 			}
 		}
-		missingImports = append(missingImports, p)
+		// 生成代码实际 selector 使用的本地名若已由同路径导入绑定（默认或别名），已经满足；
+		// 若被其他路径占用，则追加任何导入都会形成重复绑定，返回明确错误而不是写出坏文件。
+		if req.local != "" {
+			if boundPath, ok := existingImportNames[req.local]; ok {
+				if boundPath == req.path {
+					continue
+				}
+				return fmt.Errorf("import 别名冲突: 本地名 %q 已绑定到 %q，生成代码需要 %q", req.local, boundPath, req.path)
+			}
+		}
+		missingImports = append(missingImports, req)
 	}
 	// renderImport 输出保留的 import 声明：按源码偏移剔除 removedSpecs（连同所在整行），
 	// 并把 missing 合并进来——已为 import (…) 块时在右括号前插入新 spec，其余原文（含注释）不变；
 	// 单个 import "x" 时展开为 import (…) 块，保留原块 Doc 注释与各 spec 原文（含尾注释）。
-	renderImport := func(e importEntry, missing []string) string {
+	renderImport := func(e importEntry, missing []neededImport) string {
 		d := e.decl
 		var newLines strings.Builder
-		for _, p := range missing {
+		for _, req := range missing {
 			newLines.WriteString("\t")
-			newLines.WriteString(strconv.Quote(p))
+			newLines.WriteString(formatNeededImport(req))
 			newLines.WriteString("\n")
 		}
 		if !d.Lparen.IsValid() {
@@ -1160,7 +1184,7 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 	}
 	var importDecls []string
 	for i, e := range imports {
-		var missing []string
+		var missing []neededImport
 		if i == 0 {
 			missing = missingImports
 		}

@@ -475,7 +475,7 @@ func TestWriteGeneratedFile_SyntaxError(t *testing.T) {
 func TestWriteOrReplaceStruct_NewFile_NeededImports(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}"
 	doCode := "type UserDO struct {\n\tCreatedAt any\n}"
-	got := writeAndVerify(t, "", entityCode, doCode, []string{"time"})
+	got := writeAndVerify(t, "", entityCode, doCode, simpleNeededImports("time"))
 	// import "time" 自动引入，且位于 package 与生成代码之间
 	assertContains(t, got, "import \"time\"", "需要 time 包时新建文件应自动引入 import")
 	if !strings.HasPrefix(got, "package model\n\nimport \"time\"\n\ntype UserEntity struct {") {
@@ -500,7 +500,7 @@ func (e *UserEntity) Hello() string {
 `
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
 	doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
-	got := writeAndVerify(t, orig, entityCode, doCode, []string{"time"})
+	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	// 缺失的 time 合并进原 import 块（单一 import 块，避免形成两个 import 块）
 	assertContains(t, got, "import (\n\t\"fmt\"\n\t\"time\"\n)", "缺失的 time import 应合并进原 import 块")
 	assertContains(t, got, "func (e *UserEntity) Hello() string {", "用户自定义方法应保留")
@@ -518,7 +518,7 @@ type UserEntity struct {
 `
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
 	doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
-	got := writeAndVerify(t, orig, entityCode, doCode, []string{"time"})
+	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	if strings.Count(got, `import "time"`) != 1 {
 		t.Errorf("已导入 time 时不应重复添加:\n%s", got)
 	}
@@ -565,7 +565,7 @@ type UserEntity struct {
 		t.Run(tt.name, func(t *testing.T) {
 			entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
 			doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
-			got := writeAndVerify(t, tt.orig, entityCode, doCode, []string{"time"})
+			got := writeAndVerify(t, tt.orig, entityCode, doCode, simpleNeededImports("time"))
 			// 别名/空白导入不满足生成代码对默认包名的引用，必须补充标准导入（合并进同一 import 块）
 			assertContains(t, got, "\t\"time\"\n", "存量文件为"+tt.name+"时不应视为已导入，应补充标准导入 \"time\"")
 			// 用户原有的别名/空白导入完整保留（与标准导入合法共存于同一 import 块）
@@ -575,13 +575,14 @@ type UserEntity struct {
 				t.Errorf("应只有一个 import 块:\n%s", got)
 			}
 			assertContains(t, got, "type UserEntity struct {", "生成代码应写入")
+			requireGoBuildSource(t, got)
 		})
 	}
 }
 
 // TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport 锁定同名别名导入（time "time"）：
 // 该导入已绑定生成代码需要的默认本地名 time，不得再追加默认导入，否则同一 import 块中
-// 两个 time 绑定会触发 "time redeclared"；产物必须通过编译级类型检查。
+// 两个 time 绑定会触发 "time redeclared"；产物必须在独立临时 module 中通过真实 go build。
 func TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport(t *testing.T) {
 	orig := `package model
 
@@ -595,13 +596,115 @@ type UserEntity struct {
 `
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
 	doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
-	got := writeAndVerify(t, orig, entityCode, doCode, []string{"time"})
+	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	assertContains(t, got, `time "time"`, "同名别名导入应保留")
 	assertNotContains(t, got, "\t\"time\"\n", "同名别名已满足默认包名，不应再追加默认导入")
 	if n := strings.Count(got, `"time"`); n != 1 {
 		t.Errorf("time 导入路径应只出现一次，实际 %d 次:\n%s", n, got)
 	}
-	typeCheckGoSource(t, got)
+	requireGoBuildSource(t, got)
+}
+
+// TestWriteOrReplaceStruct_VersionedImportLocalName 覆盖包名无法由路径末段推导的版本化路径
+// （math/rand/v2，真实包名为 rand）：生成代码的 selector 本地名必须参与判重。
+// 同路径同本地名复用已有导入、不同别名补显式别名、无别名导入直接满足；
+// 每个成功产物均在独立临时 module 中真实 go build。
+func TestWriteOrReplaceStruct_VersionedImportLocalName(t *testing.T) {
+	entityCode := "type UserEntity struct {\n\tSource rand.Source\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
+	doCode := "type UserDO struct {\n\tSource any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	needed := []neededImport{{path: "math/rand/v2", local: "rand"}}
+	tests := []struct {
+		name          string
+		orig          string
+		wantPathCount int
+		wantImport    string
+	}{
+		{
+			name:          "同路径同名别名不重复追加",
+			orig:          "package model\n\nimport rand \"math/rand/v2\"\n\nvar _ = rand.Int\n\ntype UserEntity struct{ ID int }\n",
+			wantPathCount: 1,
+			wantImport:    `rand "math/rand/v2"`,
+		},
+		{
+			name:          "同路径不同别名补充所需别名",
+			orig:          "package model\n\nimport r \"math/rand/v2\"\n\nvar _ = r.Int\n\ntype UserEntity struct{ ID int }\n",
+			wantPathCount: 2,
+			wantImport:    `rand "math/rand/v2"`,
+		},
+		{
+			name:          "无别名导入直接满足",
+			orig:          "package model\n\nimport \"math/rand/v2\"\n\ntype UserEntity struct{ ID int }\n",
+			wantPathCount: 1,
+		},
+		{
+			name:          "新建文件显式写生成代码本地名",
+			orig:          "",
+			wantPathCount: 1,
+			wantImport:    `rand "math/rand/v2"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := writeAndVerify(t, tt.orig, entityCode, doCode, needed)
+			if n := strings.Count(got, `"math/rand/v2"`); n != tt.wantPathCount {
+				t.Errorf("import 路径出现次数 = %d, want %d:\n%s", n, tt.wantPathCount, got)
+			}
+			if tt.wantImport != "" {
+				assertContains(t, got, tt.wantImport, "生成代码所需本地名应被正确绑定")
+			}
+			requireGoBuildSource(t, got)
+		})
+	}
+}
+
+// TestWriteOrReplaceStruct_CustomImportLocalName 验证路径可推导默认包名、但生成代码使用
+// 自定义 selector 本地名时，新文件会显式写别名（t "time"），产物真实 go build 通过。
+func TestWriteOrReplaceStruct_CustomImportLocalName(t *testing.T) {
+	entityCode := "type UserEntity struct {\n\tCreatedAt t.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
+	doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	got := writeAndVerify(t, "", entityCode, doCode, []neededImport{{path: "time", local: "t"}})
+	assertContains(t, got, `t "time"`, "自定义 selector 本地名应写成显式别名")
+	requireGoBuildSource(t, got)
+}
+
+// TestWriteOrReplaceStruct_VersionedImportLocalNameConflict 验证：即使路径末段无法推导包名，
+// 生成代码实际 selector 本地名已被其他路径占用时仍必须报错，且原文件逐字节不变。
+func TestWriteOrReplaceStruct_VersionedImportLocalNameConflict(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "model")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("创建目录失败: %v", err)
+	}
+	filePath := filepath.Join(dir, "user.go")
+	orig := `package model
+
+import rand "example.com/other/rand"
+
+var _ = rand.Int
+`
+	if err := os.WriteFile(filePath, []byte(orig), 0644); err != nil {
+		t.Fatalf("写入初始文件失败: %v", err)
+	}
+	err := writeOrReplaceStruct(
+		filePath,
+		"UserEntity",
+		"type UserEntity struct {\n\tSource rand.Source\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }",
+		"UserDO",
+		"type UserDO struct {\n\tSource any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }",
+		[]neededImport{{path: "math/rand/v2", local: "rand"}},
+	)
+	if err == nil {
+		t.Fatal("本地名 rand 已绑定到其他路径时应返回 import 别名冲突错误")
+	}
+	if !strings.Contains(err.Error(), "import 别名冲突") {
+		t.Errorf("错误信息应说明 import 别名冲突，实际: %v", err)
+	}
+	content, readErr := os.ReadFile(filePath)
+	if readErr != nil {
+		t.Fatalf("读取原文件失败: %v", readErr)
+	}
+	if string(content) != orig {
+		t.Errorf("冲突时不得覆盖原文件\nwant:\n%s\ngot:\n%s", orig, content)
+	}
 }
 
 // TestWriteOrReplaceStruct_ImportLocalNameConflict 验证本地名已绑定到其他路径时返回明确错误：
@@ -628,7 +731,7 @@ var _ = time.Now
 		"type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }",
 		"UserDO",
 		"type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }",
-		[]string{"time"},
+		simpleNeededImports("time"),
 	)
 	if err == nil {
 		t.Fatal("本地名已绑定到其他路径时应返回 import 别名冲突错误")
@@ -649,7 +752,7 @@ var _ = time.Now
 func TestWriteOrReplaceStruct_MultipleNeededImports(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}"
 	doCode := "type UserDO struct {\n\tCreatedAt any\n}"
-	needed := []string{"time", "github.com/foo/bar"}
+	needed := simpleNeededImports("time", "github.com/foo/bar")
 
 	// 新建文件：多个 import 组装为排序后的 import (…) 块
 	got := writeAndVerify(t, "", entityCode, doCode, needed)
@@ -829,7 +932,7 @@ func TestWriteOrReplaceStruct_RemoveParenthesizedValueReceiverToDO(t *testing.T)
 			}
 			assertNotContains(t, got, "ToDO() int", "括号值接收者 ToDO 应被移除")
 			assertContains(t, got, "func (e *UserEntity) ToDO()", "生成的指针接收者 ToDO 应保留")
-			typeCheckGoSource(t, got)
+			requireGoBuildSource(t, got)
 		})
 	}
 }
@@ -1038,7 +1141,7 @@ func (d *UserDO) ToEntity() {}
 // TestWriteOrReplaceStruct_KeepDeclLevelComments 验证再生成保留不附着于任何声明 Doc 的用户注释：
 // 声明之间的游离注释、//go:generate 指令、位于声明 End() 之后的行尾注释（var/type/func 及 package 行）、
 // 文件尾注释，以及位于被移除生成代码（类型与方法）之前的游离注释（顺延给下一个保留声明）均不得丢失，行尾注释仍在原行；
-// 被移除生成声明自身的 Doc 注释随之丢弃。产物须通过编译级类型检查，且再生成幂等（二次生成逐字节相同）。
+// 被移除生成声明自身的 Doc 注释随之丢弃。产物须通过单文件类型检查，且再生成幂等（二次生成逐字节相同）。
 func TestWriteOrReplaceStruct_KeepDeclLevelComments(t *testing.T) {
 	orig := `package model // PKG-TRAILING
 
@@ -1097,7 +1200,7 @@ func (d *UserDO) ToEntity() {}
 		t.Errorf("文件尾注释应保留在产物末尾，实际内容:\n%s", truncateForLog(got))
 	}
 	assertNotContains(t, got, "// OLD-ENTITY-DOC", "被移除生成声明自身的 Doc 注释应随之丢弃")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 
 	if again := writeAndVerify(t, got, entityCode, doCode, nil); again != got {
 		t.Errorf("再生成应幂等\n第一次:\n%s\n第二次:\n%s", got, again)
@@ -1107,7 +1210,7 @@ func (d *UserDO) ToEntity() {}
 // TestWriteOrReplaceStruct_SemicolonSeparatedDecls 回归锁死显式分号分隔的合法存量文件：
 // `package p; var X = 1`、`type A struct{}; var X = 1`、同一行两个 import 声明以及
 // `type A struct{}; // c` 这类行尾注释，再生成时分号只作分隔符、不残留为孤立语句，
-// 用户声明与行尾注释保留，产物通过编译级类型检查。
+// 用户声明与行尾注释保留，产物通过单文件类型检查。
 func TestWriteOrReplaceStruct_SemicolonSeparatedDecls(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tID int64\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() {}"
 	doCode := "type UserDO struct {\n\tID any\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() {}"
@@ -1121,7 +1224,7 @@ func TestWriteOrReplaceStruct_SemicolonSeparatedDecls(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := writeAndVerify(t, tc.orig, entityCode, doCode, []string{"time"})
+			got := writeAndVerify(t, tc.orig, entityCode, doCode, simpleNeededImports("time"))
 			if regexp.MustCompile(`(?m)^[ \t]*;`).MatchString(got) {
 				t.Errorf("产物不应残留孤立分号\n%s", truncateForLog(got))
 			}
@@ -1132,7 +1235,7 @@ func TestWriteOrReplaceStruct_SemicolonSeparatedDecls(t *testing.T) {
 			if tc.name == "同一行两个 import 声明" {
 				assertContainsAll(t, got, []string{`"fmt"`, `"strings"`, `var _ = fmt.Sprint`}, "同行 import 声明应保留")
 			}
-			typeCheckGoSource(t, got)
+			typeCheckSingleFile(t, got)
 		})
 	}
 }
@@ -1141,7 +1244,7 @@ func TestWriteOrReplaceStruct_SemicolonSeparatedDecls(t *testing.T) {
 // 而新生成代码与保留的用户代码都不再引用的 import spec（如删去最后一个时间列后的 time）：
 // 单行 import 整体移除；import 块只移除该 spec 所在整行（连同其 Doc 与尾注释，CRLF 文件同样不留空行）、
 // 保留其他 spec；与其他 spec 同行时只剔除该 spec（连同其后的分号，否则残留空 spec 导致语法错误）；
-// 用户代码仍引用该包时保留。每个场景的产物都须通过编译级类型检查（排除 imported and not used）。
+// 用户代码仍引用该包时保留。每个场景的产物都须通过单文件类型检查（排除 imported and not used）。
 func TestWriteOrReplaceStruct_RemoveUnusedImports(t *testing.T) {
 	// oldGenerated 为旧生成代码：Entity 含 time.Time 字段，ToEntity 中对 time.Time 做类型断言
 	const oldGenerated = `type UserEntity struct {
@@ -1233,7 +1336,7 @@ func (d *UserDO) ToEntity() {
 			if regexp.MustCompile(`import \([^)]*\n[ \t]*\n[^)]*\)`).MatchString(got) {
 				t.Errorf("移除 spec 后 import 块内不应残留空行\n实际内容:\n%s", truncateForLog(got))
 			}
-			typeCheckGoSource(t, got)
+			typeCheckSingleFile(t, got)
 		})
 	}
 }
@@ -1346,7 +1449,7 @@ var _ = fmt.Sprintf
 `
 	entityCode := "type UserEntity struct {\n\tID int\n}"
 	doCode := "type UserDO struct {\n\tID any\n}"
-	got := writeAndVerify(t, orig, entityCode, doCode, []string{"time"})
+	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	assertContainsAll(t, got, []string{"// import block doc", "import (", `"fmt" // trailing comment`, `"time"`},
 		"单行 import 声明的 Doc/尾注释应保留并展开为块形式")
 }
@@ -1408,7 +1511,7 @@ type UserEntity struct {
 `
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}"
 	doCode := "type UserDO struct {\n\tCreatedAt any\n}"
-	got := writeAndVerify(t, orig, entityCode, doCode, []string{"time"})
+	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	assertContains(t, got, `import "time"`, "无 import 声明时应新建 import 声明")
 }
 
@@ -1429,7 +1532,7 @@ type UserEntity struct {
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}"
 	doCode := "type UserDO struct {\n\tID any\n}"
-	got := writeAndVerify(t, orig, entityCode, doCode, []string{"time"})
+	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	assertContainsAll(t, got, []string{"// fmt alias doc", `f "fmt"`, `"time"`},
 		"带文档注释的别名导入应保留且缺失的标准导入应追加")
 }
@@ -1521,7 +1624,7 @@ func TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := writeAndVerify(t, tc.orig, entityCode, doCode, nil)
 			assertDeclOrder(t, got, tc.order, tc.name)
-			typeCheckGoSource(t, got)
+			typeCheckSingleFile(t, got)
 		})
 	}
 }
@@ -1551,7 +1654,7 @@ type (
 		"func (e *UserEntity) ToDO()",
 		"func (d *UserDO) ToEntity()",
 	}, "混合 type 块内缺失方法按块边界落入块后")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_MissingGenDeclsUnpairedFallback 锁定无配对时的落点：
@@ -1576,7 +1679,7 @@ func TestWriteOrReplaceStruct_MissingGenDeclsUnpairedFallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := writeAndVerify(t, tc.orig, entityCode, doCode, nil)
 			assertDeclOrder(t, got, want, tc.name)
-			typeCheckGoSource(t, got)
+			typeCheckSingleFile(t, got)
 		})
 	}
 }
@@ -1602,7 +1705,7 @@ type (
 		"func (e *UserEntity) ToDO()",
 		"func (d *UserDO) ToEntity()",
 	}, "同一落点上的配对插入与无配对追加应按标准顺序排列")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_SingleSpecTypeBlockNormalized 锁定仅含一个生成 Spec 的 type 括号块
@@ -1634,7 +1737,7 @@ func (d *UserDO) ToEntity() {}
 		"type UserDO struct {",
 		"func (d *UserDO) ToEntity()",
 	}, "单 spec 括号块展开后的声明顺序")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_SingleSpecTypeBlockKeepsFreeComment 锁定单 Spec 括号块含块级 Doc
@@ -1669,7 +1772,7 @@ func (d *UserDO) ToEntity() {}
 		"ID int64",
 	}, "单 Spec 块含注释时应保留块形态与注释")
 	assertContains(t, got, "func (e *UserEntity) ToDO()", "生成方法应写入")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_SingleSpecTypeBlockFreeCommentNoBlockDoc 覆盖无块级 Doc、
@@ -1702,7 +1805,7 @@ func (d *UserDO) ToEntity() {}
 	assertContains(t, got, "// free floating comment", "游离注释应保留")
 	assertContains(t, got, "// new generated doc", "新生成 Doc 应写入")
 	assertNotContains(t, got, "// old spec doc", "旧 Spec Doc 应随生成 Spec 替换丢弃")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_SingleSpecTypeBlockLeadCommentNormalized 覆盖单 Spec 块之前的
@@ -1732,7 +1835,7 @@ func (d *UserDO) ToEntity() {}
 	assertContains(t, got, "// lead free comment", "块前游离注释应保留")
 	assertNotContains(t, got, "type (", "没有块内注释时应展开为独立声明")
 	assertContains(t, got, "type UserEntity struct {", "生成结构体应写入")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_SingleSpecTypeBlockTrailingComment 锁定单 Spec 括号块中位于生成 Spec
@@ -1750,7 +1853,7 @@ func TestWriteOrReplaceStruct_SingleSpecTypeBlockTrailingComment(t *testing.T) {
 			got := writeAndVerify(t, tc.orig, entityCode, doCode, nil)
 			assertContains(t, got, "type (", "含括号同行注释时应保留括号块")
 			assertContains(t, got, tc.comment, "括号同行注释应保留")
-			typeCheckGoSource(t, got)
+			typeCheckSingleFile(t, got)
 		})
 	}
 }
@@ -1774,7 +1877,7 @@ type (
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertContains(t, got, "type UserEntity 只是注释里的字样", "Doc 注释中的同名字样应原样保留")
 	assertContains(t, got, "type (", "混合 type 块形态应保留")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_EmptyGeneratedSegmentRemovesSlot 锁定生成代码不含某声明（该段为空）时，
@@ -1802,7 +1905,7 @@ func (d *UserDO) ToEntity() {}
 	assertNotContains(t, got, "func (d *UserDO) ToEntity()", "生成段为空时旧 ToEntity 槽位应被移除")
 	assertContains(t, got, "type UserEntity struct {", "结构体照常原位替换")
 	assertContains(t, got, "int64", "新结构体内容应生效")
-	typeCheckGoSource(t, got)
+	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_MixedBlockGeneratedSpecKeepsNewDoc 锁定混合 type 块内生成 Spec 就地替换为
@@ -2376,7 +2479,7 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 		assertNotContains(t, got, "func (d *UserDO) ToEntity()", "doCode 为空应移除 ToEntity 方法")
 		assertNotContains(t, got, "func (e *UserEntity) ToDO()", "entityCode 不含方法应移除旧 ToDO 方法")
 		assertContains(t, got, "type UserEntity struct", "Entity 结构体应保留")
-		typeCheckGoSource(t, got)
+		typeCheckSingleFile(t, got)
 	})
 
 	t.Run("drop_only_generated_block", func(t *testing.T) {
@@ -2384,7 +2487,7 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 		got := writeAndVerify(t, orig, entityOnly, "", nil)
 		assertNotContains(t, got, "type UserDO struct", "仅含生成类型的括号块应整块移除")
 		assertNotContains(t, got, "type (\n", "移除后不应残留空括号块")
-		typeCheckGoSource(t, got)
+		typeCheckSingleFile(t, got)
 	})
 
 	t.Run("drop_from_mixed_block", func(t *testing.T) {
@@ -2393,7 +2496,7 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 		assertNotContains(t, got, "type UserDO struct", "混排块内生成 Spec 应被剔除")
 		assertContains(t, got, "type (\n", "含用户类型的括号块应保留块形态")
 		assertContains(t, got, "Keep struct", "同块内的用户类型应原样保留")
-		typeCheckGoSource(t, got)
+		typeCheckSingleFile(t, got)
 	})
 
 	t.Run("dedupe_duplicate_generated_decls", func(t *testing.T) {
@@ -2403,7 +2506,7 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 		if n := strings.Count(got, "type UserDO struct"); n != 1 {
 			t.Fatalf("重复的生成类型声明应去重为 1 份，实际 %d 份\n%s", n, got)
 		}
-		typeCheckGoSource(t, got)
+		typeCheckSingleFile(t, got)
 	})
 
 	t.Run("dedupe_duplicate_generated_specs_in_mixed_block", func(t *testing.T) {
@@ -2414,7 +2517,7 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 			t.Fatalf("块内重复的生成 Spec 应去重为 1 份，实际 %d 份\n%s", n, got)
 		}
 		assertContains(t, got, "Keep struct", "同块内的用户类型应保留")
-		typeCheckGoSource(t, got)
+		typeCheckSingleFile(t, got)
 	})
 
 	t.Run("dedupe_block_spec_after_standalone_decl", func(t *testing.T) {
@@ -2425,7 +2528,7 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 			t.Fatalf("跨槽位重复的生成 Spec 应去重为 1 份，实际 %d 份\n%s", n, got)
 		}
 		assertContains(t, got, "Keep struct", "同块内的用户类型应保留")
-		typeCheckGoSource(t, got)
+		typeCheckSingleFile(t, got)
 	})
 
 	t.Run("dedupe_only_duplicate_specs_block_dropped", func(t *testing.T) {
@@ -2436,7 +2539,7 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 			t.Fatalf("重复的生成 Spec 应去重为 1 份，实际 %d 份\n%s", n, got)
 		}
 		assertNotContains(t, got, "type (", "全部为前序重复的生成块应整块移除")
-		typeCheckGoSource(t, got)
+		typeCheckSingleFile(t, got)
 	})
 }
 
@@ -2678,7 +2781,7 @@ func fuzzExistingSource(layoutIdx, variant uint8) string {
 
 // fuzzNewGeneratedCode 构造待合并的新生成代码：
 // variant bit3 表示 Entity 含 time.Time 字段（需要 time import），bit4 表示 ToDO 使用值接收者。
-func fuzzNewGeneratedCode(variant uint8) (entityCode, doCode string, neededImports []string) {
+func fuzzNewGeneratedCode(variant uint8) (entityCode, doCode string, neededImports []neededImport) {
 	withTime := variant&8 != 0
 	valueReceiver := variant&16 != 0
 
@@ -2701,7 +2804,7 @@ func fuzzNewGeneratedCode(variant uint8) (entityCode, doCode string, neededImpor
 	}
 	db.WriteString("}\n\nfunc (d *UserDO) ToEntity() { _ = d }")
 	if withTime {
-		neededImports = []string{"time"}
+		neededImports = simpleNeededImports("time")
 	}
 	return eb.String(), db.String(), neededImports
 }

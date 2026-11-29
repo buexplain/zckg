@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -51,7 +52,7 @@ func sampleFieldExpectations() []sampleFieldExpectation {
 //
 // 仅适用于「标准目录 + 标准结构体名 + 预期成功」的场景；
 // 只读目录、权限保持、包名回退等特殊场景应保留独立的测试实现。
-func writeAndVerify(t *testing.T, initialContent, entityCode, doCode string, neededImports []string) string {
+func writeAndVerify(t *testing.T, initialContent, entityCode, doCode string, neededImports []neededImport) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "model")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -73,9 +74,21 @@ func writeAndVerify(t *testing.T, initialContent, entityCode, doCode string, nee
 	return string(content)
 }
 
-// typeCheckGoSource 把 src 作为一个独立的单文件 package 做编译级类型检查（go/types，规则与编译器前端一致），
+// simpleNeededImports 按路径构造 import 需求，本地名取路径可推导的默认包名；
+// 专用于测试标准示例（如 time），包名不可推导或需要自定义别名时直接构造 neededImport。
+func simpleNeededImports(paths ...string) []neededImport {
+	needed := make([]neededImport, len(paths))
+	for i, path := range paths {
+		needed[i] = neededImport{path: path, local: importPathLocalName(path)}
+	}
+	return needed
+}
+
+// typeCheckSingleFile 把 src 当作一个独立单文件 package 做 go/types 类型检查。
+// 它不是真实 go build：不处理多文件包、build tags、module/vendor/replace 等包加载上下文；
 // 能发现 imported and not used、字段与方法同名、未定义标识符等 go/parser 层面发现不了的错误。
-func typeCheckGoSource(t *testing.T, src string) {
+// 声称“产物可编译”的关键用例应使用 requireGoBuild；此 helper 仅用于普通用例与 fuzz 抽样。
+func typeCheckSingleFile(t *testing.T, src string) {
 	t.Helper()
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "gen.go", src, 0)
@@ -84,7 +97,72 @@ func typeCheckGoSource(t *testing.T, src string) {
 	}
 	conf := types.Config{Importer: importer.Default()}
 	if _, err := conf.Check(f.Name.Name, fset, []*ast.File{f}, nil); err != nil {
-		t.Fatalf("产物未通过编译级类型检查: %v\n%s", err, truncateForLog(src))
+		t.Fatalf("产物未通过单文件类型检查: %v\n%s", err, truncateForLog(src))
+	}
+}
+
+// goBuildTempPackage 在 t.TempDir 建立独立 module，写入 files（键为相对路径，可含子目录），
+// 未提供 go.mod 时补最小 go.mod，然后执行 GOWORK=off go build ./... 并返回命令错误。
+func goBuildTempPackage(t *testing.T, files map[string]string) error {
+	t.Helper()
+	dir := t.TempDir()
+	if _, ok := files["go.mod"]; !ok {
+		files = cloneStringMap(files)
+		files["go.mod"] = "module example.com/generated\n\ngo 1.25\n"
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			return fmt.Errorf("创建目录 %s 失败: %v", name, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			return fmt.Errorf("写入 %s 失败: %v", name, err)
+		}
+	}
+	cmd := exec.Command("go", "build", "./...")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("go build 失败: %v\n%s", err, out)
+	}
+	return nil
+}
+
+// requireGoBuild 用独立临时 module 的真实 go build 验证 files 可编译，失败即 Fatal。
+// 生成代码的分类、多文件包、import 本地名绑定等“可编译”断言应使用此 helper。
+func requireGoBuild(t *testing.T, files map[string]string) {
+	t.Helper()
+	if err := goBuildTempPackage(t, files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireGoBuildSource 是 requireGoBuild 的单文件便捷入口：把 src 写入 model/gen.go 后真实构建。
+func requireGoBuildSource(t *testing.T, src string) {
+	t.Helper()
+	requireGoBuild(t, map[string]string{"model/gen.go": src})
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	dst := make(map[string]string, len(src)+1)
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// TestGoBuildTempPackage_DetectsInvalidSource 反向确认真实构建 helper 不是空转：
+// 写入引用未定义标识符的源文件时，goBuildTempPackage 必须返回错误。
+func TestGoBuildTempPackage_DetectsInvalidSource(t *testing.T) {
+	err := goBuildTempPackage(t, map[string]string{
+		"model/bad.go": "package model\n\nvar X = missingIdentifier\n",
+	})
+	if err == nil {
+		t.Fatal("故意不可编译的源文件应使 go build 失败")
+	}
+	if !strings.Contains(err.Error(), "missingIdentifier") {
+		t.Fatalf("构建错误应包含未定义标识符，实际: %v", err)
 	}
 }
 

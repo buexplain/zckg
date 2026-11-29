@@ -79,7 +79,7 @@ type Column struct {
 type StructFieldInfo struct {
     Name         string // 结构体字段名；留空则由列名自动推导（ToPascalCase）
     Type         string // 结构体字段类型；留空则由列类型自动映射（未命中兜底 string）
-    Import       string // Type 对应的 import 路径（如 time.Time 需 "time"）；留空时仅 time.Time 自动补 "time"，其余不引入包
+    Import       string // Type 对应的 import 路径（如 time.Time 需 "time"、rand.Source 需 "math/rand/v2"）；留空时仅 time.Time 自动补 "time"，其余不引入包
     JsonTagValue string // json tag 的值；非空时直接使用（JsonTagValueCase 为空也会生成）；留空时按 JsonTagValueCase 自动推导
 }
 

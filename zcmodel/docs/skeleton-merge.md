@@ -106,17 +106,19 @@ func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
 
 然后：
 
+需要的 import 以「路径 + 生成代码实际 selector 本地名」表示：例如 `time.Time` 需要 `time` 路径与本地名 `time`，`rand.Source` 需要 `math/rand/v2` 路径与本地名 `rand`。本地名优先从字段类型表达式提取，提取不到时才回退到路径末段。
+
 | 场景 | 处理 |
 |---|---|
 | 需要的路径已在文件中以**无别名**导入 | 视为已存在，不追加 |
-| 以**不同名具名别名**（或 `_`、`.` 导入）导入所需包 | 不视为已存在，追加默认导入（生成代码按默认包名引用） |
-| 别名恰好等于默认包名（如 `time "time"`） | 已满足生成代码，不重复追加 |
+| 同路径且所需本地名已由默认导入或别名绑定（如 `time "time"`、`rand "math/rand/v2"`） | 已满足生成代码，不重复追加 |
+| 以**不同名具名别名**（或 `_`、`.` 导入）导入所需包 | 不满足所需本地名，追加导入；需要时显式写别名（如 `t "time"`、`rand "math/rand/v2"`） |
 | 同一本地名已绑定到**其他路径** | 返回 `生成结构体失败: import 别名冲突: ...`，不写文件 |
 | 旧生成代码引用过、新生成代码与用户代码都不再引用，且不在 `neededImports` | 移除该 spec；块内全部移除时整条 import 声明移除（前置注释 `pending` 顺延） |
-| `_`、`.` 导入、`"C"`、路径末段无法确定包名（如 `gopkg.in/yaml.v3`、主版本后缀 `/v2`） | 不做移除（包名不可知，无法安全判断） |
+| `_`、`.` 导入、`"C"`、路径末段无法确定包名（如 `gopkg.in/yaml.v3`、主版本后缀 `/v2`） | 不做移除（包名不可知，无法安全判断）；新增时按生成代码 selector 显式写别名 |
 | 缺失 import | 合并进**第一个保留的 import 块**；没有 import 声明时新建一条 |
 
-> 实现：`build.go` `importPathLocalName`、`importLocalName`、`collectSelectorRefs`、`writeOrReplaceStruct` 的 import 段、`renderImport`；测试：`TestImportLocalName`、`TestWriteOrReplaceStruct_RemoveUnusedImports`、`TestWriteOrReplaceStruct_ExistingFile_AliasImport`、`TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport`、`TestWriteOrReplaceStruct_ImportLocalNameConflict`。
+> 实现：`generate.go` `neededImportsOf`、`importLocalNameOfType`；`build.go` `importPathLocalName`、`importLocalName`、`collectSelectorRefs`、`formatNeededImport`、`writeOrReplaceStruct` 的 import 段、`renderImport`；测试：`TestNeededImportsOf`、`TestImportLocalName`、`TestWriteOrReplaceStruct_RemoveUnusedImports`、`TestWriteOrReplaceStruct_ExistingFile_AliasImport`、`TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport`、`TestWriteOrReplaceStruct_VersionedImportLocalName`、`TestWriteOrReplaceStruct_VersionedImportLocalNameConflict`、`TestWriteOrReplaceStruct_ImportLocalNameConflict`、`TestGenerate_VersionedPackageImport`。
 
 ## 7. 阶段 E：缺失声明的落点与顺序
 

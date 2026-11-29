@@ -136,7 +136,7 @@ func TestGenerate_BacktickColumnNamePreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取生成文件失败: %v", err)
 	}
-	typeCheckGoSource(t, string(content))
+	typeCheckSingleFile(t, string(content))
 	file, err := parser.ParseFile(token.NewFileSet(), "weird_column.go", content, parser.AllErrors)
 	if err != nil {
 		t.Fatalf("生成文件存在语法错误: %v\n%s", err, content)
@@ -289,12 +289,13 @@ func TestGenerate_KeepUserCode(t *testing.T) {
 	}
 }
 
-// TestNeededImportsOf 验证按列 StructFieldInfo.Import 收集所需 import：去重、排序、空值不收集
+// TestNeededImportsOf 验证按列收集所需 import：路径去重、排序、空值不收集，
+// 本地名优先取字段类型 selector（支持 /v2 路径与自定义别名），取不到时回退路径末段。
 func TestNeededImportsOf(t *testing.T) {
 	tests := []struct {
 		name    string
 		columns []*Column
-		want    []string
+		want    []neededImport
 	}{
 		{
 			name:    "无列",
@@ -316,7 +317,7 @@ func TestNeededImportsOf(t *testing.T) {
 				{StructFieldInfo: StructFieldInfo{Type: "time.Time", Import: "time"}},
 				{StructFieldInfo: StructFieldInfo{Type: "int"}},
 			},
-			want: []string{"time"},
+			want: []neededImport{{path: "time", local: "time"}},
 		},
 		{
 			name: "相同 Import 去重",
@@ -324,7 +325,7 @@ func TestNeededImportsOf(t *testing.T) {
 				{StructFieldInfo: StructFieldInfo{Type: "time.Time", Import: "time"}},
 				{StructFieldInfo: StructFieldInfo{Type: "time.Time", Import: "time"}},
 			},
-			want: []string{"time"},
+			want: []neededImport{{path: "time", local: "time"}},
 		},
 		{
 			name: "不同 Import 按字典序排序",
@@ -332,7 +333,35 @@ func TestNeededImportsOf(t *testing.T) {
 				{StructFieldInfo: StructFieldInfo{Type: "decimal.Decimal", Import: "github.com/shopspring/decimal"}},
 				{StructFieldInfo: StructFieldInfo{Type: "time.Time", Import: "time"}},
 			},
-			want: []string{"github.com/shopspring/decimal", "time"},
+			want: []neededImport{
+				{path: "github.com/shopspring/decimal", local: "decimal"},
+				{path: "time", local: "time"},
+			},
+		},
+		{
+			name: "版本后缀路径从 selector 取得真实包名",
+			columns: []*Column{
+				{StructFieldInfo: StructFieldInfo{Type: "rand.Source", Import: "math/rand/v2"}},
+			},
+			want: []neededImport{{path: "math/rand/v2", local: "rand"}},
+		},
+		{
+			name: "自定义别名取自 selector",
+			columns: []*Column{
+				{StructFieldInfo: StructFieldInfo{Type: "t.Time", Import: "time"}},
+			},
+			want: []neededImport{{path: "time", local: "t"}},
+		},
+		{
+			name: "同一路径不同本地名分别保留",
+			columns: []*Column{
+				{StructFieldInfo: StructFieldInfo{Type: "time.Time", Import: "time"}},
+				{StructFieldInfo: StructFieldInfo{Type: "t.Time", Import: "time"}},
+			},
+			want: []neededImport{
+				{path: "time", local: "t"},
+				{path: "time", local: "time"},
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -420,6 +449,57 @@ func TestGenerate_CustomTypeImport(t *testing.T) {
 		JsonTagValue: "amount",
 	}) {
 		t.Errorf("调用方显式指定的 StructFieldInfo 被修改，实际为 %+v", got)
+	}
+}
+
+// TestGenerate_VersionedPackageImport 验证调用方为字段指定版本化 import 路径
+// （math/rand/v2，真实包名 rand）时，新建文件显式写入所需别名，二次再生成不重复追加，
+// 产物在独立临时 module 中真实 go build 通过且逐字节幂等。
+func TestGenerate_VersionedPackageImport(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "model")
+	input := Input{
+		OutputDir:     dir,
+		Database:      "test_db",
+		Dialect:       DialectMysql,
+		TableName:     "random_source",
+		ColumnTagName: "db",
+		Columns: []*Column{
+			{Name: "id", Type: "bigint"},
+			{Name: "source", Type: "text", StructFieldInfo: StructFieldInfo{
+				Name:   "Source",
+				Type:   "rand.Source",
+				Import: "math/rand/v2",
+			}},
+		},
+	}
+	if err := Generate(input); err != nil {
+		t.Fatalf("首次 Generate() error = %v", err)
+	}
+	filePath := filepath.Join(dir, "random_source.go")
+	content, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("读取生成文件失败: %v", err)
+	}
+	got := string(content)
+	assertContainsAll(t, got, []string{
+		`rand "math/rand/v2"`,
+		"Source rand.Source",
+		"d.Source.(rand.Source)",
+	}, "版本化路径应写入显式别名并被生成字段/转换方法引用")
+	if n := strings.Count(got, `"math/rand/v2"`); n != 1 {
+		t.Errorf("import 路径应只出现一次，实际 %d 次:\n%s", n, got)
+	}
+	requireGoBuildSource(t, got)
+
+	if err := Generate(input); err != nil {
+		t.Fatalf("二次 Generate() error = %v", err)
+	}
+	content, err = os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("读取二次生成文件失败: %v", err)
+	}
+	if string(content) != got {
+		t.Errorf("二次再生成应逐字节幂等\n第一次:\n%s\n第二次:\n%s", got, content)
 	}
 }
 
@@ -1226,8 +1306,8 @@ func (e *UserInfoEntity) Now() mytime.Time {
 	if !regexp.MustCompile(`CreatedAt\s+time\.Time`).MatchString(got) {
 		t.Errorf("新增列 CreatedAt 生成错误:\n%s", got)
 	}
-	// 编译级校验：别名导入与补充的标准导入共存、生成代码引用默认包名 time 可用（非 imported and not used）
-	typeCheckGoSource(t, got)
+	// 真实构建校验：别名导入与补充的标准导入共存、生成代码引用默认包名 time 可用（非 imported and not used）
+	requireGoBuildSource(t, got)
 }
 
 // sampleColumns 返回 §3.4 样板的列定义（MySQL 8 元数据形态：Nullable/Default/PrimaryKey/Extra 均显式给出）。
@@ -1412,7 +1492,7 @@ func TestIsPathWithinDir_RelError(t *testing.T) {
 // 输入表/文件名/tag/注释/列规格（列名、类型、注释以 ';' 分隔，'|' 分列，最多 16 列，单项 ≤1KB）；
 // 成功时断言产物确实写入唯一目标文件、Entity/DO 声明与字段名/类型/tag 与输入一致、
 // 可解析/格式化、二次生成字节一致；失败时既有哨兵文件逐字节不变、路径解析失败时
-// 不创建输出目录且无临时文件。编译级类型检查按内容哈希抽样执行（约 1/16），
+// 不创建输出目录且无临时文件。单文件类型检查按内容哈希抽样执行（约 1/16），
 // 完整类型检查由定向用例覆盖。
 // 普通 go test 只运行种子；探索命令：
 //
@@ -1582,9 +1662,9 @@ func FuzzGenerate(f *testing.F) {
 		if !bytes.Equal(formatted, content) {
 			t.Fatalf("generated file is not gofmt-stable")
 		}
-		// 编译级检查较慢，按内容哈希抽样；完整类型检查由定向用例覆盖。
+		// 单文件类型检查较慢，按内容哈希抽样；真实 go build 由定向用例覆盖。
 		if fuzzShouldTypeCheck(content) {
-			typeCheckGoSource(t, string(content))
+			typeCheckSingleFile(t, string(content))
 		}
 		assertFuzzNoTempFiles(t, input.OutputDir)
 
@@ -1615,7 +1695,7 @@ func FuzzGenerate(f *testing.F) {
 	})
 }
 
-// fuzzShouldTypeCheck 用内容哈希决定是否做编译级检查：约 1/16 的成功输入执行，
+// fuzzShouldTypeCheck 用内容哈希决定是否做单文件类型检查：约 1/16 的成功输入执行，
 // 使 fuzz 保持可观的执行速率，同时仍能发现系统性生成代码错误。
 func fuzzShouldTypeCheck(src []byte) bool {
 	var sum uint32
