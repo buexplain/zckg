@@ -30,11 +30,12 @@ func (e *TypeMismatchError) Error() string {
 // 源值 v 为 nil 时不参与转换，返回 (def, false)，由调用方（Env / Config）视为“无值”返回默认值，
 // 因此 nil 不会触发 TypeMismatchError。
 //
-// 转换优先级（编号与 docs/zcconfig.md 的「转换优先级」一致）：
+// 转换优先级（编号与 docs/cast.md 的「判定树（10 步）」一致）：
 //  1. v == nil → 未命中（由调用方视为“无值”返回 def）；
 //  2. 直接类型断言 v.(T)；
-//  3. string → time.Duration：time.ParseDuration；
-//  4. string → 数值 / bool / 具名 string：strconv 解析或 reflect 转换；
+//  3. 接口目标只接受第 2 步的直接断言，值未实现该接口即未命中，不参与后续任何转换；
+//  4. 源是 string：按目标 kind 解析，time.Duration 优先于整数解析，
+//     其余走 strconv 解析或到具名 string 的 reflect 转换；
 //  5. 数值（含具名）→ bool：C 语言惯例，零值为 false、非零为 true；
 //  6. 数值 → string：拒绝转换，避免 Go 中 int → string 的 Unicode 码点语义（65 → "A"）；
 //  7. 数值 → time.Duration：拒绝转换，避免裸数值被当作纳秒解释（3306 → 3.306µs）；
@@ -43,7 +44,6 @@ func (e *TypeMismatchError) Error() string {
 //  9. reflect 通用转换：Value.CanConvert（含同底层结构体、切片 → 数组）；
 //  10. 全部失败 → 未命中。
 //
-// 目标为接口类型时只接受直接类型断言，即值必须实现该接口；接口目标不参与后续任何转换。
 // 普通与具名 string 可互转；数值特判涵盖整数（含 uintptr）与浮点，不含 complex；
 // complex 仅参与第 8 步的同族加宽。
 // 全部规则均不适用时返回 (def, false)。
