@@ -2,6 +2,7 @@ package zcquit
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -834,4 +835,78 @@ func TestListen_WaitsForJoinedWorker(t *testing.T) {
 	waitQuitTest(t, resourcesClosed)
 	waitQuitTest(t, shutdownDone)
 	waitQuitTest(t, listenDone)
+}
+
+// TestAddSigHandler_EmptyBatchAccepted 锁死空批次注册被接受：AddSigHandler(level) 不传 handler 时
+// 不 panic、创建该级别表项，退出时该级别仍参与升序编排并输出 count=0 的开始日志与完成日志。
+// 在独立子进程中运行，避免包级一次性状态（listenOnce/waitChan）污染其他用例。
+func TestAddSigHandler_EmptyBatchAccepted(t *testing.T) {
+	if !isolatedQuitTest(t) {
+		return
+	}
+	buf := &safeBuffer{changed: make(chan struct{}, 1)}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	AddSigHandler(3)
+	signalHandlerMux.RLock()
+	handlers, registered := signalHandlerMap[3]
+	signalHandlerMux.RUnlock()
+	if !registered {
+		t.Fatal("空批次应创建该级别的表项")
+	}
+	if len(handlers) != 0 {
+		t.Fatalf("空批次不应写入 handler，实际 %d 个", len(handlers))
+	}
+
+	Shutdown()
+	Listen()
+
+	logs := buf.String()
+	if !strings.Contains(logs, "msg=开始执行退出处理函数 zckg=zcquit shutdownLevel=3 count=0") {
+		t.Fatalf("空批次级别应输出 count=0 的开始日志，实际日志：\n%s", logs)
+	}
+	if !strings.Contains(logs, "msg=退出处理函数执行完成 zckg=zcquit shutdownLevel=3") {
+		t.Fatalf("空批次级别应输出完成日志，实际日志：\n%s", logs)
+	}
+}
+
+// TestAddSigHandler_AfterShutdownStillValidates 锁死「退出完成后 AddSigHandler 不是 no-op」：
+// nil 注册仍按注册期防御 panic，非 nil 注册仍写入级别表但永不执行，Listen/Shutdown 仍立即返回。
+// 在独立子进程中运行：需要先完成一次真实退出流程，包级一次性状态不可重置。
+func TestAddSigHandler_AfterShutdownStillValidates(t *testing.T) {
+	if !isolatedQuitTest(t) {
+		return
+	}
+	Shutdown()
+	Listen()
+
+	func() {
+		defer func() {
+			p := recover()
+			if p == nil {
+				t.Fatal("退出后注册 nil handler 仍应 panic")
+			}
+			if p != "zcquit: 不允许注册 nil 的 SigHandler" {
+				t.Fatalf("退出后 nil 注册的 panic 值不符，实际 %v", p)
+			}
+		}()
+		AddSigHandler(0, nil)
+	}()
+
+	var called atomic.Bool
+	AddSigHandler(7, func(os.Signal) { called.Store(true) })
+	signalHandlerMux.RLock()
+	count := len(signalHandlerMap[7])
+	signalHandlerMux.RUnlock()
+	if count != 1 {
+		t.Fatalf("退出后注册仍应写入级别表，实际 %d 个", count)
+	}
+
+	Shutdown()
+	Listen()
+	if called.Load() {
+		t.Fatal("退出后注册的 handler 不应被执行")
+	}
 }

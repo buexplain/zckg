@@ -22,7 +22,7 @@ zcquit 只做「通知 + 编排 + 接线」，不替调用方管理业务生命�
 | 信号处置 | 接管 SIGHUP / SIGTERM / SIGINT / SIGQUIT | 不恢复默认处置，不提供 reload 钩子 |
 | 可观测性 | 每级开始/结束日志、panic 日志，统一走 `slog.Default()` | 不注入指标，不封装 logger |
 
-「进程内一次性」是设计前提而不是遗漏：`init` 创建唯一的全局上下文，`Listen` 与 `Shutdown` 共用同一个 `waitChan`，退出完成后所有入口都退化为 no-op 或立即返回。第 8 章给出在测试中使用 zcquit 的可行方式。
+「进程内一次性」是设计前提而不是遗漏：`init` 创建唯一的全局上下文，`Listen` 与 `Shutdown` 共用同一个 `waitChan`，退出完成后 `Listen` 与 `Shutdown` 立即返回、不再触发任何清理。`AddSigHandler` 不是 no-op：它照常校验 nil 并写入级别表，只是新 handler 永不执行、监听也不会重启（见 5.2 边界）。第 8 章给出在测试中使用 zcquit 的可行方式。
 
 ## 2. 五分钟上手
 
@@ -218,7 +218,7 @@ listen(ch)                                  doShutdown(sig)
 
 **签名**：`func GetCtx() context.Context`
 
-**语义**：返回包初始化时用 `context.WithCancel(context.Background())` 创建的上下文（[quit.go:49-53](../quit.go#L49-L53)）。它没有 deadline、没有 value，只在退出流程第一步被取消。
+**语义**：返回包初始化时用 `context.WithCancel(context.Background())` 创建的上下文（创建点 [quit.go:89-92](../quit.go#L89-L92)，只读访问器 [quit.go:49-53](../quit.go#L49-L53)）。它没有 deadline、没有 value，只在退出流程第一步被取消。
 
 **保证**：
 
@@ -240,11 +240,12 @@ listen(ch)                                  doShutdown(sig)
 - 写入在写锁内完成，与清理时的快照互斥。
 - 写入后调用 `doListen()`：首次调用会**同步**完成 `signal.Notify` 并启动监听 goroutine，返回时信号订阅已就绪（`TestAddSigHandler_ListenerReady`、`TestAddSigHandler_ConcurrentFirstRegistrations`）。
 - 在 handler 内调用不会死锁：handler 执行时不持锁（`TestExecuteShutdown_HandlerCallsAddSigHandler`）；但快照已固化，新注册的不会参与本次退出。
+- 空批次被接受：`AddSigHandler(level)` 不传 handler 时不 panic、不拒绝，仍会创建该级别的表项并完成首次信号注册；退出时该级别照常参与升序编排，输出 `count=0` 的开始日志与完成日志（`TestAddSigHandler_EmptyBatchAccepted`）。
 
 **边界**：
 
 - 「首次注册返回即订阅就绪」只覆盖本次注册，不代表后续级别的 handler 已注册；所有 handler 应在任何退出触发前注册完。
-- 退出流程完成后追加的 handler 不会执行，也不会重启监听。
+- 退出流程完成后追加的 handler 不会执行，也不会重启监听；但注册调用本身**不是 no-op**：仍先整批校验 nil（传 nil 依旧 panic），再把非 nil handler 写入级别表（`TestAddSigHandler_AfterShutdownStillValidates`）。
 
 ### 5.3 `Listen`
 
@@ -599,7 +600,7 @@ func main() {
 | `sig` 由执行权路径决定 | [quit.go:85-87](../quit.go#L85-L87) | `TestExecuteShutdown_SignalPassedToHandler`、`TestShutdown_FirstTriggerWins` |
 | SIGHUP 忽略、继续等待 | [quit.go:130-133](../quit.go#L130-L133) | `TestListen_SIGHUPIgnored`（Unix） |
 | 第二个信号按平台默认终止 / 其他订阅者场景 | [quit.go:138-142](../quit.go#L138-L142) | `TestListen_SecondSignalDefaultTerminates`、`TestListen_SecondSignalWithIndependentNotify` |
-| 主动路径清理期间的首个信号不重复清理 | [quit.go:204-208](../quit.go#L204-L208) | `TestShutdown_FirstSignalDuringBlockedHandler` |
+| 主动路径清理期间的首个信号不重复清理 | [quit.go:123-142](../quit.go#L123-L142)、[quit.go:149-153](../quit.go#L149-L153) | `TestShutdown_FirstSignalDuringBlockedHandler` |
 | 通过低级别 handler 等待业务收尾 | 使用方模式，示例 1 | `TestListen_WaitsForJoinedWorker` |
 | 并发注册与退出无竞争 | [quit.go:264-266](../quit.go#L264-L266) | `TestConcurrent_AddSigHandlerAndShutdown`（配合 `-race`） |
 
