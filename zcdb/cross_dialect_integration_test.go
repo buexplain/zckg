@@ -647,7 +647,7 @@ func crossDialectCommentRawAndSchema(t *testing.T, open commentDAOOpener) {
 		columnArgs = []any{table}
 		indexesCalls = []commentSQLCall{{sql: "SELECT i.relname, ix.indisunique, ix.indisprimary, a.attname, k.ord FROM pg_catalog.pg_index ix JOIN pg_catalog.pg_class c ON c.oid = ix.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid CROSS JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE n.nspname = 'public' AND c.relname = $1 AND k.ord <= ix.indnkeyatts ORDER BY i.relname, k.ord", args: []any{table}}}
 	case *SQLiteGrammar:
-		tableSQL = `SELECT "name", '' FROM "sqlite_master" WHERE "type" = 'table' AND "name" NOT LIKE 'sqlite_%' ORDER BY "name"`
+		tableSQL = `SELECT "name", '' FROM "sqlite_master" WHERE "type" = 'table' AND lower(substr("name", 1, 7)) <> 'sqlite_' ORDER BY "name"`
 		columnsSQL = `PRAGMA table_info("comment_raw_items")`
 		// 两段式：先 table_info 合成主键行，再 index_list；该表无二级索引故不再发 index_info
 		indexesCalls = []commentSQLCall{
@@ -1105,6 +1105,42 @@ type crossDialectBadScanRow struct {
 	Name int64 `db:"name"`
 }
 
+// crossDialectTestPaginateErrorContract 锁定 DOC-14 的返回值契约：只有 `(total, nil)` 时
+// total 与 dest 才有效。COUNT 失败、数据 SQL 执行失败、扫描失败三类错误路径只断言错误本身，
+// 不断言 total/dest——实现可能带回 0，也可能带回已算出的总数，那是实现细节而非契约。
+// 数据 SQL 编译失败只有部分方言存在可达触发点（SQLite 锁、PG UNION+锁），见各方言查询测试文件。
+func crossDialectTestPaginateErrorContract(t *testing.T, dao *DBDao) {
+	ctx := context.Background()
+	crossDialectSetupScanTable(t, dao)
+
+	// COUNT 失败：表不存在
+	var rows []crossDialectItemRow
+	if _, err := dao.Builder().Table(crossDialectMissingTable).Paginate(ctx, &rows); err == nil {
+		t.Fatal("COUNT 失败应上报错误")
+	}
+
+	// 数据 SQL 执行失败：ToCount 把投影换成 COUNT(*)，非法 Raw 投影只在数据查询时才报语法错误
+	if _, err := dao.Builder().Table("cross_dialect_scan").SelectRaw("missing(").Paginate(ctx, &rows); err == nil {
+		t.Fatal("数据 SQL 执行失败应上报错误")
+	}
+
+	// 扫描失败：文本列 'abc' 扫入 int64 字段
+	var bad []crossDialectBadScanRow
+	if _, err := dao.Builder().Table("cross_dialect_scan").Paginate(ctx, &bad); !errors.Is(err, ErrScanConvert) {
+		t.Fatalf("扫描失败应报 ErrScanConvert，实际 %v", err)
+	}
+
+	// 对照：成功路径 total 与 dest 均有效
+	var ok []crossDialectItemRow
+	total, err := dao.Builder().Table("cross_dialect_scan").ForPage(1, 1).Paginate(ctx, &ok)
+	if err != nil {
+		t.Fatalf("Paginate 成功路径报错: %v", err)
+	}
+	if total != 2 || len(ok) != 1 || ok[0].ID != 1 {
+		t.Fatalf("成功路径: total=%d rows=%+v，want total=2 且首行 id=1", total, ok)
+	}
+}
+
 // crossDialectTestCursorScanErrors 覆盖 Cursor 与 CursorBy 的行扫描错误分支。
 func crossDialectTestCursorScanErrors(t *testing.T, dao *DBDao) {
 	ctx := context.Background()
@@ -1152,6 +1188,81 @@ func crossDialectTestCursorByFieldNameFallback(t *testing.T, dao *DBDao) {
 	}
 	if errors.Is(got, ErrCursorFieldNotFound) {
 		t.Fatalf("字段名兜底匹配不应再报 ErrCursorFieldNotFound: %v", got)
+	}
+}
+
+// crossDialectTestCursorByOrGrouping 锁定 DOC-08：CursorBy 追加游标条件前必须把顶层 OR 整体括号化。
+// 不分组时 "kind = ? OR keep = ? AND id > ?" 的游标条件只约束最后一个 OR 分支，
+// 首批之前的行会被反复取回（实测无限重复同一行）。这里覆盖顶层 OR、嵌套 OR、
+// OR+AND 混合与 AND-only 四种形态 × 升降序，断言每行只产出一次且迭代能终止。
+func crossDialectTestCursorByOrGrouping(t *testing.T, dao *DBDao) {
+	ctx := context.Background()
+	crossDialectDrop(t, dao, "cross_dialect_cursor_or")
+	crossDialectExec(t, dao, `CREATE TABLE cross_dialect_cursor_or (id INTEGER PRIMARY KEY, kind TEXT, keep INTEGER)`)
+	crossDialectExec(t, dao, `INSERT INTO cross_dialect_cursor_or (id, kind, keep) VALUES
+		(1, 'a', 1), (2, 'b', 1), (3, 'c', 1), (4, 'a', 0), (5, 'b', 0), (6, 'c', 0)`)
+
+	cases := []struct {
+		name    string
+		setup   func(*Builder) *Builder
+		wantAsc []int64
+	}{
+		{
+			name:    "TopLevelOr",
+			setup:   func(b *Builder) *Builder { return b.Where("kind", "=", "a").OrWhere("kind", "=", "b") },
+			wantAsc: []int64{1, 2, 4, 5},
+		},
+		{
+			name: "NestedOr",
+			setup: func(b *Builder) *Builder {
+				return b.Where("keep", "=", 1).WhereNested(func(q *Builder) {
+					q.Where("kind", "=", "a").OrWhere("kind", "=", "b")
+				})
+			},
+			wantAsc: []int64{1, 2},
+		},
+		{
+			// SQL 优先级：kind='a' OR (kind='b' AND keep=1)；分组只加外层括号，不改变原优先级
+			name: "OrAndMixed",
+			setup: func(b *Builder) *Builder {
+				return b.Where("kind", "=", "a").OrWhere("kind", "=", "b").Where("keep", "=", 1)
+			},
+			wantAsc: []int64{1, 2, 4},
+		},
+		{
+			name:    "AndOnly",
+			setup:   func(b *Builder) *Builder { return b.Where("keep", "=", 1).Where("id", "<", 6) },
+			wantAsc: []int64{1, 2, 3},
+		},
+	}
+	for _, tc := range cases {
+		for _, desc := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s_desc%v", tc.name, desc), func(t *testing.T) {
+				want := make([]int64, len(tc.wantAsc))
+				for i, id := range tc.wantAsc {
+					if desc {
+						want[len(want)-1-i] = id
+					} else {
+						want[i] = id
+					}
+				}
+				var row crossDialectRow
+				var got []int64
+				b := tc.setup(dao.Builder().Table("cross_dialect_cursor_or").Select("id"))
+				for err := range b.CursorBy(ctx, &row, 2, "id", desc) {
+					if err != nil {
+						t.Fatalf("CursorBy error: %v", err)
+					}
+					got = append(got, row.ID)
+					if len(got) > 100 {
+						t.Fatalf("CursorBy 未终止（游标条件被 OR 旁路），已取回 %v", got)
+					}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("ids = %v, want %v（每行只产出一次）", got, want)
+				}
+			})
+		}
 	}
 }
 

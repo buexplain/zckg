@@ -29,8 +29,11 @@ func (d *DBDao) Transaction(ctx context.Context, fn func(ctx context.Context) er
 
 补充语义：
 
-- 事务始终在 `pool.master.BeginTx(ctx, nil)` 上开启，使用驱动默认隔离级别，只读/只写选项不可配置。
-- `Commit` 失败时，`database/sql` 已经结束并自动回滚该事务；`Transaction` 不会再调用 `Rollback`（避免返回误导性的 `ErrTxDone`），直接返回 `ErrTxCommit`。
+- 事务始终在主库上开启：先取一条主库专用连接（`pool.master.Conn(ctx)`），再 `conn.BeginTx(ctx, nil)`，使用驱动默认隔离级别，只读/只写选项不可配置。专用连接是提交失败补偿的前提（见下条）。
+- **`Commit` 失败时 zcdb 保证补一次回滚**：`database/sql` 的 `Tx.Commit` 失败只结束 `Tx`、把连接交回，并不保证调用驱动 `Rollback`，事务可能仍活动。因此 `Transaction` 在**同一条连接**上补执行 `ROLLBACK`（三方言语句一致），再返回 `ErrTxCommit`。补偿使用独立的 5 秒超时（原 ctx 可能已取消/超时）。
+  - 连接已被 `database/sql` 判为不可用（补偿返回 `sql.ErrConnDone`）时无需补偿：连接已丢弃，服务端在断开时回滚。
+  - 补偿 `ROLLBACK` 自身失败时**强制丢弃该连接**（脏连接绝不回池），返回的错误形如 `zcdb: commit failed: <commitErr>, rollback after commit failure: <rbErr>`，两个底层错误都可 `errors.Is` 匹配。
+  - 补偿成功时连接正常归还池，可继续复用。
 - 回滚失败时返回的错误形如 `zcdb: rollback failed: <rbErr>, original error: <fnErr>`，两个底层错误都可用 `errors.Is` 匹配。
 - 回调返回的原始 error 在回滚成功时**原样返回**，不会被额外包装。
 
@@ -73,7 +76,7 @@ func example() {
 	case errors.Is(err, zcdb.ErrTxBegin):
 		// 连接池已关闭、网络不可达等，回调未执行
 	case errors.Is(err, zcdb.ErrTxCommit):
-		// 提交失败；database/sql 已自动回滚
+		// 提交失败；zcdb 已在同一连接上补 ROLLBACK（补偿也失败时连接被丢弃）
 	case errors.Is(err, zcdb.ErrTxRollback):
 		// 回调返回 error 且回滚也失败；原始 error 仍可 errors.Is
 	case errors.Is(err, zcdb.ErrTxOwnerMismatch):

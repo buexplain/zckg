@@ -31,7 +31,7 @@ zcdb 的可导出错误都是 `errors.New` 生成的**哨兵值**（`errors.go` 
 | `ErrPoolRequired` | `pool` 为 `nil`（dialect 已合法） | `zcdb.NewDBDao` | 裸返回（`zcdb: pool is required`） |
 | `ErrTxOwnerMismatch` | `ctx` 携带的事务属于另一个 `Pool` | `DBDao.Exec`、`DBDao.Query`、`DBDao.QueryPrimary`、`DBDao.Transaction`（以及经它们执行的 Builder 终端方法） | 裸返回。SQL 不执行、慢 SQL 回调不触发；不会在另一个池上另开事务 |
 | `ErrTxBegin` | `BeginTx` 失败 | `DBDao.Transaction` | `%w` 包装：`zcdb: begin transaction failed: <err>` |
-| `ErrTxCommit` | `Commit` 失败（事务已结束，`database/sql` 负责自动回滚） | `DBDao.Transaction` | `%w` 包装：`zcdb: commit failed: <err>` |
+| `ErrTxCommit` | `Commit` 失败（zcdb 已在同一连接上补 `ROLLBACK`；补偿也失败时追加 `rollback after commit failure: <rbErr>` 并丢弃该连接） | `DBDao.Transaction` | `%w` 包装：`zcdb: commit failed: <err>` |
 | `ErrTxRollback` | 回调返回 error 且随后的 `Rollback` 也失败 | `DBDao.Transaction` | `%w` 包装两个错误：`zcdb: rollback failed: <rbErr>, original error: <回调错误>`，三者都可用 `errors.Is` 匹配。回滚成功时直接返回回调的原始错误 |
 
 ## Builder 编译
@@ -47,12 +47,12 @@ zcdb 的可导出错误都是 `errors.New` 生成的**哨兵值**（`errors.go` 
 | `ErrInvalidOperator` | 运算符不在白名单（`=`、`!=`、`<>`、`<`、`>`、`<=`、`>=`、`LIKE`、`NOT LIKE`、`IS`、`IS NOT`），或三参形式的值位置不是字符串运算符 | `Where`/`OrWhere`、`WhereColumn`、`WhereSub`/`OrWhereSub`、`Join`/`LeftJoin`/`RightJoin`/`CrossJoinOn`、`JoinBuilder.On`/`OrOn`/`Where`/`OrWhere`/`CrossJoinOn`、`Having`/`OrHaving` | 裸返回；构造期写入 `b.err`，在编译入口返回 |
 | `ErrInvalidSubQuery` | `WhereExists`/`OrWhereExists`/`WhereNotExists`/`OrWhereNotExists` 的 `sub` 既不是 `*Builder` 也不是 `func(*Builder)`；`JoinBuilder.WhereExists` 在 Grammar 缺失时也返回它 | 上述 `Where*Exists` 方法、`JoinBuilder.WhereExists` | 裸返回；构造期累积，编译入口返回 |
 | `ErrInvalidWhereInValues` | `JoinBuilder.WhereIn`/`WhereNotIn` 的 `values` 既不是 `[]any` 也不是 `*Builder` | 仅 `JoinBuilder` 的这两个方法 | 裸返回；构造期累积，编译入口返回 |
-| `ErrCyclicQuery` | 子查询图存在环（`TableSub`/`Union`/`JoinSub` 等指向自身或互引） | 所有 `ToXxx` 的 `validateAcyclic`；`Clone` 返回携带该错误的浅副本 | 裸返回 |
+| `ErrCyclicQuery` | 子查询图存在环（`TableSub`/`Union`/`JoinSub` 等指向自身或互引） | 对**自身**图做 `validateAcyclic` 的入口：`ToSelect`、`ToUpdate`、`ToDelete`、`ToDeleteJoin`、`ToCount`、`ToExists`、`ToAggregate`、`ToIncrement`、`ToDecrement`，以及写终端方法执行前的 `validateWriteBuilder`；`ToInsertUsing`/`ToInsertOrIgnoreUsing` 只校验**子查询** Builder 的图；`Clone` 返回携带该错误的浅副本。`ToInsert`/`ToInsertOrIgnore`/`ToUpsert`/`ToTruncate` 不做环检测（它们不编译自身子查询图） | 裸返回 |
 | `ErrUpsertUniqueByRequired` | PostgreSQL/SQLite 的 `ToUpsert` 未提供 `uniqueBy` | `ToUpsert`（`Upsert` 经它） | 裸返回 |
 | `ErrInsertUsingColumnMismatch` | 子查询 SELECT 列数可静态判定，且与目标列数不一致（含 `SelectSub`；`*` 或未显式指定列时交给数据库） | `ToInsertUsing`、`ToInsertOrIgnoreUsing` | `%w` 包装：`...: insert columns=2, subquery select columns=3` |
 | `ErrInsertGetIdUnsupported` | PostgreSQL 方言调用 `InsertGetId`（数据校验与编译已通过，执行前拒绝） | `InsertGetId` | `%w` 包装：`... (lib/pq does not support LastInsertId); use Insert or raw SQL with RETURNING instead` |
-| `ErrPgUnionLockNotSupported` | PostgreSQL 下同时设置锁与 UNION | `ToSelect` 及其终端方法（Find/First/Value/Count/Exists/Paginate/聚合/Pluck 族/Cursor/CursorBy） | 裸返回 |
-| `ErrSQLiteLockNotSupported` | SQLite 下设置任意锁（`LockForUpdate`/`SharedLock`） | 同上 | 裸返回。校验在 `ToSelect`，直接调 `Grammar.CompileSelect` 会绕过并静默丢弃锁子句 |
+| `ErrPgUnionLockNotSupported` | PostgreSQL 下同时设置锁与 UNION | `ToSelect` 及走它的终端方法（Find/First/Value/Pluck/PluckMap/KeyBy/Cursor/CursorBy）；`Paginate` 只在 COUNT 得到 `total > 0` 后编译数据 SQL 时才可能触发 | 裸返回。校验只在 `ToSelect`：`ToCount`/`ToExists`/`ToAggregate` 编译前清除锁子句，因此 Count/Exists/Max/Min/Sum/Avg **不会**触发该哨兵 |
+| `ErrSQLiteLockNotSupported` | SQLite 下设置任意锁（`LockForUpdate`/`SharedLock`） | 同上 | 裸返回。校验在 `ToSelect`，直接调 `Grammar.CompileSelect` 会绕过并静默丢弃锁子句；聚合入口同样因清锁而不触发 |
 | `ErrWriteOrderLimitUnsupported` | 写语句携带 `ORDER BY` 或 `Limit > 0`，但方言/形态不支持：PostgreSQL、SQLite 的全部写语句；MySQL 的多表 `UPDATE`（带 JOIN）与 `DeleteJoin` | `ToUpdate`、`ToDelete`、`ToDeleteJoin`、`ToIncrement`、`ToDecrement` 及其终端方法 | `%w` 包装，消息带出方言/形态：`...: postgres dialect has no ORDER BY/LIMIT on write statements`、`...: sqlite ...`、`...: MySQL multi-table UPDATE/DELETE JOIN does not support ORDER BY/LIMIT` |
 | `ErrDeleteWithJoin` | 普通 `ToDelete`/`Delete` 的 Builder 带 JOIN（`Force()` 也不放行） | `ToDelete`、`Delete` | 裸返回 |
 | `ErrDeleteJoinNoJoin` | `ToDeleteJoin`/`DeleteJoin` 没有任何 JOIN | `ToDeleteJoin`、`DeleteJoin` | 裸返回。该检查先于「无有效 WHERE」保护 |

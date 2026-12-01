@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -531,6 +532,9 @@ func queryBuilderMdExamples(db *zcdb.DBDao) {
 
 	sqlStr, _, _ = db.Builder().Table("users").Limit(10).Offset(20).ToSelect()
 	sqlStr, _, _ = db.Builder().Table("users").ForPage(2, 20).ToSelect()
+	sqlStr, _, _ = db.Builder().Table("users").ForPage(0, 20).ToSelect()
+	sqlStr, _, _ = db.Builder().Table("users").ForPage(3, 0).ToSelect()
+	sqlStr, _, _ = db.Builder().Table("users").ForPage(math.MaxInt, 2).ToSelect()
 
 	admins := db.Builder().Table("admins").Select("name")
 	sqlStr, _, _ = db.Builder().Table("users").Select("name").Union(admins).ToSelect()

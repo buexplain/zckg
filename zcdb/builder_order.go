@@ -1,5 +1,7 @@
 package zcdb
 
+import "math"
+
 // 本文件包含 Builder 的排序、分页、UNION、锁构造方法：
 // OrderBy 系列、Limit/Offset/ForPage、Union/UnionAll、LockForUpdate/SharedLock。
 
@@ -65,16 +67,26 @@ func (b *Builder) Offset(n int) *Builder {
 
 // ForPage 设置分页（page 从 1 开始，page<1 时修正为 1），
 // 等价 Limit(perPage).Offset((page-1)*perPage)；
-// perPage<=0 时 limit/offset 均<=0，编译时不输出 LIMIT 与 OFFSET（等同不分页）。
+// perPage<=0 时 limit/offset 均显式清零，编译时不输出 LIMIT 与 OFFSET（等同不分页）。
+// (page-1)*perPage 超出 int 范围时 offset 饱和为 math.MaxInt（不回绕成负数），
+// 该页必然越过数据末尾，查询返回空结果。
 //
 //	sql, _, _ := db.Builder().Table("users").ForPage(2, 20).ToSelect()
 //	// SQL: SELECT * FROM `users` LIMIT 20 OFFSET 20
 func (b *Builder) ForPage(page, perPage int) *Builder {
+	if perPage <= 0 {
+		b.limit, b.offset = 0, 0
+		return b
+	}
 	if page < 1 {
 		page = 1
 	}
 	b.limit = perPage
-	b.offset = (page - 1) * perPage
+	if page-1 > math.MaxInt/perPage {
+		b.offset = math.MaxInt
+	} else {
+		b.offset = (page - 1) * perPage
+	}
 	return b
 }
 

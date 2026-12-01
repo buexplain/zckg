@@ -25,7 +25,7 @@ Truncate(ctx context.Context) error
 
 - `Insert`、`InsertOrIgnore`、`Upsert`、`InsertUsing`、`InsertOrIgnoreUsing`、`Update`、`Increment`、`Decrement`、`Delete`、`DeleteJoin` 返回 `sql.Result.RowsAffected()` 的原样值；`InsertGetId` 返回 `LastInsertId()`；`Truncate` 只返回 `error`。
 - 错误路径统一返回 `0`（`Truncate` 只返回错误），不返回「半成功」的行数。`InsertGetId` 在 PostgreSQL 下刻意在执行前拒绝，就是为了避免「插入成功但返回错误」的半成功状态。
-- 每个方法都先调用同名 `ToXxx` 完成编译，再执行。SQL、绑定参数、编译期错误与纯编译入口一致；执行层额外做的是连接选择、`Exec` 与结果读取。唯一例外是 SQLite 的 `Truncate`，它在主语句之外还要清理 `sqlite_sequence`（见下文）。
+- 每个方法都在**完成必要的前置保护后**调用对应 `ToXxx` 完成编译，再执行。读方法直接编译；`Update`/`Delete`/`DeleteJoin` 先返回 Builder 既有错误与环检测（`validateWriteBuilder`）、再做 JOIN 形态检查与「无有效 WHERE」保护，`Increment`/`Decrement` 在此之上还先解析列与增量参数；因此非法运算符等构造期错误优先于无 WHERE 守卫暴露。SQL、绑定参数、编译期错误与纯编译入口一致；执行层额外做的是连接选择、`Exec` 与结果读取。唯一例外是 SQLite 的 `Truncate`，它在主语句之外还要清理 `sqlite_sequence`（见下文）。
 - 写操作固定走写连接：`DBDao.Exec` 在 `ctx` 携带本连接池事务时使用事务连接，否则固定 `Pool.PickWriteDB()`（主库），不会命中从库。路由与事务细节见 [execution-routing](../concepts/execution-routing.md)。
 - 慢 SQL 回调收到的是实际执行的 SQL 与绑定参数，包括 SQLite `Truncate` 的辅助语句。
 

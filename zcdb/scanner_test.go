@@ -2,6 +2,7 @@ package zcdb
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -488,6 +489,98 @@ func TestNullSafeFieldScan_TextToFloat32Overflow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNullSafeFieldScan_NumericRange 锁定 DOC-09：驱动直接返回数值（int64/uint64/float64）时，
+// 反射 Convert 前必须按目标位宽做范围检查——越界返回 ErrScanConvert 且目标逐值不变，
+// 不得静默回绕（int64(300) → int8(44)）或窄化成 +Inf（float64(3.5e38) → float32）。
+// 同时固化仍然允许的语义：浮点 → 整数向零截断、边界内值正常转换、命名数值类型同样受检。
+func TestNullSafeFieldScan_NumericRange(t *testing.T) {
+	type namedInt8 int8
+	cases := []struct {
+		name    string
+		src     any
+		newDest func() any
+		wantErr bool
+		want    any
+	}{
+		{"int64→int8 上溢", int64(300), func() any { v := int8(7); return &v }, true, nil},
+		{"int64→int8 下溢", int64(-129), func() any { v := int8(7); return &v }, true, nil},
+		{"int64→int8 上边界", int64(127), func() any { v := int8(7); return &v }, false, int8(127)},
+		{"int64→int8 下边界", int64(-128), func() any { v := int8(7); return &v }, false, int8(-128)},
+		{"int64→uint8 负值", int64(-1), func() any { v := uint8(7); return &v }, true, nil},
+		{"int64→uint8 上溢", int64(256), func() any { v := uint8(7); return &v }, true, nil},
+		{"int64→uint8 上边界", int64(255), func() any { v := uint8(7); return &v }, false, uint8(255)},
+		{"uint64→int64 上溢", uint64(math.MaxUint64), func() any { v := int64(7); return &v }, true, nil},
+		{"uint64→int64 上边界", uint64(math.MaxInt64), func() any { v := int64(7); return &v }, false, int64(math.MaxInt64)},
+		{"uint64→uint8 上溢", uint64(300), func() any { v := uint8(7); return &v }, true, nil},
+		{"int64→命名 int8 上溢", int64(300), func() any { v := namedInt8(7); return &v }, true, nil},
+		{"float64→float32 上溢", float64(3.5e38), func() any { v := float32(7.5); return &v }, true, nil},
+		{"float64→float32 上边界", float64(math.MaxFloat32), func() any { v := float32(7.5); return &v }, false, float32(math.MaxFloat32)},
+		{"float64→int8 截断后越界", float64(300.9), func() any { v := int8(7); return &v }, true, nil},
+		{"float64→int8 向零截断", float64(1.9), func() any { v := int8(7); return &v }, false, int8(1)},
+		{"float64→int8 负数向零截断", float64(-1.9), func() any { v := int8(7); return &v }, false, int8(-1)},
+		{"float64→uint8 负值", float64(-0.5), func() any { v := uint8(7); return &v }, true, nil},
+		{"float64 NaN→int64", math.NaN(), func() any { v := int64(7); return &v }, true, nil},
+		{"float64 +Inf→int64", math.Inf(1), func() any { v := int64(7); return &v }, true, nil},
+		{"float64 -Inf→uint64", math.Inf(-1), func() any { v := uint64(7); return &v }, true, nil},
+		{"float64 2^63→int64", float64(9223372036854775808), func() any { v := int64(7); return &v }, true, nil},
+		{"float64 -2^63→int64", float64(-9223372036854775808), func() any { v := int64(7); return &v }, false, int64(math.MinInt64)},
+		{"float64 2^64→uint64", float64(18446744073709551616), func() any { v := uint64(7); return &v }, true, nil},
+		{"int64→float32 加宽", int64(1 << 62), func() any { v := float32(7.5); return &v }, false, float32(1 << 62)},
+		{"uint64→float64 加宽", uint64(1 << 63), func() any { v := float64(7.5); return &v }, false, float64(1 << 63)},
+		{"float32→float64 加宽", float32(1.5), func() any { v := float64(7.5); return &v }, false, float64(1.5)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := tc.newDest()
+			field := reflect.ValueOf(dest).Elem()
+			before := field.Interface()
+			err := (&nullSafeField{field: field}).Scan(tc.src)
+			if tc.wantErr {
+				if !errors.Is(err, ErrScanConvert) {
+					t.Fatalf("越界应返回 ErrScanConvert，实际 err=%v", err)
+				}
+				if !reflect.DeepEqual(field.Interface(), before) {
+					t.Fatalf("转换失败后目标被写入: got %v, want %v", field.Interface(), before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("范围内转换不应报错: %v", err)
+			}
+			if got := field.Interface(); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v (%T), want %v (%T)", got, got, tc.want, tc.want)
+			}
+		})
+	}
+
+	// ±Inf/NaN 在浮点之间原样传递（与字符串解析路径一致），只有有限值窄化成 ±Inf 才算溢出
+	t.Run("浮点特殊值传递", func(t *testing.T) {
+		f32 := float32(7.5)
+		if err := (&nullSafeField{field: reflect.ValueOf(&f32).Elem()}).Scan(math.Inf(1)); err != nil || !math.IsInf(float64(f32), 1) {
+			t.Fatalf("float64(+Inf)→float32 应原样传递: f32=%v err=%v", f32, err)
+		}
+		if err := (&nullSafeField{field: reflect.ValueOf(&f32).Elem()}).Scan(math.NaN()); err != nil || !math.IsNaN(float64(f32)) {
+			t.Fatalf("float64(NaN)→float32 应原样传递: f32=%v err=%v", f32, err)
+		}
+		f64 := 7.5
+		if err := (&nullSafeField{field: reflect.ValueOf(&f64).Elem()}).Scan(float32(math.Inf(-1))); err != nil || !math.IsInf(f64, -1) {
+			t.Fatalf("float32(-Inf)→float64 应原样传递: f64=%v err=%v", f64, err)
+		}
+	})
+
+	// 指针字段：越界时指针身份与指向值都不得变化
+	t.Run("指针字段越界不写入", func(t *testing.T) {
+		original := int8(7)
+		ptr := &original
+		if err := (&nullSafeField{field: reflect.ValueOf(&ptr).Elem()}).Scan(int64(300)); !errors.Is(err, ErrScanConvert) {
+			t.Fatalf("*int8 越界应返回 ErrScanConvert，实际 err=%v", err)
+		}
+		if ptr != &original || *ptr != 7 {
+			t.Fatalf("转换失败后 *int8 目标被写入: ptr=%v", ptr)
+		}
+	})
 }
 
 // TestFieldByIndexSafe_NilChain 边界固化：多级嵌入指针链遇 nil 中间节点时

@@ -163,6 +163,44 @@ func TestSQLiteInteg_SchemaInspector_NonexistentTable(t *testing.T) {
 	}
 }
 
+// TestSQLiteInteg_SchemaInspector_TablesInternalPrefix 锁定 DOC-11：内部表过滤必须是字面前缀比较。
+// 旧实现用 NOT LIKE 'sqlite_%'，其中 '_' 是单字符通配符，会把 sqlitex_audit 这类合法用户表一起排除。
+// 本用例同时建合法前缀表与普通表，并用 AUTOINCREMENT 造出真实内部表 sqlite_sequence，
+// 断言合法表全部返回、内部表被过滤。
+func TestSQLiteInteg_SchemaInspector_TablesInternalPrefix(t *testing.T) {
+	db := openSQLiteTestDB(t)
+	mustExec(t, db, `CREATE TABLE sqlitex_audit (id INTEGER PRIMARY KEY)`)
+	mustExec(t, db, `CREATE TABLE audit_control (id INTEGER PRIMARY KEY)`)
+	// AUTOINCREMENT 让 SQLite 自建内部表 sqlite_sequence
+	mustExec(t, db, `CREATE TABLE seq_owner (id INTEGER PRIMARY KEY AUTOINCREMENT)`)
+	defer func() {
+		mustExec(t, db, `DROP TABLE IF EXISTS sqlitex_audit`)
+		mustExec(t, db, `DROP TABLE IF EXISTS audit_control`)
+		mustExec(t, db, `DROP TABLE IF EXISTS seq_owner`)
+	}()
+
+	inspector, err := db.Schema()
+	if err != nil {
+		t.Fatalf("Schema() error: %v", err)
+	}
+	tables, err := inspector.Tables(context.Background())
+	if err != nil {
+		t.Fatalf("Tables() error: %v", err)
+	}
+	got := map[string]bool{}
+	for _, tbl := range tables {
+		got[tbl.Name] = true
+	}
+	for _, want := range []string{"sqlitex_audit", "audit_control", "seq_owner"} {
+		if !got[want] {
+			t.Errorf("合法用户表 %q 被遗漏，实际返回 %v", want, tables)
+		}
+	}
+	if got["sqlite_sequence"] {
+		t.Errorf("内部表 sqlite_sequence 未被过滤，实际返回 %v", tables)
+	}
+}
+
 // ==================== PrimaryKey / Extra / Indexes ====================
 
 // TestSQLiteInteg_SchemaInspector_ColumnsPrimaryKey 验证 SQLite 的主键标记与恒空的 Extra：

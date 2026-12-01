@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"sync"
@@ -415,6 +416,14 @@ func (n *nullSafeField) Scan(src any) error {
 		}
 	}
 
+	// 数值 → 数值：反射 Convert 对越界源值会静默回绕（int64(300) → int8(44)）
+	// 或窄化成 ±Inf（float64(3.5e38) → float32），与「溢出报错」契约冲突，先做范围检查
+	if isNumericKind(val.Kind()) && isNumericKind(targetKind) {
+		if err := checkNumericRange(val, targetType); err != nil {
+			return err
+		}
+	}
+
 	// 直接类型匹配
 	if val.Type().ConvertibleTo(targetType) {
 		setFinalValue(val.Convert(targetType))
@@ -422,4 +431,75 @@ func (n *nullSafeField) Scan(src any) error {
 	}
 
 	return fmt.Errorf("%w: cannot convert %T to %s", ErrScanConvert, src, targetType)
+}
+
+// isNumericKind 判断 kind 是否为有符号整数、无符号整数或浮点（不含 bool/string）。
+func isNumericKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	default:
+		return false
+	}
+}
+
+// checkNumericRange 在数值 → 数值的反射 Convert 前检查目标类型能否表示源值，
+// 越界返回 ErrScanConvert。浮点 → 整数仍按 Go 语义截断小数，但 NaN/±Inf 与越界报错；
+// 浮点 → 更窄浮点只拒绝「有限值窄化成 ±Inf」，±Inf/NaN 原样传递（与字符串解析路径一致）。
+func checkNumericRange(val reflect.Value, targetType reflect.Type) error {
+	if val.Type() == targetType {
+		return nil
+	}
+	target := reflect.Zero(targetType)
+	bits := targetType.Bits()
+	overflow := false
+	switch val.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		i := val.Int()
+		switch targetType.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			overflow = target.OverflowInt(i)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			overflow = i < 0 || target.OverflowUint(uint64(i))
+		case reflect.Float32, reflect.Float64:
+			overflow = floatNarrowOverflows(float64(i), bits)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		u := val.Uint()
+		switch targetType.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			overflow = u > math.MaxInt64 || target.OverflowInt(int64(u))
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			overflow = target.OverflowUint(u)
+		case reflect.Float32, reflect.Float64:
+			overflow = floatNarrowOverflows(float64(u), bits)
+		}
+	case reflect.Float32, reflect.Float64:
+		f := val.Float()
+		switch targetType.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			// 截断向零取整，故下界取闭区间、上界取开区间
+			limit := math.Exp2(float64(bits - 1))
+			overflow = math.IsNaN(f) || math.IsInf(f, 0) || f >= limit || f < -limit
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			limit := math.Exp2(float64(bits))
+			overflow = math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f >= limit
+		case reflect.Float32, reflect.Float64:
+			overflow = floatNarrowOverflows(f, bits)
+		}
+	}
+	if overflow {
+		return fmt.Errorf("%w: cannot convert %v to %s: value out of range", ErrScanConvert, val.Interface(), targetType)
+	}
+	return nil
+}
+
+// floatNarrowOverflows 判断 float64 值窄化到 bits 位浮点后是否溢出成 ±Inf。
+func floatNarrowOverflows(f float64, bits int) bool {
+	if bits == 64 || math.IsInf(f, 0) || math.IsNaN(f) {
+		return false
+	}
+	return math.IsInf(float64(float32(f)), 0)
 }

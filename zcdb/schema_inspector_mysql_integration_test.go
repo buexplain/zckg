@@ -8,6 +8,7 @@ package zcdb
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -300,5 +301,76 @@ func TestMySQLInteg_SchemaInspector_IndexesNonexistentTable(t *testing.T) {
 	}
 	if len(indexes) != 0 {
 		t.Errorf("expected empty indexes, got %v", indexes)
+	}
+}
+
+// TestMySQLInteg_SchemaInspector_DefaultNullAmbiguity 锁定 DOC-12 的元数据固有局限：
+// MySQL 的 information_schema.COLUMNS.COLUMN_DEFAULT 对「无默认值」与「显式 DEFAULT NULL」
+// 同为 SQL NULL，SHOW CREATE TABLE 也一律打印 DEFAULT NULL，两条路径都无法区分。
+// 本用例断言二者当前均为 nil（Default=nil 只表示未取得非 NULL 默认值），
+// 并用 SHOW CREATE TABLE 佐证歧义确实存在于权威路径，而非 zcdb 的映射丢失。
+func TestMySQLInteg_SchemaInspector_DefaultNullAmbiguity(t *testing.T) {
+	db := openMySQLTestDB(t)
+	mustExec(t, db, "DROP TABLE IF EXISTS `test_default_null`")
+	mustExec(t, db, "CREATE TABLE `test_default_null` ("+
+		"`no_default` INT, "+
+		"`explicit_null` INT DEFAULT NULL, "+
+		"`not_null` INT NOT NULL, "+
+		"`zero_default` INT DEFAULT 0"+
+		") ENGINE=InnoDB")
+	defer mustExec(t, db, "DROP TABLE IF EXISTS `test_default_null`")
+
+	inspector, err := db.Schema()
+	if err != nil {
+		t.Fatalf("Schema() error: %v", err)
+	}
+	columns, err := inspector.Columns(context.Background(), "test_default_null")
+	if err != nil {
+		t.Fatalf("Columns() error: %v", err)
+	}
+	if len(columns) != 4 {
+		t.Fatalf("expected 4 columns, got %d: %+v", len(columns), columns)
+	}
+	byName := make(map[string]ColumnInfo, len(columns))
+	for _, c := range columns {
+		byName[c.Name] = c
+	}
+	for _, name := range []string{"no_default", "explicit_null", "not_null"} {
+		c, ok := byName[name]
+		if !ok {
+			t.Fatalf("缺少列 %s: %+v", name, columns)
+		}
+		if c.Default != nil {
+			t.Errorf("列 %s: COLUMN_DEFAULT 为 SQL NULL，Default 应为 nil，实际 %q", name, *c.Default)
+		}
+	}
+	if c := byName["zero_default"]; c.Default == nil || *c.Default != "0" {
+		t.Errorf("zero_default: Default 应为 \"0\"，实际 %v", c.Default)
+	}
+	if !byName["no_default"].Nullable || !byName["explicit_null"].Nullable || byName["not_null"].Nullable {
+		t.Errorf("Nullable 判定错误: %+v", columns)
+	}
+
+	// 权威路径佐证：SHOW CREATE TABLE 对两列打印完全相同的 `int DEFAULT NULL`
+	rows, err := db.Query(context.Background(), "SHOW CREATE TABLE `test_default_null`")
+	if err != nil {
+		t.Fatalf("SHOW CREATE TABLE 失败: %v", err)
+	}
+	defer func() {
+		if err := rows.Close(); err != nil {
+			t.Errorf("close rows: %v", err)
+		}
+	}()
+	var tableName, createSQL string
+	if !rows.Next() {
+		t.Fatalf("SHOW CREATE TABLE 无结果行: %v", rows.Err())
+	}
+	if err := rows.Scan(&tableName, &createSQL); err != nil {
+		t.Fatalf("扫描 SHOW CREATE TABLE 失败: %v", err)
+	}
+	for _, want := range []string{"`no_default` int DEFAULT NULL", "`explicit_null` int DEFAULT NULL"} {
+		if !strings.Contains(createSQL, want) {
+			t.Errorf("SHOW CREATE TABLE 缺少 %q，实际:\n%s", want, createSQL)
+		}
 	}
 }

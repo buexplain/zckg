@@ -355,6 +355,8 @@ func (b *Builder) validateWriteBuilder() error {
 // 空嵌套组与空字符串 WhereRaw 不计入；纯空白 WhereRaw 在保护判定中同样不计入，
 // 但它在 WHERE 编译阶段仍会输出空白条件（SQL 非法），不要依赖保护判定「跳过」它；空 WhereNotIn（编译为 1 = 1）与
 // 子查询无有效条件的 EXISTS/NOT EXISTS 不按行收窄，计为恒真；空 WhereIn（0 = 1）计为恒假。
+// EXISTS 内层恒假时子查询必然零行，整体计为恒假；NOT EXISTS 只有内层未知才计为未知，
+// 其余（含内层恒假）都计为恒真——子查询表为空时 NOT EXISTS 对每行成立，仍可能全表命中。
 // 因此普通条件与空 WhereNotIn 形成的 OR 恒真组合同样被拒绝。
 func (b *Builder) hasEffectiveWhere() bool {
 	t := evalWhereTruth(b.wheres)
@@ -403,13 +405,30 @@ func evalWhereClauseTruth(w WhereClause) whereTruth {
 			}
 		}
 		return t
-	case WhereTypeExists, WhereTypeNotExists:
+	case WhereTypeExists:
+		if w.Nested == nil {
+			return truthAbsent
+		}
+		switch evalWhereTruth(w.Nested.wheres) {
+		case truthFalse:
+			// 内层恒假（如空 WhereIn 编译为 0 = 1）→ 子查询必然零行 → EXISTS 恒假，
+			// 外层零行命中，写保护应放行而不是误判为恒真后拒绝
+			return truthFalse
+		case truthUnknown:
+			return truthUnknown
+		default:
+			// absent/true：子查询是否有行取决于表数据，不按行收窄
+			return truthTrue
+		}
+	case WhereTypeNotExists:
 		if w.Nested == nil {
 			return truthAbsent
 		}
 		if evalWhereTruth(w.Nested.wheres) == truthUnknown {
 			return truthUnknown
 		}
+		// 内层 absent/true/false 都不保证子查询有行：表为空时 NOT EXISTS 对每行都成立，
+		// 仍可能全表命中，故一律计为恒真。不能对 true/absent 取反成恒假——那会放行全表写。
 		return truthTrue
 	case WhereTypeRaw:
 		if strings.TrimSpace(w.SQL) == "" {

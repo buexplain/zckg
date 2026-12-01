@@ -1970,7 +1970,8 @@ func nestedBuilder(wheres ...WhereClause) *Builder {
 
 // TestBug_EvalWhereClauseTruth 以判定表锁定单条 WhereClause 的真值归类，
 // 覆盖 Nested/Exists 的 Nested==nil 防御分支、NOT 取反的 true/false 互换，
-// 以及 Raw/In/NotIn 的恒真恒假特例。
+// Raw/In/NotIn 的恒真恒假特例，以及 EXISTS/NOT EXISTS × absent/true/false/unknown 的完整矩阵
+// （EXISTS 内层恒假计恒假；NOT EXISTS 仅内层未知计未知，其余恒真）。
 func TestBug_EvalWhereClauseTruth(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1988,7 +1989,16 @@ func TestBug_EvalWhereClauseTruth(t *testing.T) {
 		{"exists_nil", WhereClause{Type: WhereTypeExists, Nested: nil}, truthAbsent},
 		{"exists_empty", WhereClause{Type: WhereTypeExists, Nested: nestedBuilder()}, truthTrue},
 		{"exists_unknown", WhereClause{Type: WhereTypeExists, Nested: nestedBuilder(WhereClause{Type: WhereTypeBasic, Boolean: "AND"})}, truthUnknown},
+		// DOC-13：内层恒假 → 子查询必然零行 → EXISTS 恒假（旧实现误判为恒真）
+		{"exists_false", WhereClause{Type: WhereTypeExists, Nested: nestedBuilder(WhereClause{Type: WhereTypeIn, Boolean: "AND"})}, truthFalse},
+		{"exists_true", WhereClause{Type: WhereTypeExists, Nested: nestedBuilder(WhereClause{Type: WhereTypeNotIn, Boolean: "AND"})}, truthTrue},
+		{"exists_nested_false", WhereClause{Type: WhereTypeExists, Nested: nestedBuilder(WhereClause{Type: WhereTypeNested, Boolean: "AND", Nested: nestedBuilder(WhereClause{Type: WhereTypeIn, Boolean: "AND"})})}, truthFalse},
+		{"not_exists_nil", WhereClause{Type: WhereTypeNotExists, Nested: nil}, truthAbsent},
 		{"not_exists_empty", WhereClause{Type: WhereTypeNotExists, Nested: nestedBuilder()}, truthTrue},
+		{"not_exists_unknown", WhereClause{Type: WhereTypeNotExists, Nested: nestedBuilder(WhereClause{Type: WhereTypeBasic, Boolean: "AND"})}, truthUnknown},
+		// NOT EXISTS 不对 true/absent 取反成恒假：子查询表为空时它对每行成立，仍可能全表命中
+		{"not_exists_false", WhereClause{Type: WhereTypeNotExists, Nested: nestedBuilder(WhereClause{Type: WhereTypeIn, Boolean: "AND"})}, truthTrue},
+		{"not_exists_true", WhereClause{Type: WhereTypeNotExists, Nested: nestedBuilder(WhereClause{Type: WhereTypeNotIn, Boolean: "AND"})}, truthTrue},
 		{"raw_blank", WhereClause{Type: WhereTypeRaw, SQL: "   "}, truthAbsent},
 		{"raw_sql", WhereClause{Type: WhereTypeRaw, SQL: "1=1"}, truthUnknown},
 		{"in_empty", WhereClause{Type: WhereTypeIn}, truthFalse},

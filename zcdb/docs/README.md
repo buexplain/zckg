@@ -116,7 +116,7 @@ func example() {
 ## 核心约定
 
 - **Builder 不是不可变对象**：链式方法修改自身并返回 `b`；需要保留基线时显式 `Clone()`。各终端方法的克隆策略见 [concepts/builder-state.md](concepts/builder-state.md)。
-- **编译与执行分离**：所有 `ToXxx` 只返回 `(sql, args, err)`，不执行；可把 SQL 交给别的组件执行或写入日志。
+- **编译与执行分离**：`ToXxx` 只编译不执行；除 `ToTruncate` 返回 `(sql, err)` 外，其余都返回 `(sql, args, err)`。可把 SQL 交给别的组件执行或写入日志。
 - **错误是值**：可导出的哨兵错误用 `errors.Is` 判定；驱动错误原样透传或 `%w` 包装。完整清单见 [reference/errors.md](reference/errors.md)。
 - **方言差异集中在 Grammar**：Builder 层不写死包裹符与占位符；三方言行为差异汇总在 [reference/dialect-matrix.md](reference/dialect-matrix.md)。
 - **安全边界显式**：无 WHERE 的 Update/Delete 默认拒绝；`Expression` 与原始 SQL 是刻意保留的逃逸口，责任归调用方。见 [concepts/safety.md](concepts/safety.md)。

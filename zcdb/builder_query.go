@@ -289,6 +289,10 @@ func (b *Builder) keyBy(ctx context.Context, destMap reflect.Value, keyColumn st
 // 先通过 ToCount 的临时状态保存机制清除排序/分页及必要列后执行 COUNT，原 Builder 状态保持不变；
 // 总数为 0 时不再执行数据查询。分页范围请用 ForPage/Limit+Offset 预设。
 //
+// 返回值契约：只有 err == nil 时 totalCount 与 dest 才有效。任何非 nil 错误下二者均未定义、
+// 不可依赖——dest 在扫描过程中可能已被部分写入，totalCount 在 COUNT 之后的失败路径上可能为 0，
+// 也可能携带已算出的总数，这只是实现细节，不构成契约。
+//
 //	var users []User
 //	total, err := db.Builder().Table("users").ForPage(1, 20).Paginate(ctx, &users)
 //	// COUNT SQL: SELECT COUNT(*) FROM `users`

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"iter"
+	"math"
 	"reflect"
 	"strings"
 )
@@ -107,10 +108,14 @@ func (b *Builder) Cursor(ctx context.Context, dest any) iter.Seq[error] {
 //     // 每批 SQL 形如: SELECT * FROM `users` WHERE `id` > ? ORDER BY `id` ASC LIMIT 101（首批无 WHERE 游标条件）
 //
 // chunkSize 为 0 时直接返回、不执行任何查询；小于 0 时使用默认值 100。
+// chunkSize 为 math.MaxInt 时探测用的 LIMIT 饱和为 math.MaxInt（不做 +1，避免溢出丢掉 LIMIT）。
 // 游标列值为 NULL 时报 ErrCursorColumnNull 终止（否则条件恒假会无限重复同一批）。
 // 每批多取一条（LIMIT chunkSize+1）探测是否还有下一页：探测行不 yield 给调用方，
 // 由下一批从本批最后一行的游标值继续取回——避免数据量恰为 chunkSize 整数倍时
 // 多执行一次返回 0 行的空查询。
+// 已有顶层条件含 OR 时，从第二批起先整体括号化再 AND 游标条件
+// （形如 WHERE (`kind` = ? OR `keep` = ?) AND `id` > ?），否则游标条件只约束最后一个 OR 分支；
+// 顶层全为 AND 时 SQL 形态不变。
 func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorColumn string, desc ...bool) iter.Seq[error] {
 	by := len(desc) > 0 && desc[0]
 	return func(yield func(error) bool) {
@@ -176,10 +181,15 @@ func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorC
 			// 下一批从本批最后一行的游标值继续取回该行，不丢数据。
 			clone := b.Clone()
 			clone.limit = chunkSize + 1
+			if chunkSize == math.MaxInt {
+				// chunkSize+1 溢出为负会让 LIMIT 整个消失，批次退化为无界
+				clone.limit = math.MaxInt
+			}
 			clone.orders = nil // 清空已有排序，确保游标列是唯一排序依据
 
 			// 添加游标条件：cursorColumn > lastValue（倒序为 <）
 			if lastCursorValue != nil {
+				clone.groupWheresForCursor()
 				clone.WhereRaw(wrappedCol+" "+cmpOp+" ?", lastCursorValue)
 			}
 
@@ -250,6 +260,28 @@ func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorC
 			}
 		}
 	}
+}
+
+// groupWheresForCursor 在追加游标条件前把顶层 WHERE 整体括号化。
+// 仅当顶层出现 OR 连接词时分组：AND 优先级高于 OR，不分组会让
+// "a OR b AND id > ?" 的游标条件只约束最后一个分支，同一行被反复取回。
+// AND-only 的条件与游标条件同优先级，保持原 SQL 形态不变。
+func (b *Builder) groupWheresForCursor() {
+	hasOr := false
+	// 首条的 Boolean 不参与编译（连接词只出现在第二条起），故从下标 1 开始判定
+	for i := 1; i < len(b.wheres); i++ {
+		if b.wheres[i].Boolean == "OR" {
+			hasOr = true
+			break
+		}
+	}
+	if !hasOr {
+		return
+	}
+	nested := NewBuilder(b.grammar, b.dao)
+	nested.table = b.table
+	nested.wheres = b.wheres
+	b.wheres = []WhereClause{{Type: WhereTypeNested, Nested: nested, Boolean: "AND"}}
 }
 
 // isNilValue 判断 interface 包裹的值是否为 nil（指针、接口、map、slice、func、chan）。

@@ -5,7 +5,10 @@ package zcdb
 import (
 	"context"
 	"errors"
+	"math"
 	_ "modernc.org/sqlite"
+	"reflect"
+	"regexp"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -629,5 +632,55 @@ func TestSQLiteInteg_CursorByNullAnyField(t *testing.T) {
 	}
 	if !errors.Is(got, ErrCursorColumnNull) {
 		t.Fatalf("游标列 NULL 应报 ErrCursorColumnNull，实际 %v", got)
+	}
+}
+
+// TestSQLiteInteg_CursorBy_ChunkSizeExtremes 锁定 DOC-15：chunkSize 取 int 极值时的探测 LIMIT。
+// chunkSize=math.MaxInt 时 chunkSize+1 会溢出为负数、LIMIT 整个消失（批次退化为无界），
+// 修复后饱和为 math.MaxInt；chunkSize=math.MinInt 走「小于 0 用默认 100」分支，探测 LIMIT 为 101。
+// 用注释 DAO 的回调抓取实际执行 SQL：只断言行集无法区分「LIMIT 饱和」与「LIMIT 消失」。
+func TestSQLiteInteg_CursorBy_ChunkSizeExtremes(t *testing.T) {
+	log := &commentSQLLog{}
+	dao := openSQLiteCommentDAO(t, integrationSQLComment, log.collect)
+	setupCommentTable(t, dao, "cursor_extreme", "id INTEGER PRIMARY KEY, name TEXT")
+	mustExec(t, dao, `INSERT INTO cursor_extreme (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c')`)
+
+	cases := []struct {
+		name      string
+		chunkSize int
+		wantLimit string
+	}{
+		{"max_int", math.MaxInt, "LIMIT 9223372036854775807"},
+		{"min_int_default", math.MinInt, "LIMIT 101"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			log.calls = nil
+			var row crossDialectItemRow
+			var ids []int64
+			for err := range dao.Builder().Table("cursor_extreme").Select("id", "name").
+				CursorBy(context.Background(), &row, c.chunkSize, "id") {
+				if err != nil {
+					t.Fatalf("CursorBy error: %v", err)
+				}
+				ids = append(ids, row.ID)
+				if len(ids) > 10 {
+					t.Fatalf("CursorBy 未终止：%v", ids)
+				}
+			}
+			if !reflect.DeepEqual(ids, []int64{1, 2, 3}) {
+				t.Fatalf("ids = %v, want [1 2 3]", ids)
+			}
+			if len(log.calls) != 1 {
+				t.Fatalf("期望单批查询，实际 %d 次：%v", len(log.calls), log.calls)
+			}
+			got := log.calls[0].sql
+			if !regexp.MustCompile(`\b` + regexp.QuoteMeta(c.wantLimit) + `\b`).MatchString(got) {
+				t.Fatalf("执行 SQL 缺少 %s：%s", c.wantLimit, got)
+			}
+			if regexp.MustCompile(`LIMIT -`).MatchString(got) {
+				t.Fatalf("探测 LIMIT 溢出为负数：%s", got)
+			}
+		})
 	}
 }

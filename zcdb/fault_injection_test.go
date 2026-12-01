@@ -10,7 +10,9 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"modernc.org/sqlite"
@@ -27,10 +29,18 @@ type faultConfig struct {
 	failCommit    bool
 	failRollback  bool
 	failScan      bool
-	failNextAfter int // <0 关闭；否则 rowsSeen >= 该值时 Next 返回错误
+	failNextAfter int  // <0 关闭；否则 rowsSeen >= 该值时 Next 返回错误
+	commitBadConn bool // failCommit 时返回 driver.ErrBadConn（连接被 database/sql 丢弃）而非普通错误
 }
 
 var testFaultConfig = &faultConfig{failNextAfter: -1}
+
+// faultConnStats 观测驱动连接的开闭次数：提交失败补偿后脏连接是否被丢弃由此判定
+// （归还池的连接不会调用 driver.Conn.Close）。
+var faultConnStats struct {
+	opened atomic.Int64
+	closed atomic.Int64
+}
 
 func (c *faultConfig) reset() {
 	c.mu.Lock()
@@ -43,6 +53,7 @@ func (c *faultConfig) reset() {
 	c.failRollback = false
 	c.failScan = false
 	c.failNextAfter = -1
+	c.commitBadConn = false
 }
 
 func (c *faultConfig) configure(fn func(*faultConfig)) {
@@ -60,6 +71,7 @@ type faultSnapshot struct {
 	failRollback  bool
 	failScan      bool
 	failNextAfter int
+	commitBadConn bool
 }
 
 func (c *faultConfig) snapshot() faultSnapshot {
@@ -68,7 +80,7 @@ func (c *faultConfig) snapshot() faultSnapshot {
 	return faultSnapshot{
 		failPrepare: c.failPrepare, failQuery: c.failQuery, failExec: c.failExec,
 		failBegin: c.failBegin, failCommit: c.failCommit, failRollback: c.failRollback,
-		failScan: c.failScan, failNextAfter: c.failNextAfter,
+		failScan: c.failScan, failNextAfter: c.failNextAfter, commitBadConn: c.commitBadConn,
 	}
 }
 
@@ -79,6 +91,7 @@ func (d *faultDriver) Open(name string) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	faultConnStats.opened.Add(1)
 	return &faultConn{conn: conn}, nil
 }
 
@@ -95,7 +108,10 @@ func (c *faultConn) Prepare(query string) (driver.Stmt, error) {
 	return &faultStmt{stmt: stmt}, nil
 }
 
-func (c *faultConn) Close() error { return c.conn.Close() }
+func (c *faultConn) Close() error {
+	faultConnStats.closed.Add(1)
+	return c.conn.Close()
+}
 
 func (c *faultConn) Begin() (driver.Tx, error) {
 	return c.begin(context.Background(), driver.TxOptions{})
@@ -181,7 +197,12 @@ func (r *faultRows) Next(dest []driver.Value) error {
 type faultTx struct{ tx driver.Tx }
 
 func (t *faultTx) Commit() error {
-	if testFaultConfig.snapshot().failCommit {
+	snapshot := testFaultConfig.snapshot()
+	if snapshot.failCommit {
+		// 刻意不调用底层 Commit/Rollback：模拟「驱动提交失败但事务仍活动」
+		if snapshot.commitBadConn {
+			return driver.ErrBadConn
+		}
 		return errInjectedFault
 	}
 	return t.tx.Commit()
@@ -204,6 +225,8 @@ func openFaultDAO(t *testing.T) *DBDao {
 		sql.Register("zcdb_fault_sqlite", &faultDriver{inner: &sqlite.Driver{}})
 	})
 	testFaultConfig.reset()
+	faultConnStats.opened.Store(0)
+	faultConnStats.closed.Store(0)
 	pool, err := NewPool(PoolConfig{
 		DriverName:   "zcdb_fault_sqlite",
 		DSN:          ":memory:",
@@ -291,6 +314,94 @@ func TestFaultInjection_QueryExecPrepareBegin(t *testing.T) {
 		err := dao.Transaction(ctx, func(context.Context) error { return original })
 		if !errors.Is(err, errInjectedFault) || !errors.Is(err, ErrTxRollback) || !errors.Is(err, original) {
 			t.Fatalf("rollback err=%v, want injected fault + ErrTxRollback + original error", err)
+		}
+	})
+}
+
+// TestFaultInjection_CommitFailureRollsBack 锁定 DOC-10：Commit 失败后必须在同一条连接上补 ROLLBACK。
+// 故障驱动的 Commit 直接返回错误、既不提交也不回滚（模拟驱动未自行回滚），
+// 事务内写入的 name="pending" 必须在事务外不可见，且补偿成功时连接不被丢弃、可继续复用。
+// 另覆盖两条边界：Commit 返回 driver.ErrBadConn（连接已被 database/sql 丢弃，不再补偿）、
+// 补偿 ROLLBACK 自身失败（必须丢弃脏连接，错误同时携带提交错误与回滚错误）。
+func TestFaultInjection_CommitFailureRollsBack(t *testing.T) {
+	ctx := context.Background()
+	readName := func(t *testing.T, dao *DBDao) string {
+		t.Helper()
+		var row struct {
+			Name string `db:"name"`
+		}
+		if err := dao.Builder().Table("fault_t").Where("id", "=", 1).First(ctx, &row); err != nil {
+			t.Fatalf("read fault_t after transaction: %v", err)
+		}
+		return row.Name
+	}
+	writePending := func(dao *DBDao) func(context.Context) error {
+		return func(txCtx context.Context) error {
+			_, err := dao.Exec(txCtx, `UPDATE fault_t SET name = ? WHERE id = ?`, "pending", 1)
+			return err
+		}
+	}
+
+	t.Run("驱动未自行回滚", func(t *testing.T) {
+		dao := openFaultDAO(t)
+		testFaultConfig.configure(func(c *faultConfig) { c.failCommit = true })
+		err := dao.Transaction(ctx, writePending(dao))
+		if !errors.Is(err, ErrTxCommit) || !errors.Is(err, errInjectedFault) {
+			t.Fatalf("transaction err=%v, want ErrTxCommit + injected fault", err)
+		}
+		testFaultConfig.reset()
+		if got := readName(t, dao); got != "row" {
+			t.Fatalf("提交失败后未回滚：name=%q, want %q", got, "row")
+		}
+		if n := faultConnStats.closed.Load(); n != 0 {
+			t.Fatalf("补偿成功却丢弃了连接：closed=%d, want 0", n)
+		}
+		// 连接仍可复用：后续事务正常提交并生效
+		if err := dao.Transaction(ctx, func(txCtx context.Context) error {
+			_, err := dao.Exec(txCtx, `UPDATE fault_t SET name = ? WHERE id = ?`, "committed", 1)
+			return err
+		}); err != nil {
+			t.Fatalf("后续事务提交失败: %v", err)
+		}
+		if got := readName(t, dao); got != "committed" {
+			t.Fatalf("后续事务未生效：name=%q, want %q", got, "committed")
+		}
+	})
+
+	t.Run("提交返回坏连接", func(t *testing.T) {
+		dao := openFaultDAO(t)
+		testFaultConfig.configure(func(c *faultConfig) { c.failCommit = true; c.commitBadConn = true })
+		err := dao.Transaction(ctx, writePending(dao))
+		if !errors.Is(err, ErrTxCommit) || !errors.Is(err, driver.ErrBadConn) {
+			t.Fatalf("transaction err=%v, want ErrTxCommit + driver.ErrBadConn", err)
+		}
+		if strings.Contains(err.Error(), "rollback after commit failure") {
+			t.Fatalf("连接已被丢弃不应再补偿: %v", err)
+		}
+		if faultConnStats.closed.Load() == 0 {
+			t.Fatal("坏连接未被丢弃")
+		}
+	})
+
+	t.Run("补偿回滚失败丢弃连接", func(t *testing.T) {
+		dao := openFaultDAO(t)
+		testFaultConfig.configure(func(c *faultConfig) { c.failCommit = true })
+		err := dao.Transaction(ctx, func(txCtx context.Context) error {
+			if err := writePending(dao)(txCtx); err != nil {
+				return err
+			}
+			// 写入成功后才注入 Exec 故障，使补偿 ROLLBACK 的执行阶段失败
+			testFaultConfig.configure(func(c *faultConfig) { c.failExec = true })
+			return nil
+		})
+		if !errors.Is(err, ErrTxCommit) || !errors.Is(err, errInjectedFault) {
+			t.Fatalf("transaction err=%v, want ErrTxCommit + injected fault", err)
+		}
+		if !strings.Contains(err.Error(), "rollback after commit failure") {
+			t.Fatalf("补偿失败未上报: %v", err)
+		}
+		if faultConnStats.closed.Load() == 0 {
+			t.Fatal("补偿失败后脏连接未被丢弃")
 		}
 	})
 }

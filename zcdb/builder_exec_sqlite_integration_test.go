@@ -1392,6 +1392,62 @@ func TestSQLiteInteg_Bug_EmptyWhereRawProtection(t *testing.T) {
 	}
 }
 
+// TestSQLiteInteg_Bug_ExistsTruthProtection 锁定 DOC-13：EXISTS 内层恒假时子查询必然零行，
+// 整体恒假，写保护应放行并执行零行写；修复前它被误判为恒真而返回 ErrDeleteWithoutWhere。
+// 同时锁定刻意保留的保守规则：NOT EXISTS 不对内层真值取反——内层恒真/恒假仍计恒真并拒绝，
+// 因为子查询表为空时 NOT EXISTS 对每行都成立，取反会放行全表删除（本用例用 Force 实测该风险）。
+func TestSQLiteInteg_Bug_ExistsTruthProtection(t *testing.T) {
+	db := openSQLiteTestDB(t)
+	setupSQLiteUsersTable(t, db)
+	mustExec(t, db, `DROP TABLE IF EXISTS guard_flags`)
+	mustExec(t, db, `CREATE TABLE guard_flags (id INTEGER PRIMARY KEY, name TEXT)`)
+	defer mustExec(t, db, `DROP TABLE IF EXISTS guard_flags`)
+	ctx := context.Background()
+
+	// 内层恒假（空 WhereIn → 0 = 1）：EXISTS 恒假 → 放行，零行写，数据不动
+	affected, err := db.Builder().Table("users").
+		WhereExists(func(q *Builder) { q.Table("guard_flags").WhereIn("id", []any{}) }).
+		Delete(ctx)
+	assertNoError(t, err)
+	if affected != 0 {
+		t.Errorf("EXISTS 内层恒假的 Delete: expected 0 affected, got %d", affected)
+	}
+	affected, err = db.Builder().Table("users").
+		WhereExists(func(q *Builder) { q.Table("guard_flags").WhereIn("id", []any{}) }).
+		Update(ctx, struct {
+			Status string `db:"status"`
+		}{Status: "x"})
+	assertNoError(t, err)
+	if affected != 0 {
+		t.Errorf("EXISTS 内层恒假的 Update: expected 0 affected, got %d", affected)
+	}
+	count, err := db.Builder().Table("users").Count(ctx)
+	assertNoError(t, err)
+	if count != 5 {
+		t.Fatalf("零行写后 users 应保持 5 行，实际 %d", count)
+	}
+
+	// NOT EXISTS 内层恒真（空 WhereNotIn → 1 = 1）与内层恒假：均按恒真拒绝
+	for _, inner := range []func(*Builder){
+		func(q *Builder) { q.Table("guard_flags").WhereNotIn("id", []any{}) },
+		func(q *Builder) { q.Table("guard_flags").WhereIn("id", []any{}) },
+	} {
+		_, err := db.Builder().Table("users").WhereNotExists(inner).Delete(ctx)
+		if !errors.Is(err, ErrDeleteWithoutWhere) {
+			t.Errorf("NOT EXISTS 内层非未知应拒绝，实际 err=%v", err)
+		}
+	}
+
+	// 风险实证：guard_flags 为空表时 NOT EXISTS 对每行成立，Force 会删光 users
+	affected, err = db.Builder().Table("users").
+		WhereNotExists(func(q *Builder) { q.Table("guard_flags").WhereNotIn("id", []any{}) }).
+		Force().Delete(ctx)
+	assertNoError(t, err)
+	if affected != 5 {
+		t.Errorf("空表 NOT EXISTS + Force 应删光 5 行（证明取反不安全），实际 %d", affected)
+	}
+}
+
 // TestSQLiteInteg_Bug_DanglingBoolean 锁定 M3 修复：
 // 首条子句编译为空（空 Raw/空嵌套组）时，后续子句不得带悬挂连接词——
 // 修复前产出 "WHERE AND ..." / "ON AND ..." / "HAVING AND ..." 语法错误。

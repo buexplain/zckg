@@ -3,6 +3,8 @@ package zcdb
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -217,6 +219,9 @@ func (d *DBDao) query(ctx context.Context, sqlStr string, primary bool, args ...
 // Transaction 开启事务，通过 context 传播。
 // 回调返回 nil → Commit；返回 error → Rollback。
 // 回调 panic → defer Rollback 兜底，确保事务始终回滚。
+// Commit 失败时在同一条连接上补一次 ROLLBACK：database/sql 的 Tx.Commit 失败只结束 Tx，
+// 不保证调用驱动 Rollback，事务可能仍活动并把未提交数据留给复用该连接的下一个使用者。
+// 补偿 ROLLBACK 也失败时强制丢弃该连接（脏连接不回池），错误一并上报。
 // 嵌套调用时检测到 ctx 中已有同一连接池的事务，直接传播（不再开新事务）；
 // 共享同一 Pool 的不同 DAO 也复用该事务。ctx 中的事务属于其它连接池时返回 ErrTxOwnerMismatch，
 // 不执行回调，也不开启第二个独立事务（不存在跨库原子事务）。
@@ -228,18 +233,20 @@ func (d *DBDao) Transaction(ctx context.Context, fn func(ctx context.Context) er
 		return fn(ctx)
 	}
 
-	// 开启事务（始终走主库）
-	tx, err := d.pool.master.BeginTx(ctx, nil)
+	// 开启事务（始终走主库）。用专用连接而非 master.BeginTx：
+	// 后者在 Commit 失败后已把连接归还池，无法再定位到那条连接补 ROLLBACK。
+	conn, tx, err := d.beginTxConn(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrTxBegin, err)
+		return err
 	}
+	defer func() { _ = conn.Close() }()
 
 	// 将事务绑定到 ctx
 	txCtx := context.WithValue(ctx, ctxTxKey{}, ctxTx{tx: tx, pool: d.pool})
 
 	// 标记事务是否已终结（提交或回滚完成）
 	settled := false
-	// defer Rollback 兜底：如果回调 panic 或 Commit 失败，确保事务回滚
+	// defer Rollback 兜底：如果回调 panic，确保事务回滚
 	defer func() {
 		if !settled {
 			_ = tx.Rollback()
@@ -259,13 +266,53 @@ func (d *DBDao) Transaction(ctx context.Context, fn func(ctx context.Context) er
 
 	// 提交
 	if err := tx.Commit(); err != nil {
-		// Commit 失败后事务已结束，database/sql 会自动回滚，
-		// 再调用 Rollback 只会返回 ErrTxDone 这类误导性错误，故直接返回提交错误。
-		settled = true // 已终结（提交失败，由 database/sql 自动回滚），defer 不再重复 Rollback
+		settled = true // Tx 已结束，defer 的 tx.Rollback 只会返回 ErrTxDone
+		if rbErr := rollbackCommitFailure(ctx, conn); rbErr != nil {
+			return fmt.Errorf("%w: %w, rollback after commit failure: %w", ErrTxCommit, err, rbErr)
+		}
 		return fmt.Errorf("%w: %w", ErrTxCommit, err)
 	}
 	settled = true
 	return nil
+}
+
+// beginTxConn 取一条主库专用连接并在其上开启事务。
+// 缓存连接可能在取出后失效，Begin 报 driver.ErrBadConn 时换连接重试一次
+// （对齐 database/sql.DB.BeginTx 的坏连接重试语义）。
+func (d *DBDao) beginTxConn(ctx context.Context) (*sql.Conn, *sql.Tx, error) {
+	for attempt := 0; ; attempt++ {
+		conn, err := d.pool.master.Conn(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: %w", ErrTxBegin, err)
+		}
+		tx, err := conn.BeginTx(ctx, nil)
+		if err == nil {
+			return conn, tx, nil
+		}
+		_ = conn.Close()
+		if attempt >= 1 || !errors.Is(err, driver.ErrBadConn) {
+			return nil, nil, fmt.Errorf("%w: %w", ErrTxBegin, err)
+		}
+	}
+}
+
+// txRollbackTimeout 提交失败后补偿 ROLLBACK 的超时：原 ctx 可能已取消或超时，
+// 派生独立超时避免连接卡死时 Transaction 永久挂起。
+const txRollbackTimeout = 5 * time.Second
+
+// rollbackCommitFailure 在提交失败的同一连接上补 ROLLBACK（三方言语句一致）。
+// 连接已被 database/sql 判为坏连接（sql.ErrConnDone）时无需补偿：连接已丢弃，
+// 服务端会在断开时回滚。补偿失败则强制丢弃连接，绝不把可能仍活动的事务交还连接池。
+func rollbackCommitFailure(ctx context.Context, conn *sql.Conn) error {
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), txRollbackTimeout)
+	defer cancel()
+	_, err := conn.ExecContext(rbCtx, "ROLLBACK")
+	if err == nil || errors.Is(err, sql.ErrConnDone) {
+		return nil
+	}
+	// Raw 返回 driver.ErrBadConn 时 database/sql 关闭该连接而非归还池
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	return err
 }
 
 // Close 关闭底层连接池。

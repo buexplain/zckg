@@ -706,3 +706,20 @@ func TestSQLiteInteg_AggregateScanError(t *testing.T) {
 		t.Fatal("MAX(text) 结果无法转为 float64，应返回扫描错误")
 	}
 }
+
+// TestSQLiteInteg_PaginateCompileFailure 锁定 DOC-14 的第四类失败：COUNT 成功后数据 SQL 编译失败。
+// SQLite 不支持锁子句，而 ToCount 会先清除 lockClause，所以 COUNT 能成功、ToSelect 才报
+// ErrSQLiteLockNotSupported。按契约只断言错误，不依赖错误路径上的 total/dest。
+func TestSQLiteInteg_PaginateCompileFailure(t *testing.T) {
+	db := openSQLiteTestDB(t)
+	setupSQLiteUsersTable(t, db)
+
+	type row struct {
+		Name string `db:"name"`
+	}
+	var rows []row
+	_, err := db.Builder().Table("users").Select("name").LockForUpdate().Paginate(context.Background(), &rows)
+	if !errors.Is(err, ErrSQLiteLockNotSupported) {
+		t.Fatalf("数据 SQL 编译失败应报 ErrSQLiteLockNotSupported，实际 %v", err)
+	}
+}

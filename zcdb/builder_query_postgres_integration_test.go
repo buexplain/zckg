@@ -624,3 +624,23 @@ func TestPgInteg_NewApi_Aggregate(t *testing.T) {
 		t.Errorf("Max empty: expected sql.ErrNoRows, got %v", err)
 	}
 }
+
+// TestPgInteg_PaginateCompileFailure 锁定 DOC-14 的第四类失败：COUNT 成功后数据 SQL 编译失败。
+// PostgreSQL 不支持 UNION + 锁，而 ToCount 的 UNION 分支会先清除 lockClause，
+// 所以 COUNT 能成功、ToSelect 才报 ErrPgUnionLockNotSupported。
+// 按契约只断言错误，不依赖错误路径上的 total/dest。
+func TestPgInteg_PaginateCompileFailure(t *testing.T) {
+	db := openPgTestDB(t)
+	setupPgUsersTable(t, db)
+
+	type row struct {
+		Name string `db:"name"`
+	}
+	var rows []row
+	other := db.Builder().Table("users").Select("name")
+	_, err := db.Builder().Table("users").Select("name").Union(other).LockForUpdate().
+		Paginate(context.Background(), &rows)
+	if !errors.Is(err, ErrPgUnionLockNotSupported) {
+		t.Fatalf("数据 SQL 编译失败应报 ErrPgUnionLockNotSupported，实际 %v", err)
+	}
+}

@@ -145,6 +145,9 @@ NULL 永远不是错误：非指针字段置零值，指针字段置 nil（`*[]b
 | `[]byte` / `string` | `bool` | `strconv.ParseBool`（`1`/`0`/`true`/`false` 等 Go 写法） |
 | 整数 / 无符号 / 浮点 | `string` | 十进制格式化（不会当成 rune 转字符） |
 | 整数 / 无符号 / 浮点 | `bool` | `!= 0` |
+| 整数 / 无符号 | 整数 / 无符号 | 按**目标类型位宽**做范围检查，越界（含负值扫入无符号）报 `ErrScanConvert` |
+| 整数 / 无符号 / 浮点 | 浮点 | 有限值窄化成 `±Inf` 时报 `ErrScanConvert`；`±Inf`/`NaN` 原样传递 |
+| 浮点 | 整数 / 无符号 | 小数**向零截断**；`NaN`/`±Inf`、负值扫入无符号、截断后越界均报 `ErrScanConvert` |
 | `time.Time` | `string` | 格式化为 RFC3339 |
 | `time.Time` | `time.Time` | 直接赋值 |
 | 其它 | 反射可转换的类型 | `Convert` 兜底（含命名类型） |
@@ -152,7 +155,7 @@ NULL 永远不是错误：非指针字段置零值，指针字段置 nil（`*[]b
 
 要点与边界：
 
-- **数值溢出报错而非截断**：`"300"` 扫入 `int8`、`"-1"` 扫入 `uint`、`"3.5e38"` 扫入 `float32` 都返回 `ErrScanConvert`，不会静默回绕或窄化为 `+Inf`。
+- **数值溢出报错而非截断**：`"300"` 扫入 `int8`、`"-1"` 扫入 `uint`、`"3.5e38"` 扫入 `float32` 都返回 `ErrScanConvert`，不会静默回绕或窄化为 `+Inf`。**驱动直接返回数值时同样受检**：`int64(300)` 扫入 `int8`、`uint64(math.MaxUint64)` 扫入 `int64`、`float64(3.5e38)` 扫入 `float32` 也报 `ErrScanConvert`（错误文本含 `value out of range`），不走反射 `Convert` 的静默回绕。浮点 → 整数的小数截断是刻意保留的 Go 语义，只有越界与 `NaN`/`±Inf` 才报错。
 - **数值→string 是格式化**：`int64(123)` 扫入 `string` 得到 `"123"`；若走反射 `Convert` 会被当成 rune 码点（`123` → `"{"`），因此该路径被显式拦截。
 - **JSON 列**：数据库以文本/BLOB 存 JSON 时，扫入切片、string 键的 map、结构体都会自动反序列化；反序列化失败返回 `ErrScanConvert`，且错误链保留 `*json.SyntaxError`（可用 `errors.As` 提取）。
 - **时间列 → `string` 的 RFC3339 前提**：只有当驱动把时间列以 `time.Time` 返回时才会格式化为 RFC3339。MySQL 需要在 DSN 开启 `parseTime=true`（本库测试统一用 `parseTime=true&loc=Local`）；驱动返回文本时按**原文本**处理，不会解析后再格式化。

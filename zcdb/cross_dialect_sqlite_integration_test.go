@@ -23,8 +23,10 @@ func TestCrossDialect_SQLite_Integration(t *testing.T) {
 	}{
 		{"QueryErrorsOnMissingTable", crossDialectTestQueryErrorsOnMissingTable},
 		{"PluckScanErrors", crossDialectTestPluckScanErrors},
+		{"PaginateErrorContract", crossDialectTestPaginateErrorContract},
 		{"CursorScanErrors", crossDialectTestCursorScanErrors},
 		{"CursorByFieldNameFallback", crossDialectTestCursorByFieldNameFallback},
+		{"CursorByOrGrouping", crossDialectTestCursorByOrGrouping},
 		{"IncrementDecrement", crossDialectTestIncrementDecrement},
 		{"LeftJoinWriteGuard", crossDialectTestLeftJoinWriteGuard},
 		{"InsertUsing", crossDialectTestInsertUsing},

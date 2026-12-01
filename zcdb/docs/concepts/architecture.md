@@ -10,7 +10,7 @@ Builder ──状态──► Grammar ──SQL──► DBDao ──连接─�
    └────────── 终端方法（Find/Update/Cursor…）──────────┘
 ```
 
-- **Builder** 只依赖 `Grammar` 接口与 `*DBDao`（执行终端方法时用）。它不知道 MySQL 还是 PostgreSQL。
+- **Builder** 只依赖 `Grammar` 接口与 `*DBDao`（执行终端方法时用）。SQL 形态（包裹符、占位符、锁与 UPSERT 写法）全部由 Grammar 决定，Builder 不写死；但 Builder 另有**按具体 Grammar 类型分支**的方言能力校验与执行特例，共 6 处：`validateWriteOrderLimit`（写语句 ORDER BY/LIMIT 能力）、`ToSelect`（锁与 UNION+锁组合）、`ToUpsert`（PG/SQLite 的 `uniqueBy` 必填）、`ToDeleteJoin`（PG 的绑定参数顺序）、`InsertGetId`（PG 执行前拒绝）、`Truncate`（SQLite 额外清理 `sqlite_sequence`）。新增 Grammar 实现时必须逐处核对这 6 个分支，不能只实现接口方法。
 - **Grammar** 是纯编译层：输入 Builder 的字段，输出 SQL 字符串。它不执行、不重试、不感知事务。
 - **DBDao** 持有 `Pool` 与一个 `Grammar` 实例；它是唯一决定「走哪条连接」的地方。
 - **Pool** 只管理 `*sql.DB` 列表：主库、从库、策略、生命周期。

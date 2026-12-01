@@ -1,5 +1,6 @@
 // 本文件为 WHERE 真值评估的 fuzz 测试：
-// 字节序列编码条件原子（普通/空 Raw/空 IN/空 NOT IN/恒真 Raw/空 EXISTS/带条件 EXISTS/空嵌套）、
+// 字节序列编码条件原子（普通/空 Raw/空 IN/空 NOT IN/恒真 Raw/空 EXISTS/带条件 EXISTS/空嵌套，
+// bit6 切换到扩展原子：EXISTS/NOT EXISTS × 内层恒假/恒真/未知/空）、
 // OR 连接、嵌套组与 NOT；参考模型按 SQL AND 优先归约恒真/恒假/未知，
 // 并联动 Update/Delete 的无 WHERE 保护验证拒绝路径。
 
@@ -12,7 +13,7 @@ import (
 )
 
 // FuzzWhereTruthEvaluation 覆盖 evalWhereTruth 的 AND/OR 优先级、嵌套组与 NOT：
-// 每个字节低 3 位选原子，bit3=OR 连接、bit4=嵌套组、bit5=NOT；首条件按 AND 处理。
+// 每个字节低 3 位选原子，bit3=OR 连接、bit4=嵌套组、bit5=NOT、bit6=扩展原子组；首条件按 AND 处理。
 // 普通 go test 只运行种子；探索命令：
 //
 //	go test ./zcdb -run '^$' -fuzz '^FuzzWhereTruthEvaluation$' -fuzztime=30s
@@ -31,6 +32,14 @@ func FuzzWhereTruthEvaluation(f *testing.F) {
 		{0, 8 | 1},      // unknown OR absent → unknown
 		{0, 8 | 32 | 3}, // unknown OR NOT(true) = unknown OR false → unknown
 		{3, 8 | 32 | 5}, // true OR NOT(true)=false → true
+		{64 | 0},        // EXISTS 内层恒假 → false（DOC-13）
+		{64 | 1},        // NOT EXISTS 内层恒假 → true
+		{64 | 2},        // EXISTS 内层恒真 → true
+		{64 | 3},        // NOT EXISTS 内层恒真 → true（不取反）
+		{64 | 5},        // NOT EXISTS 内层未知 → unknown
+		{3, 8 | 64 | 0}, // true OR EXISTS(false) → true
+		{0, 64 | 0},     // unknown AND EXISTS(false) → false
+		{32 | 64 | 0},   // NOT (EXISTS 内层恒假=false) → true
 	}
 	for _, seed := range seeds {
 		f.Add(seed, false, uint8(0))
@@ -43,7 +52,7 @@ func FuzzWhereTruthEvaluation(f *testing.F) {
 		}
 		builder := newTestBuilder(NewMySQLGrammar(), nil).Table("t")
 		for i, code := range spec {
-			atom := code & 7
+			atom := truthAtomIndex(code)
 			or := i > 0 && code&8 != 0
 			nested := code&16 != 0
 			not := code&32 != 0
@@ -100,6 +109,15 @@ func FuzzWhereTruthEvaluation(f *testing.F) {
 	})
 }
 
+// truthAtomIndex 把编码字节映射为原子下标：低 3 位选原子，bit6 切到扩展组（+8）。
+func truthAtomIndex(code byte) uint8 {
+	atom := code & 7
+	if code&64 != 0 {
+		atom += 8
+	}
+	return atom
+}
+
 func addTruthAtom(builder *Builder, atom uint8) {
 	switch atom {
 	case 0:
@@ -118,8 +136,26 @@ func addTruthAtom(builder *Builder, atom uint8) {
 		builder.WhereExists(func(q *Builder) {
 			q.Table("x").Select("1").Where("x.id", "=", 1)
 		})
-	default:
+	case 7:
 		builder.WhereNested(func(*Builder) {})
+	case 8:
+		builder.WhereExists(func(q *Builder) { q.Table("x").WhereIn("id", []any{}) })
+	case 9:
+		builder.WhereNotExists(func(q *Builder) { q.Table("x").WhereIn("id", []any{}) })
+	case 10:
+		builder.WhereExists(func(q *Builder) { q.Table("x").WhereNotIn("id", []any{}) })
+	case 11:
+		builder.WhereNotExists(func(q *Builder) { q.Table("x").WhereNotIn("id", []any{}) })
+	case 12:
+		builder.WhereNotExists(func(*Builder) {})
+	case 13:
+		builder.WhereNotExists(func(q *Builder) { q.Table("x").Where("x.id", "=", 1) })
+	case 14:
+		builder.WhereExists(func(q *Builder) {
+			q.Table("x").WhereNested(func(q2 *Builder) { q2.WhereIn("id", []any{}) })
+		})
+	default: // 15
+		builder.WhereNotExists(func(q *Builder) { q.Table("x").WhereRaw("") })
 	}
 }
 
@@ -141,8 +177,26 @@ func addTruthAtomOr(builder *Builder, atom uint8) {
 		builder.OrWhereExists(func(q *Builder) {
 			q.Table("x").Select("1").Where("x.id", "=", 1)
 		})
-	default:
+	case 7:
 		builder.OrWhereNested(func(*Builder) {})
+	case 8:
+		builder.OrWhereExists(func(q *Builder) { q.Table("x").WhereIn("id", []any{}) })
+	case 9:
+		builder.OrWhereNotExists(func(q *Builder) { q.Table("x").WhereIn("id", []any{}) })
+	case 10:
+		builder.OrWhereExists(func(q *Builder) { q.Table("x").WhereNotIn("id", []any{}) })
+	case 11:
+		builder.OrWhereNotExists(func(q *Builder) { q.Table("x").WhereNotIn("id", []any{}) })
+	case 12:
+		builder.OrWhereNotExists(func(*Builder) {})
+	case 13:
+		builder.OrWhereNotExists(func(q *Builder) { q.Table("x").Where("x.id", "=", 1) })
+	case 14:
+		builder.OrWhereExists(func(q *Builder) {
+			q.Table("x").WhereNested(func(q2 *Builder) { q2.WhereIn("id", []any{}) })
+		})
+	default: // 15
+		builder.OrWhereNotExists(func(q *Builder) { q.Table("x").WhereRaw("") })
 	}
 }
 
@@ -151,7 +205,7 @@ func addTruthAtomOr(builder *Builder, atom uint8) {
 func fuzzTruthSequence(spec []byte) whereTruth {
 	result, chain := truthAbsent, truthAbsent
 	for i, code := range spec {
-		truth := fuzzTruthAtom(code & 7)
+		truth := fuzzTruthAtom(truthAtomIndex(code))
 		if code&32 != 0 {
 			switch truth {
 			case truthTrue:
@@ -181,7 +235,13 @@ func fuzzTruthAtom(atom uint8) whereTruth {
 		return truthAbsent
 	case 2:
 		return truthFalse
-	default: // 3, 5
+	case 8, 14:
+		// EXISTS 内层恒假 → 子查询零行 → 整体恒假
+		return truthFalse
+	case 13:
+		// NOT EXISTS 内层未知 → 未知
+		return truthUnknown
+	default: // 3, 5, 9..12, 15：空 NOT IN、空 EXISTS，以及 NOT EXISTS 的全部非未知内层
 		return truthTrue
 	}
 }

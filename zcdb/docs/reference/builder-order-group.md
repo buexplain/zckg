@@ -391,7 +391,7 @@ func example() {
 
 签名：`func (b *Builder) ForPage(page, perPage int) *Builder`
 
-**语义**：设置分页，等价于 `Limit(perPage).Offset((page-1)*perPage)`。`page` 从 1 开始，`page < 1` 时修正为 1；`perPage <= 0` 时 limit 与 offset 均 `<= 0`，编译不输出 LIMIT 与 OFFSET（等同不分页）。
+**语义**：设置分页，等价于 `Limit(perPage).Offset((page-1)*perPage)`。`page` 从 1 开始，`page < 1`（含 0、负数、`math.MinInt`）时修正为 1；`perPage <= 0`（含 0、负数、`math.MinInt`）时 limit 与 offset 均**显式清零**，编译不输出 LIMIT 与 OFFSET（等同不分页）。`(page-1)*perPage` 超出 `int` 范围时 offset **饱和为 `math.MaxInt`**，不回绕成负数——回绕会让 MySQL 输出巨大无符号 LIMIT、PostgreSQL 只剩 OFFSET、SQLite 输出 `LIMIT -1`，分页语义被破坏；饱和后的页必然越过数据末尾，查询返回空结果。
 
 **SQL**：
 
@@ -407,10 +407,14 @@ func example() {
 	// perPage <= 0：不分页
 	sql, _, _ = db.Builder().Table("users").ForPage(3, 0).ToSelect()
 	// SQL: SELECT * FROM `users`
+
+	// offset 乘法溢出：饱和为 math.MaxInt，该页返回空结果
+	sql, _, _ = db.Builder().Table("users").ForPage(math.MaxInt, 2).ToSelect()
+	// SQL: SELECT * FROM `users` LIMIT 2 OFFSET 9223372036854775807
 }
 ```
 
-**边界与错误**：不校验 `page`/`perPage` 的上界；会覆盖之前设置的 `Limit`/`Offset`；`perPage` 为负时结果同样是不分页。
+**边界与错误**：不校验 `page`/`perPage` 的上界（溢出按上述饱和策略处理，不返回错误）；会覆盖之前设置的 `Limit`/`Offset`；`perPage` 为负时结果同样是不分页。
 
 **说明**：`ForPage` 不会自动查询总数；需要总数与分页数据时用 `Paginate`，或先 `Count` 再取数据。分页与总数组合的用法见 [pagination](../how-to/pagination.md)。
 

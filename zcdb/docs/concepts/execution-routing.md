@@ -52,7 +52,7 @@ func example() {
 
 实现要点：
 
-- `Transaction` 用 `pool.master.BeginTx` 开启事务，把 `{tx, pool}` 放进 `ctx`。
+- `Transaction` 先取主库专用连接（`pool.master.Conn`）再 `conn.BeginTx` 开启事务，把 `{tx, pool}` 放进 `ctx`；提交失败时在同一条连接上补 `ROLLBACK`（见 [事务](../how-to/transactions.md)）。
 - 回调返回 nil → `Commit`；返回 error → `Rollback`，回滚失败时返回 `ErrTxRollback`（同时包装回滚错误与回调原始错误，两者都可用 `errors.Is` 匹配）。
 - 回调 panic → `defer` 兜底回滚后继续向上 panic。
 - **事务归属绑定 Pool**：同 Pool 的不同 DAO 可以复用该事务；把 ctx 传给另一 Pool 的 DAO 会返回 `ErrTxOwnerMismatch`，不会误用原事务，也不会另开独立事务。

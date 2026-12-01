@@ -77,7 +77,7 @@ func example() {
 ## 错误累积与环检测
 
 - 构造期错误（如 `Where` 的非法运算符、`JoinOn` 的非法子查询入参）写入 `b.err`，链式方法不中断，**编译入口**统一返回该错误。这样链式调用不会被迫在每一行检查 error。
-- 子查询图存在环（`TableSub(b)` 指向自己、或 A/B 互相引用）会让编译/克隆无限递归。`ToXxx` 与 `Clone` 先调用 `validateAcyclic`；`Clone` 遇到环时返回携带 `ErrCyclicQuery` 的浅副本，后续编译报错而不是栈溢出。
+- 子查询图存在环（`TableSub(b)` 指向自己、或 A/B 互相引用）会让编译/克隆无限递归。`Clone` 与**编译自身子查询图的入口**（`ToSelect`、`ToUpdate`、`ToDelete`、`ToDeleteJoin`、`ToCount`、`ToExists`、`ToAggregate`、`ToIncrement`、`ToDecrement`）先调用 `validateAcyclic`；`ToInsertUsing`/`ToInsertOrIgnoreUsing` 只校验子查询 Builder。`Clone` 遇到环时返回携带 `ErrCyclicQuery` 的浅副本，后续编译报错而不是栈溢出。`ToInsert`/`ToInsertOrIgnore`/`ToUpsert`/`ToTruncate` 不做环检测，完整入口清单见 [errors](../reference/errors.md)。
 - 子 Builder 携带错误时，外层编译同样会返回该错误。
 
 ## 三个执行标记

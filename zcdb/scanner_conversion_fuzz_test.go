@@ -201,10 +201,72 @@ func fuzzScanConvert(src any, target reflect.Type) (reflect.Value, error) {
 			return reflect.ValueOf(value.Float() != 0).Convert(target), nil
 		}
 	}
+	if got, ok, err := fuzzScanNumeric(value, target); ok {
+		if err != nil {
+			return zero, err
+		}
+		return got, nil
+	}
 	if value.Type().ConvertibleTo(target) {
 		return value.Convert(target), nil
 	}
 	return zero, ErrScanConvert
+}
+
+// fuzzScanNumeric 数值 → 数值的参考模型：源值格式化为十进制文本后按**目标位宽**解析，
+// 与实现的 reflect 范围检查（OverflowInt/OverflowUint/浮点边界比较）互相独立。
+// 浮点 → 整数先向零截断再解析（NaN/±Inf 格式化后不是合法整数，自然报错）；
+// 浮点 → 浮点按目标位宽解析，有限值窄化成 ±Inf 报 ErrRange，±Inf/NaN 原样通过。
+// ok=false 表示源或目标不是数值 kind，交回调用方的反射兜底。
+func fuzzScanNumeric(value reflect.Value, target reflect.Type) (reflect.Value, bool, error) {
+	if !fuzzScanIsNumeric(value.Kind()) || !fuzzScanIsNumeric(target.Kind()) {
+		return reflect.Value{}, false, nil
+	}
+	targetIsFloat := target.Kind() == reflect.Float32 || target.Kind() == reflect.Float64
+	var text string
+	switch value.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		text = strconv.FormatInt(value.Int(), 10)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		text = strconv.FormatUint(value.Uint(), 10)
+	default:
+		if targetIsFloat {
+			text = strconv.FormatFloat(value.Float(), 'g', -1, 64)
+		} else {
+			text = strconv.FormatFloat(math.Trunc(value.Float()), 'f', 0, 64)
+		}
+	}
+	switch target.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		parsed, err := strconv.ParseInt(text, 10, target.Bits())
+		if err != nil {
+			return reflect.Value{}, true, ErrScanConvert
+		}
+		return reflect.ValueOf(parsed).Convert(target), true, nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		parsed, err := strconv.ParseUint(text, 10, target.Bits())
+		if err != nil {
+			return reflect.Value{}, true, ErrScanConvert
+		}
+		return reflect.ValueOf(parsed).Convert(target), true, nil
+	default:
+		parsed, err := strconv.ParseFloat(text, target.Bits())
+		if err != nil {
+			return reflect.Value{}, true, ErrScanConvert
+		}
+		return reflect.ValueOf(parsed).Convert(target), true, nil
+	}
+}
+
+func fuzzScanIsNumeric(k reflect.Kind) bool {
+	switch k {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	default:
+		return false
+	}
 }
 
 func fuzzScanConvertBytes(value []byte, target reflect.Type) (reflect.Value, error) {

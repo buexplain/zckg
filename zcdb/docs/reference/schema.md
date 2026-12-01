@@ -59,9 +59,9 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind = 'r' AND n.nspname = 'public'
 ORDER BY c.relname
 
--- SQLite：main 库中非 sqlite_ 前缀的表
+-- SQLite：main 库中非 sqlite_ 前缀的表（字面前缀比较，不用 LIKE）
 SELECT "name", '' FROM "sqlite_master"
-WHERE "type" = 'table' AND "name" NOT LIKE 'sqlite_%'
+WHERE "type" = 'table' AND lower(substr("name", 1, 7)) <> 'sqlite_'
 ORDER BY "name"
 ```
 
@@ -69,7 +69,7 @@ ORDER BY "name"
 |---|---|
 | MySQL | 只返回 `BASE TABLE`，视图、临时表不在结果中；表注释来自 `TABLE_COMMENT`，已用 `IFNULL` 兜底 |
 | PostgreSQL | 只扫 `public`；分区父表（`relkind = 'p'`）、视图、物化视图、外部表都不返回 |
-| SQLite | 只扫 `main`；`sqlite_` 前缀的内部表被过滤；`Comment` 恒为空（SQLite 没有表注释概念） |
+| SQLite | 只扫 `main`；`sqlite_` 前缀的内部表被过滤（大小写不敏感，对齐 SQLite 自身的保留规则）；`sqlitex_audit` 这类合法用户表**不会**被误过滤——过滤用 `lower(substr(...))` 字面比较，不用 `LIKE 'sqlite_%'`（`_` 是单字符通配符）；`Comment` 恒为空（SQLite 没有表注释概念） |
 
 `TableInfo` 字段：
 
@@ -123,7 +123,7 @@ PRAGMA table_info("users")
 | `Type` | `string` | 方言原生类型文本（如 `varchar(64)`、`character varying(64)`、`INTEGER`） |
 | `Comment` | `string` | 字段注释；MySQL 来自 `COLUMN_COMMENT`，PostgreSQL 来自 `col_description`，SQLite 恒为空 |
 | `Nullable` | `bool` | 是否允许 NULL。SQLite 的 `INTEGER PRIMARY KEY` 报 `true`，见「三方言局限」 |
-| `Default` | `*string` | 默认值；`nil` 表示没有默认值。文本是**方言原生格式**，不做归一化 |
+| `Default` | `*string` | 默认值文本；`nil` 只表示**未取得非 NULL 默认值**，不等于「确定没有默认值」（MySQL 的显式 `DEFAULT NULL` 与无默认值不可区分，见下）。文本是**方言原生格式**，不做归一化 |
 | `PrimaryKey` | `bool` | 是否主键列；联合主键的每一列都是 `true` |
 | `Extra` | `string` | MySQL `EXTRA` 原样；PostgreSQL/SQLite 恒为空 |
 
@@ -149,6 +149,14 @@ PRAGMA table_info("users")
 | SQLite `INTEGER PRIMARY KEY AUTOINCREMENT` | `nil` | 恒为空（`AUTOINCREMENT` 不在 `table_info` 中） |
 
 **不要假设「默认值一定能从 `Default` 读到」**：MySQL 的自增与生成列、SQLite 的 `AUTOINCREMENT` 都没有默认值文本，语义只体现在 `Extra`（MySQL）或建表语句里。
+
+**MySQL 的 `DEFAULT NULL` 歧义（元数据固有局限，不可解）**：`information_schema.COLUMNS.COLUMN_DEFAULT` 为 SQL NULL 时，同时覆盖「列没有默认值」与「列显式 `DEFAULT NULL`」两种情形，`SHOW CREATE TABLE` 对两者也一律打印 `{type} DEFAULT NULL`——**两条路径都无法区分**。因此：
+
+- `Default == nil` 只能读作「未取得非 NULL 默认值」，不能断言「该列没有默认值」；
+- 需要区分时只能回查应用侧保存的建表定义/迁移脚本，zcdb 不提供该信息，也不伪造区分；
+- 可空标量列的**有效默认值**本就是 NULL，下游若要对齐 MySQL 的 `SHOW CREATE` 形态，应在渲染层归一化（zcmodel 的 `ddl` 片段即如此处理：可空、无默认值文本、非 `TEXT`/`BLOB` 族、非生成列时输出 `{Type} DEFAULT NULL`）。
+
+锁死用例：`TestMySQLInteg_SchemaInspector_DefaultNullAmbiguity`（`no_default INT` 与 `explicit_null INT DEFAULT NULL` 当前均为 `nil`）。
 
 ## Indexes：索引信息
 
@@ -221,6 +229,7 @@ SQLite 的表名与索引名都要拼进 `PRAGMA` 语句：两者都经 `Grammar
 | `Nullable` 失真 | SQLite | `INTEGER PRIMARY KEY` 是 rowid 别名，`PRAGMA` 中 `notnull = 0`，因此 `Nullable` 为 `true`；该列实际不可能为 NULL，属元数据固有局限 |
 | 主键命名不统一 | 三方言 | MySQL 固定 `PRIMARY`；SQLite 合成行固定 `PRIMARY`；PostgreSQL 用实际名（如 `users_pkey`），按 `Primary` 标记而非名字定位 |
 | 自增/生成列默认值缺失 | MySQL / SQLite | 自增与生成列的 `Default` 为 `nil`，语义只在 `Extra`（MySQL）或建表语句中 |
+| 显式 `DEFAULT NULL` 与无默认值不可区分 | MySQL | `COLUMN_DEFAULT` 同为 SQL NULL，`SHOW CREATE TABLE` 也一律打印 `DEFAULT NULL`；`Default=nil` 只表示未取得非 NULL 默认值 |
 
 ### 空结果语义
 

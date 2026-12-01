@@ -13,8 +13,11 @@ type SQLiteSchemaInspector struct {
 }
 
 // Tables 查询所有用户表（注释始终为空）。
+// 内部表过滤用字面前缀比较而非 LIKE：LIKE 的 '_' 是单字符通配符，
+// 'sqlite_%' 会连 sqlitex_audit 这类合法用户表一起排除。
+// lower() 对齐 SQLite 自身对 "sqlite_" 前缀的大小写不敏感保留规则。
 func (s *SQLiteSchemaInspector) Tables(ctx context.Context) ([]TableInfo, error) {
-	query := `SELECT "name", '' FROM "sqlite_master" WHERE "type" = 'table' AND "name" NOT LIKE 'sqlite_%' ORDER BY "name"`
+	query := `SELECT "name", '' FROM "sqlite_master" WHERE "type" = 'table' AND lower(substr("name", 1, 7)) <> 'sqlite_' ORDER BY "name"`
 	rows, err := s.dao.Query(ctx, query)
 	if err != nil {
 		return nil, err

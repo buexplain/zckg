@@ -22,7 +22,7 @@
 | `KeyBy` | `dest *map[K]V`（V 为结构体或结构体指针），`keyColumn string`，返回 `error` | 0..N 行 | nil map 被初始化为空 map，`err == nil` | 否 | **永久**覆盖 `columns`（结构体字段列 + 键列，键列已在字段中时不重复） | `SELECT <结构体字段列...> FROM ...` | 逐行扫描整行；1 条 |
 | `Paginate` | `dest *[]struct` 或 `*[]*struct`，返回 `(int, error)` | 总数 + 0..N 行 | 总数为 0 时返回 `(0, nil)`，且**不执行**数据查询 | 否 | COUNT 期间临时改（`ToCount` 自恢复）；数据查询用调用方状态 | 先 `SELECT COUNT(*) ...`，再 `SELECT <列> FROM ... [ORDER BY ...] [LIMIT/OFFSET]`（分页范围需预先 `ForPage`/`Limit`+`Offset`） | 逐行扫描；1 或 2 条（总数为 0 时 1 条） |
 | `Cursor` | `dest *struct`，返回 `iter.Seq[error]` | 0..N 行（流式） | 不产出任何值（序列直接结束） | 否 | 否 | `SELECT <列> FROM ...`（状态原样，保留 LIMIT/排序/锁） | 逐行；1 条，迭代期间持有连接 |
-| `CursorBy` | `dest *struct`，`chunkSize int`、`cursorColumn string`、`desc ...bool`，返回 `iter.Seq[error]` | 0..N 行（分批） | 首批无行即结束 | 每批 `Clone` | 否（在副本上覆盖 `limit`、清空 `orders`；不改原对象） | 首批 `SELECT ... ORDER BY <游标列> ASC LIMIT chunkSize+1`；后续追加 `WHERE ... AND <游标列> > ?` | 逐行；批数条（每批 1 条） |
+| `CursorBy` | `dest *struct`，`chunkSize int`、`cursorColumn string`、`desc ...bool`，返回 `iter.Seq[error]` | 0..N 行（分批） | 首批无行即结束 | 每批 `Clone` | 否（在副本上覆盖 `limit`、清空 `orders`；不改原对象） | 首批 `SELECT ... ORDER BY <游标列> ASC LIMIT chunkSize+1`（`chunkSize=math.MaxInt` 时 LIMIT 饱和为 `math.MaxInt`）；后续追加 `WHERE ... AND <游标列> > ?`，原顶层条件含 OR 时先整体括号化 | 逐行；批数条（每批 1 条） |
 
 ## 解读
 
@@ -31,6 +31,8 @@
 **空结果有三种语义，别混用。** ①返回 `sql.ErrNoRows`：`First`、`Value`、`Max`、`Min`——「没有这一行/没有值」是错误信号；②返回空容器 + `nil`：`Find`、`Pluck`、`PluckMap`、`KeyBy`、`Cursor`、`CursorBy`；③返回标量零值 + `nil`：`Count`（0）、`Exists`（false）、`Sum`/`Avg`（0）、`Paginate` 的 total（0）。聚合的归一化只发生在 `Sum`/`Avg`（SQL 对空集返回 NULL，这里归一为 0），`Max`/`Min` 保留 NULL → `sql.ErrNoRows`。
 
 **容器不会被清空。** `Find`/`Pluck` 把行**追加**到 `dest` 现有元素之后；`PluckMap`/`KeyBy` 只对 nil map 做初始化，已有键保留、重复键后者覆盖。因此「复用一个切片/ map 变量连续调用」会累积结果；需要干净结果时先显式清空或换新变量。
+
+**错误路径上的返回值不可依赖。** 终端方法返回非 nil error 时，其余返回值与 `dest` 都不构成有效结果：`Paginate` 的 total 在 COUNT 之后的失败路径上可能是 0、也可能携带已算出的总数（实现细节，不是契约），`dest` 在扫描失败时可能已被部分写入。只有 `(结果, nil)` 才是可用结果。
 
 **SQL 条数不等于一次调用。** `Paginate` 是 COUNT + 数据两条（总数为 0 时只有 COUNT）；`CursorBy` 每批一条；只有 `Cursor`、`Find`、`First`/`Value`、`Count`/`Exists`、聚合、`Pluck` 族是单条。慢 SQL 回调按**实际执行的 SQL** 触发，不能把一次方法调用当成一条 SQL（见 [execution-routing](../concepts/execution-routing.md)）。
 
