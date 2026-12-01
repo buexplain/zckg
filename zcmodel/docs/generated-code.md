@@ -53,7 +53,7 @@ type UserOrderEntity struct {
 	Email     string    `json:"email" db:"email" ddl:"varchar(64) NOT NULL" description:"用户邮箱"`
 	Amount    float64   `json:"amount" db:"amount" ddl:"decimal(10,2) NOT NULL DEFAULT 0.00" description:"订单金额（保留两位小数）"`
 	Status    string    `json:"status" db:"status" ddl:"enum('pending','paid','refunded') NOT NULL DEFAULT pending" description:"订单状态"`
-	Remark    string    `json:"remark" db:"remark" ddl:"varchar(255) NULL" description:"备注（可为空）"`
+	Remark    string    `json:"remark" db:"remark" ddl:"varchar(255) DEFAULT NULL" description:"备注（可为空）"`
 	CreatedAt time.Time `json:"createdAt" db:"created_at" ddl:"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP" description:"创建时间"`
 }
 
@@ -71,7 +71,7 @@ type UserOrderDO struct {
 	Email     any `json:"email" db:"email" ddl:"varchar(64) NOT NULL" description:"用户邮箱"`
 	Amount    any `json:"amount" db:"amount" ddl:"decimal(10,2) NOT NULL DEFAULT 0.00" description:"订单金额（保留两位小数）"`
 	Status    any `json:"status" db:"status" ddl:"enum('pending','paid','refunded') NOT NULL DEFAULT pending" description:"订单状态"`
-	Remark    any `json:"remark" db:"remark" ddl:"varchar(255) NULL" description:"备注（可为空）"`
+	Remark    any `json:"remark" db:"remark" ddl:"varchar(255) DEFAULT NULL" description:"备注（可为空）"`
 	CreatedAt any `json:"createdAt" db:"created_at" ddl:"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP" description:"创建时间"`
 }
 ```

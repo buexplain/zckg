@@ -74,10 +74,12 @@ type Column struct {
 	Comment string
 	// 是否可空；nil 表示未知，ddl 片段省略 NULL 标记；true 生成 NULL，false 生成 NOT NULL
 	Nullable *bool
-	// 默认值，nil 表示无默认值（MySQL 的显式 DEFAULT NULL 在元数据中与之不可区分；
+	// 默认值，nil 表示未取得非 NULL 默认值（MySQL 的显式 DEFAULT NULL 在元数据中与之不可区分；
 	// PG/SQLite 的显式 DEFAULT NULL 为非 nil 的方言原样值），方言原生格式：
 	// MySQL 为裸值（active）、PostgreSQL 为表达式（'active'::character varying）、SQLite 为字面量；
-	// 非 nil 时在 ddl 片段中追加 DEFAULT 段（判定只看指针不看值，空串渲染为 DEFAULT ''）
+	// 非 nil 时在 ddl 片段中追加 DEFAULT 段（判定只看指针不看值，空串渲染为 DEFAULT ''）。
+	// MySQL 例外：nil + Nullable 为 true + 非生成列 + 非 TEXT/BLOB 族时，ddl 片段按 SHOW CREATE TABLE
+	// 归一化为 {Type} DEFAULT NULL（可空标量列的有效默认值就是 NULL），详见 assembleDDLFragment
 	Default *string
 	// 是否主键列（联合主键多列均为 true），生成 primary_key:"true"
 	PrimaryKey bool

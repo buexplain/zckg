@@ -73,7 +73,7 @@ go test ./zcmodel -run '^$' -fuzz '^FuzzNameConversion$' -fuzztime=10s
 
 | helper | 用途 |
 |---|---|
-| `writeAndVerify(t, initialContent, entityCode, doCode, neededImports)` | 在临时目录 `model/` 中写存量文件、调用 `writeOrReplaceStruct`、返回产物 |
+| `writeAndVerify(t, initialContent, entityCode, doCode, neededImports)` | 在临时目录 `model/` 中写存量文件、调用 `writeOrReplaceStruct`、返回产物；**仅预期成功路径**，失败即 Fatal，不做失败副作用断言 |
 | `typeCheckSingleFile(t, src)` | 把单个源文件当作独立 package 做 `go/types` 检查（能发现 imported and not used、字段与方法同名、未定义标识符等 parser 层发现不了的错误）；不覆盖多文件包、build tags、module 包加载 |
 | `requireGoBuild(t, files)` / `requireGoBuildSource(t, src)` | 在 `t.TempDir()` 建独立临时 module，写入文件后执行 `GOWORK=off go build ./...`；用于关键“可编译”断言 |
 | `goBuildTempPackage(t, files)` | `requireGoBuild` 的返回错误版本，供反向自检确认不可编译输入必失败 |
@@ -81,6 +81,8 @@ go test ./zcmodel -run '^$' -fuzz '^FuzzNameConversion$' -fuzztime=10s
 | `importPathsOf` | 从 AST 提取 import 路径 |
 | `fieldTagOf` | 从 AST 提取字段 tag 并按 `strconv.Unquote` 还原 |
 | `sampleFieldExpectations` | 端到端 golden 与集成测试共用的字段/tag 期望 |
+| `snapshotFiles(t, root)` | 递归收集目录下**文件路径集合**，用于检测生成文件逃逸；不读取也不比较文件字节 |
+| `assertFuzzNoTempFiles(t, dir)` | 扫描目录条目名是否含 `.tmp`，断言失败路径无临时文件残留；不比较目标文件内容 |
 | `openMySQLDAO` / `openPgDAO` / `openSQLiteDAO`、`bridgeColumns`、`bridgeIndexes` | 集成测试建连与 Schema 桥接 |
 
 ## 排障方法
@@ -93,7 +95,7 @@ go test ./zcmodel -run '^$' -fuzz '^FuzzNameConversion$' -fuzztime=10s
    ```
    overlay JSON 用正斜杠路径；映射目标文件可以不存在。
 4. **验证回归用例能失败**：临时把实现退回旧行为（或写反实现），确认新用例变红；zcmodel 的合并用例常用这种做法自检（例如把 `structSpecText` 换回子串搜索、把同落点排序注释掉）。
-5. **检查副作用**：失败后确认目标文件逐字节不变、目录中没有 `*.tmp*` 残留；`writeAndVerify` 与 `snapshotFiles` 已覆盖这些断言。
+5. **检查副作用**：失败后确认目标文件逐字节不变、目录中没有临时文件残留。这两类断言由具体用例承担，不是通用 helper 的隐含能力：`TestWriteOrReplaceStruct_InvalidGeneratedCode` 与 `FuzzWriteOrReplaceStruct` 断言生成代码语法非法时原文件逐字节不变，`TestWriteFileAtomic_RenameFails` 断言 rename 失败后父目录只剩目标条目且目标仍为目录，`TestWriteFileAtomic_CreateTempFails` 断言不存在的父目录未被隐式创建，fuzz 路径由 `assertFuzzNoTempFiles` 扫描输出目录中的 `.tmp` 残留。`writeAndVerify` 只跑预期成功路径，`snapshotFiles` 只收集路径集合，两者都不做失败副作用断言；新增失败路径用例必须自行写字节比较与残留检查。
 6. **集成差异**：真实数据库路径优先核对 `zcdb` 的 `ColumnInfo`/`IndexInfo` 是否符合预期（类型原样、Extra、Default 指针），再怀疑生成端。
 
 ## 文档示例维护

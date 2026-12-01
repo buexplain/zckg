@@ -70,7 +70,7 @@ type Column struct {
     Type            string          // 列类型（如 "VARCHAR(255)"、"bigint(20)"、"text"），ddl 片段的锚点
     Comment         string          // 列注释，生成 description tag
     Nullable        *bool           // 是否可空；nil 表示未知（ddl 片段省略 NULL 标记）
-    Default         *string         // 默认值；nil 表示无默认值（方言原生格式，见「ddl 片段」；显式 DEFAULT NULL 的呈现见其「已知局限」）
+    Default         *string         // 默认值；nil 表示未取得非 NULL 默认值（方言原生格式，见「ddl 片段」；MySQL 的显式/隐式 DEFAULT NULL 不可区分，可空标量列按 SHOW CREATE 归一化为 DEFAULT NULL）
     PrimaryKey      bool            // 是否主键列（联合主键多列均为 true），生成 primary_key tag
     Extra           string          // MySQL information_schema 的 EXTRA 列原样（PG/SQLite 恒空）
     StructFieldInfo StructFieldInfo // 生成结构体字段时的信息
@@ -93,7 +93,9 @@ type IndexInfo struct {
 
 **显式优先**：`StructFieldInfo` 的每个字段都允许调用方预先指定，`Generate` 只对留空的字段做自动推导。特殊列（如 JSON 列想映射为自定义结构体类型）可以完全手工控制。
 
-**指针字段的语义**：`Nullable` 与 `Default` 用指针而非值类型，以区分“未知 / 无默认值”与零值——`Nullable` 为 `nil` 时 `ddl` 片段**省略** NULL 标记（而不是假定 `NOT NULL` 而误标可空列）；`Default` 为 `nil` 表示无默认值，非 `nil` 一律追加 DEFAULT 段（含空串，判定只看指针不看值）。手工构造时建议显式填写这两个字段（如 `Nullable: &nullable`、`Default: &defaultVal`）。
+**指针字段的语义**：`Nullable` 与 `Default` 用指针而非值类型，以区分“未知 / 无默认值”与零值——`Nullable` 为 `nil` 时 `ddl` 片段**省略** NULL 标记（而不是假定 `NOT NULL` 而误标可空列）；`Default` 为 `nil` 表示未取得非 NULL 默认值，非 `nil` 一律追加 DEFAULT 段（含空串，判定只看指针不看值）。手工构造时建议显式填写这两个字段（如 `Nullable: &nullable`、`Default: &defaultVal`）。
+
+**MySQL 的 DEFAULT NULL 归一化**：`Dialect == mysql` 且 `Default == nil`、`Nullable` 为 `true`、非生成列、类型不属于 `TEXT`/`BLOB` 族时，`ddl` 片段输出 `{Type} DEFAULT NULL`（与 `SHOW CREATE TABLE` 对齐，用 `DEFAULT NULL` 取代 `NULL` 标记）。这是因为 MySQL 元数据无法区分「无默认值」与「显式 `DEFAULT NULL`」，而可空标量列的有效默认值就是 NULL。`NOT NULL`、`Nullable` 未知、`TEXT`/`BLOB` 族、生成列四类例外保持原规则，详见 [字段、tag 与 ddl](tags-ddl-index.md#mysql-的-default-null-归一化)。
 
 ## NameCase
 

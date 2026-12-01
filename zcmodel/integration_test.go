@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -574,10 +575,13 @@ func generateAndVerify(t *testing.T, dao *zcdb.DBDao, dialect Dialect, database 
 
 	// ddl 片段必须取方言元数据原样（类型即锚点），且 NULL 标记与元数据一致：
 	// 桥接显式传入 Nullable，故真实库路径恒渲染 NULL / NOT NULL（nil 未知只出现在手工构造场景）。
+	// MySQL 例外（DOC-12）：可空、无默认值文本、非 TEXT/BLOB 族、非生成列时按 SHOW CREATE 归一化为 DEFAULT NULL。
 	for _, c := range cols {
 		marker := "NULL"
 		if !c.Nullable {
 			marker = "NOT NULL"
+		} else if dialect == DialectMysql && c.Default == nil && wantMySQLDefaultNull(c.Type, c.Extra) {
+			marker = "DEFAULT NULL"
 		}
 		// 标记之后可能是片段结束、DEFAULT 段或 EXTRA 白名单项，故只断言到标记之后的分隔处
 		re := regexp.MustCompile(`ddl:"` + regexp.QuoteMeta(c.Type) + " " + marker + `[ "]`)
@@ -585,6 +589,21 @@ func generateAndVerify(t *testing.T, dao *zcdb.DBDao, dialect Dialect, database 
 			t.Errorf("列 %s 的 ddl 片段应含类型 %q 与标记 %s", c.Name, c.Type, marker)
 		}
 	}
+}
+
+// wantMySQLDefaultNull 是 DOC-12 归一化的独立判据（不复用实现侧谓词）：
+// TEXT/BLOB 族与生成列排除，其余可空无默认值列都该渲染 DEFAULT NULL。
+func wantMySQLDefaultNull(typ, extra string) bool {
+	base := strings.ToLower(strings.TrimSpace(typ))
+	if i := strings.IndexByte(base, '('); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob":
+		return false
+	}
+	lowerExtra := strings.ToLower(extra)
+	return !strings.Contains(lowerExtra, "virtual generated") && !strings.Contains(lowerExtra, "stored generated")
 }
 
 // fieldNameOf 将列名 c_tinyint 转换为生成的字段名 CTinyint。
@@ -870,4 +889,160 @@ func TestInteg_SQLite_IndexChangeRegeneration(t *testing.T) {
 			t.Errorf("步骤 %q: 产物与 gofmt 输出不一致\ngot:\n%s\nwant:\n%s", step.name, got, formatted)
 		}
 	}
+}
+
+// TestInteg_MySQL_DefaultNullShowCreate 用真实 MySQL 的 SHOW CREATE TABLE 作外部权威，
+// 逐列对照 DOC-12 的 DEFAULT NULL 归一化产物：
+//
+//  1. 归一化范围内的列（可空、Default 为 nil、非 TEXT/BLOB 族、非生成列）——生成的 ddl tag
+//     必须与 SHOW CREATE 的列定义**逐字相等**，这是「形态与 SHOW CREATE 对齐」的唯一硬证据；
+//  2. TEXT/BLOB 与生成列两类例外——SHOW CREATE 侧断言其确实没有 DEFAULT 子句 / 确有生成表达式，
+//     产物侧断言按文档规则输出 {Type} NULL 与 VIRTUAL GENERATED（形态本就与 SHOW CREATE 不同）；
+//  3. TIMESTAMP 显式 NULL 的**已知偏离**——SHOW CREATE 打印 timestamp NULL DEFAULT NULL，
+//     归一化按统一规则输出 timestamp DEFAULT NULL，此处把偏离锁死为显式事实，避免被误读为 bug。
+//
+// 环境：本机 MySQL 8.4（DSN 见 mysqlTestDSN），不可达时 openMySQLDAO 自动 Skip。
+func TestInteg_MySQL_DefaultNullShowCreate(t *testing.T) {
+	dao := openMySQLDAO(t)
+	const table = "default_null_show_create"
+	mustExec(t, dao, "DROP TABLE IF EXISTS `"+table+"`")
+	mustExec(t, dao, "CREATE TABLE `"+table+"` ("+
+		"`id` INT NOT NULL AUTO_INCREMENT, "+
+		"`no_default` INT, "+
+		"`explicit_null` INT DEFAULT NULL, "+
+		"`not_null_col` VARCHAR(20) NOT NULL, "+
+		"`varchar_null` VARCHAR(10), "+
+		"`js` JSON, "+
+		"`dec_col` DECIMAL(10,2), "+
+		"`enum_col` ENUM('a','b'), "+
+		"`txt` TEXT, "+
+		"`blb` BLOB, "+
+		"`gen_col` INT GENERATED ALWAYS AS (`no_default` + 1) VIRTUAL, "+
+		"`ts` TIMESTAMP NULL, "+
+		"PRIMARY KEY (`id`)) ENGINE=InnoDB")
+	t.Cleanup(func() { mustExec(t, dao, "DROP TABLE IF EXISTS `"+table+"`") })
+
+	ctx := context.Background()
+	inspector, err := dao.Schema()
+	if err != nil {
+		t.Fatalf("Schema() 失败: %v", err)
+	}
+	cols, err := inspector.Columns(ctx, table)
+	if err != nil {
+		t.Fatalf("Columns() 失败: %v", err)
+	}
+	if len(cols) != 12 {
+		t.Fatalf("期望 12 列，实际 %d 列: %+v", len(cols), cols)
+	}
+
+	rows, err := dao.Query(ctx, "SHOW CREATE TABLE `"+table+"`")
+	if err != nil {
+		t.Fatalf("SHOW CREATE TABLE 失败: %v", err)
+	}
+	var gotTable, createSQL string
+	if !rows.Next() {
+		t.Fatalf("SHOW CREATE TABLE 无结果行: %v", rows.Err())
+	}
+	if err := rows.Scan(&gotTable, &createSQL); err != nil {
+		t.Fatalf("扫描 SHOW CREATE TABLE 失败: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("关闭 SHOW CREATE TABLE 结果集失败: %v", err)
+	}
+
+	names := make([]string, 0, len(cols))
+	for _, c := range cols {
+		names = append(names, c.Name)
+	}
+	defs := showCreateColumnDefs(t, createSQL, names)
+
+	dir := filepath.Join(t.TempDir(), "model")
+	if err := Generate(Input{
+		OutputDir:        dir,
+		Database:         "zckg_test_integ",
+		Dialect:          DialectMysql,
+		TableName:        table,
+		ColumnTagName:    "db",
+		JsonTagValueCase: NameCaseLowerCamel,
+		Columns:          bridgeColumns(cols),
+	}); err != nil {
+		t.Fatalf("Generate() 失败: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, table+".go"))
+	if err != nil {
+		t.Fatalf("读取生成文件失败: %v", err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), table+".go", content, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("产物无法解析: %v", err)
+	}
+
+	normalized := 0
+	for _, c := range cols {
+		tag := reflect.StructTag(fieldTagOf(file, fieldNameOf(c.Name)))
+		ddl, ok := tag.Lookup("ddl")
+		if !ok {
+			t.Fatalf("列 %s 缺少 ddl tag", c.Name)
+		}
+		switch {
+		case c.Name == "ts":
+			// 已知偏离：SHOW CREATE 保留声明里的 NULL 标记，归一化统一用 DEFAULT NULL 取代
+			if want := "timestamp NULL DEFAULT NULL"; defs[c.Name] != want {
+				t.Errorf("SHOW CREATE 的 timestamp 形态变了（偏离锁死前提失效）: got %q want %q", defs[c.Name], want)
+			}
+			if want := "timestamp DEFAULT NULL"; ddl != want {
+				t.Errorf("列 ts 的 ddl 应为 %q，实际 %q", want, ddl)
+			}
+		case c.Name == "txt" || c.Name == "blb":
+			// TEXT/BLOB 例外：MySQL 不接受默认值，SHOW CREATE 只打印类型名
+			if defs[c.Name] != c.Type {
+				t.Errorf("列 %s 的 SHOW CREATE 应只有类型名 %q，实际 %q", c.Name, c.Type, defs[c.Name])
+			}
+			if want := c.Type + " NULL"; ddl != want {
+				t.Errorf("列 %s 的 ddl 应为 %q，实际 %q", c.Name, want, ddl)
+			}
+		case c.Name == "gen_col":
+			// 生成列例外：值由表达式计算，SHOW CREATE 给出表达式而非 DEFAULT
+			if !strings.Contains(defs[c.Name], "GENERATED ALWAYS AS") || strings.Contains(defs[c.Name], "DEFAULT") {
+				t.Errorf("列 gen_col 的 SHOW CREATE 应含生成表达式且无 DEFAULT，实际 %q", defs[c.Name])
+			}
+			if want := c.Type + " NULL VIRTUAL GENERATED"; ddl != want {
+				t.Errorf("列 gen_col 的 ddl 应为 %q，实际 %q", want, ddl)
+			}
+		case c.Nullable && c.Default == nil && wantMySQLDefaultNull(c.Type, c.Extra):
+			// 归一化范围：与 SHOW CREATE 逐字相等
+			if ddl != defs[c.Name] {
+				t.Errorf("列 %s 的 ddl 与 SHOW CREATE 不一致:\n got %q\nwant %q", c.Name, ddl, defs[c.Name])
+			}
+			if !strings.HasSuffix(ddl, " DEFAULT NULL") {
+				t.Errorf("列 %s 应归一化为 DEFAULT NULL，实际 %q", c.Name, ddl)
+			}
+			normalized++
+		default:
+			// NOT NULL / 自增列：形态本就与 SHOW CREATE 一致，同样逐字对照
+			if ddl != defs[c.Name] {
+				t.Errorf("列 %s 的 ddl 与 SHOW CREATE 不一致:\n got %q\nwant %q", c.Name, ddl, defs[c.Name])
+			}
+		}
+	}
+	// 归一化必须真的发生（no_default / explicit_null / varchar_null / js / dec_col / enum_col）
+	if normalized != 6 {
+		t.Errorf("归一化列数应为 6，实际 %d（判据或元数据形态已变）", normalized)
+	}
+}
+
+// showCreateColumnDefs 从 SHOW CREATE TABLE 文本中按列名提取列定义正文
+// （去掉反引号列名与行尾逗号）；找不到列即前置失败。
+func showCreateColumnDefs(t *testing.T, createSQL string, names []string) map[string]string {
+	t.Helper()
+	defs := make(map[string]string, len(names))
+	for _, name := range names {
+		re := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta("`"+name+"`") + ` ([^\n]*?),?$`)
+		m := re.FindStringSubmatch(createSQL)
+		if m == nil {
+			t.Fatalf("SHOW CREATE TABLE 中找不到列 %q:\n%s", name, createSQL)
+		}
+		defs[name] = m[1]
+	}
+	return defs
 }

@@ -28,7 +28,7 @@ func testColumns() []Column {
 
 // TestBuildStruct_Entity 验证 Entity 结构体生成：具体类型、tag 顺序为 json/db/description
 func TestBuildStruct_Entity(t *testing.T) {
-	got := buildStruct("UserInfoEntity", testColumns(), false, "UserInfoEntity 用户表", "db", nil)
+	got := buildStruct("UserInfoEntity", testColumns(), false, "UserInfoEntity 用户表", "db", nil, DialectMysql)
 	want := []string{
 		"// UserInfoEntity 用户表",
 		"type UserInfoEntity struct {",
@@ -56,7 +56,7 @@ func TestBuildStruct_Entity(t *testing.T) {
 
 // TestBuildStruct_DO 验证 DO 结构体生成：字段类型统一为 any
 func TestBuildStruct_DO(t *testing.T) {
-	got := buildStruct("UserInfoDO", testColumns(), true, "", "db", nil)
+	got := buildStruct("UserInfoDO", testColumns(), true, "", "db", nil, DialectMysql)
 	if !strings.Contains(got, "type UserInfoDO struct {") {
 		t.Errorf("buildStruct 输出缺少结构体声明:\n%s", got)
 	}
@@ -70,7 +70,7 @@ func TestBuildStruct_DO(t *testing.T) {
 
 // TestBuildStruct_CustomTagName 验证自定义 tag 名称（如 "column"）
 func TestBuildStruct_CustomTagName(t *testing.T) {
-	got := buildStruct("UserInfoEntity", testColumns(), false, "", "column", nil)
+	got := buildStruct("UserInfoEntity", testColumns(), false, "", "column", nil, DialectMysql)
 	if !strings.Contains(got, "`json:\"id\" column:\"id\" description:\"主键\"`") {
 		t.Errorf("buildStruct 自定义 tag 名称输出错误:\n%s", got)
 	}
@@ -81,7 +81,7 @@ func TestBuildStruct_EmptyComment(t *testing.T) {
 	cols := []Column{
 		{Name: "id", StructFieldInfo: StructFieldInfo{Name: "ID", Type: "int64"}},
 	}
-	got := buildStruct("Entity", cols, false, "", "db", nil)
+	got := buildStruct("Entity", cols, false, "", "db", nil, DialectMysql)
 	if strings.Contains(got, "description:") {
 		t.Errorf("无注释字段不应生成 description tag:\n%s", got)
 	}
@@ -198,7 +198,7 @@ func TestBuildStruct_CommentWithSpecialChars(t *testing.T) {
 	cols := []Column{
 		{Name: "list_cover", Comment: comment, StructFieldInfo: StructFieldInfo{Name: "ListCover", Type: "string", JsonTagValue: "listCover"}},
 	}
-	got := buildStruct("TEntity", cols, false, "", "db", nil)
+	got := buildStruct("TEntity", cols, false, "", "db", nil, DialectMysql)
 	// 语法可解析（反引号字符串不会被提前终止、tag 为单行）
 	fset := token.NewFileSet()
 	if _, err := parser.ParseFile(fset, "", "package model\n"+got, parser.AllErrors); err != nil {
@@ -258,7 +258,7 @@ func TestBuildStruct_JsonTagValueWithSpecialChars(t *testing.T) {
 	cols := []Column{
 		{Name: "list_cover", StructFieldInfo: StructFieldInfo{Name: "ListCover", Type: "string", JsonTagValue: jsonTag}},
 	}
-	got := buildStruct("TEntity", cols, false, "", "db", nil)
+	got := buildStruct("TEntity", cols, false, "", "db", nil, DialectMysql)
 	// 语法可解析（双引号/换行/反斜杠均被转义，反引号字符串不会被提前终止）
 	file, err := parser.ParseFile(token.NewFileSet(), "", "package model\n"+got, parser.AllErrors)
 	if err != nil {
@@ -280,7 +280,7 @@ func TestBuildStruct_JsonTagValueWithBacktick(t *testing.T) {
 	cols := []Column{
 		{Name: "list_cover", StructFieldInfo: StructFieldInfo{Name: "ListCover", Type: "string", JsonTagValue: jsonTag}},
 	}
-	got := buildStruct("TEntity", cols, false, "", "db", nil)
+	got := buildStruct("TEntity", cols, false, "", "db", nil, DialectMysql)
 	file, err := parser.ParseFile(token.NewFileSet(), "", "package model\n"+got, parser.AllErrors)
 	if err != nil {
 		t.Fatalf("生成代码存在语法错误: %v\n%s", err, got)
@@ -305,7 +305,7 @@ func TestBuildStruct_ColumnTagValueWithSpecialChars(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cols := []Column{{Name: tc.col, Type: "text", StructFieldInfo: StructFieldInfo{Name: "F", Type: "string"}}}
-			got := buildStruct("TEntity", cols, false, "", "db", nil)
+			got := buildStruct("TEntity", cols, false, "", "db", nil, DialectMysql)
 			file, err := parser.ParseFile(token.NewFileSet(), "", "package model\n"+got, parser.AllErrors)
 			if err != nil {
 				t.Fatalf("生成代码存在语法错误: %v\n%s", err, got)
@@ -944,7 +944,7 @@ func TestBuildStruct_EmptyColumnTagName(t *testing.T) {
 		{Name: "id", Comment: "主键", StructFieldInfo: StructFieldInfo{Name: "ID", Type: "int64", JsonTagValue: "id"}},
 		{Name: "user_name", StructFieldInfo: StructFieldInfo{Name: "UserName", Type: "string"}},
 	}
-	got := buildStruct("UserInfoEntity", cols, false, "", "", nil)
+	got := buildStruct("UserInfoEntity", cols, false, "", "", nil, DialectMysql)
 	// 不生成空 tag 名（反引号后直接跟冒号的 `:"id"` 模式）
 	if strings.Contains(got, "`:\"") {
 		t.Errorf("ColumnTagName 为空时不应生成空 tag 名:\n%s", got)
@@ -1954,23 +1954,90 @@ func (d *UserDO) ToEntity() {}
 // TestAssembleDDLFragment_NullableTriState 验证 NULL 标记的三态语义：
 // true → NULL、false → NOT NULL、nil（未知）→ 整段省略。
 // nil 省略是有意为之——手工构造 Input 未设置该字段时，若缺省渲染 NOT NULL 会把可空列静默误标。
+// MySQL 的可空无默认值列走 DOC-12 归一化（DEFAULT NULL 取代 NULL 标记），故三态以 PG/SQLite 锚定，
+// 并单列 MySQL 对照。
 func TestAssembleDDLFragment_NullableTriState(t *testing.T) {
 	cases := []struct {
 		name     string
+		dialect  Dialect
 		nullable *bool
 		want     string
 	}{
-		{"未知省略标记", nil, "varchar(255)"},
-		{"可空渲染 NULL", boolPtr(true), "varchar(255) NULL"},
-		{"非空渲染 NOT NULL", boolPtr(false), "varchar(255) NOT NULL"},
+		{"未知省略标记", DialectPostgres, nil, "varchar(255)"},
+		{"可空渲染 NULL", DialectPostgres, boolPtr(true), "varchar(255) NULL"},
+		{"非空渲染 NOT NULL", DialectPostgres, boolPtr(false), "varchar(255) NOT NULL"},
+		{"SQLite 可空渲染 NULL", DialectSqlite, boolPtr(true), "varchar(255) NULL"},
+		{"MySQL 可空无默认值归一化", DialectMysql, boolPtr(true), "varchar(255) DEFAULT NULL"},
+		{"MySQL 非空仍渲染 NOT NULL", DialectMysql, boolPtr(false), "varchar(255) NOT NULL"},
+		{"MySQL 可空性未知仍省略标记", DialectMysql, nil, "varchar(255)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := assembleDDLFragment(Column{Type: "varchar(255)", Nullable: tc.nullable})
+			got := assembleDDLFragment(Column{Type: "varchar(255)", Nullable: tc.nullable}, tc.dialect)
 			if got != tc.want {
 				t.Errorf("assembleDDLFragment() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestAssembleDDLFragment_MySQLDefaultNullNormalization 锁定 DOC-12 的归一化边界（对齐 MySQL 8.4
+// SHOW CREATE TABLE 实测）：mysql + Default=nil + Nullable=true + 非生成列 + 非 TEXT/BLOB 族
+// 才输出 {Type} DEFAULT NULL，且不得输出 {Type} NULL DEFAULT NULL；
+// TEXT/BLOB 族、生成列、NOT NULL、Nullable 未知、已有默认值五类例外保持原规则。
+// DEFAULT_GENERATED 只表示默认值是表达式，不是生成列，不参与排除。
+func TestAssembleDDLFragment_MySQLDefaultNullNormalization(t *testing.T) {
+	cases := []struct {
+		name string
+		col  Column
+		want string
+	}{
+		{"int 可空无默认值", Column{Type: "int", Nullable: boolPtr(true)}, "int DEFAULT NULL"},
+		{"bigint unsigned", Column{Type: "bigint unsigned", Nullable: boolPtr(true)}, "bigint unsigned DEFAULT NULL"},
+		{"decimal 精度", Column{Type: "decimal(10,2)", Nullable: boolPtr(true)}, "decimal(10,2) DEFAULT NULL"},
+		{"json 可空", Column{Type: "json", Nullable: boolPtr(true)}, "json DEFAULT NULL"},
+		{"enum 值域", Column{Type: "enum('a','b')", Nullable: boolPtr(true)}, "enum('a','b') DEFAULT NULL"},
+		{"timestamp", Column{Type: "timestamp", Nullable: boolPtr(true)}, "timestamp DEFAULT NULL"},
+		{"bit 精度", Column{Type: "bit(8)", Nullable: boolPtr(true)}, "bit(8) DEFAULT NULL"},
+		{"DEFAULT_GENERATED 不是生成列", Column{Type: "datetime", Nullable: boolPtr(true), Extra: "DEFAULT_GENERATED"}, "datetime DEFAULT NULL"},
+		{"ON UPDATE 白名单项在 DEFAULT 之后", Column{Type: "datetime(3)", Nullable: boolPtr(true), Extra: "on update CURRENT_TIMESTAMP(3)"}, "datetime(3) DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP(3)"},
+		{"text 不补", Column{Type: "text", Nullable: boolPtr(true)}, "text NULL"},
+		{"tinytext 不补", Column{Type: "tinytext", Nullable: boolPtr(true)}, "tinytext NULL"},
+		{"mediumtext 不补", Column{Type: "mediumtext", Nullable: boolPtr(true)}, "mediumtext NULL"},
+		{"longtext 不补", Column{Type: "longtext", Nullable: boolPtr(true)}, "longtext NULL"},
+		{"blob 不补", Column{Type: "blob", Nullable: boolPtr(true)}, "blob NULL"},
+		{"tinyblob 不补", Column{Type: "tinyblob", Nullable: boolPtr(true)}, "tinyblob NULL"},
+		{"mediumblob 不补", Column{Type: "mediumblob", Nullable: boolPtr(true)}, "mediumblob NULL"},
+		{"longblob 不补", Column{Type: "longblob", Nullable: boolPtr(true)}, "longblob NULL"},
+		{"TEXT 大写不补", Column{Type: "TEXT", Nullable: boolPtr(true)}, "TEXT NULL"},
+		{"BLOB 带长度不补", Column{Type: "BLOB(10)", Nullable: boolPtr(true)}, "BLOB(10) NULL"},
+		{"虚拟生成列不补", Column{Type: "int", Nullable: boolPtr(true), Extra: "VIRTUAL GENERATED"}, "int NULL VIRTUAL GENERATED"},
+		{"存储生成列不补", Column{Type: "int", Nullable: boolPtr(true), Extra: "STORED GENERATED"}, "int NULL STORED GENERATED"},
+		{"生成列标记小写也排除", Column{Type: "int", Nullable: boolPtr(true), Extra: "virtual generated"}, "int NULL VIRTUAL GENERATED"},
+		{"NOT NULL 不补", Column{Type: "int", Nullable: boolPtr(false)}, "int NOT NULL"},
+		{"Nullable 未知不补", Column{Type: "int"}, "int"},
+		{"已有默认值不覆盖", Column{Type: "int", Nullable: boolPtr(true), Default: strPtr("0")}, "int NULL DEFAULT 0"},
+		{"空串默认值不覆盖", Column{Type: "varchar(10)", Nullable: boolPtr(true), Default: strPtr("")}, "varchar(10) NULL DEFAULT ''"},
+		{"显式 NULL 文本原样", Column{Type: "int", Nullable: boolPtr(true), Default: strPtr("NULL")}, "int NULL DEFAULT NULL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := assembleDDLFragment(tc.col, DialectMysql)
+			if got != tc.want {
+				t.Errorf("assembleDDLFragment() = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, "NULL DEFAULT NULL") && tc.col.Default == nil {
+				t.Errorf("归一化不得输出 NULL DEFAULT NULL 形态: %q", got)
+			}
+		})
+	}
+
+	// 同一列在 PG/SQLite 下不归一化：显式 DEFAULT NULL 在那两方言是非 nil 的元数据文本
+	for _, d := range []Dialect{DialectPostgres, DialectSqlite} {
+		col := Column{Type: "int", Nullable: boolPtr(true)}
+		if got := assembleDDLFragment(col, d); got != "int NULL" {
+			t.Errorf("dialect=%s: assembleDDLFragment() = %q, want %q", d, got, "int NULL")
+		}
 	}
 }
 
@@ -1992,7 +2059,7 @@ func TestAssembleDDLFragment_Default(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := assembleDDLFragment(tc.col); got != tc.want {
+			if got := assembleDDLFragment(tc.col, DialectMysql); got != tc.want {
 				t.Errorf("assembleDDLFragment() = %q, want %q", got, tc.want)
 			}
 		})
@@ -2026,7 +2093,7 @@ func TestAssembleDDLFragment_ExtraWhiteList(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			col := Column{Type: tc.typ, Nullable: boolPtr(false), Extra: tc.extra}
-			if got := assembleDDLFragment(col); got != tc.want {
+			if got := assembleDDLFragment(col, DialectMysql); got != tc.want {
 				t.Errorf("assembleDDLFragment() = %q, want %q", got, tc.want)
 			}
 		})
@@ -2038,7 +2105,7 @@ func TestAssembleDDLFragment_ExtraWhiteList(t *testing.T) {
 func TestAssembleDDLFragment_TypePreservedVerbatim(t *testing.T) {
 	col := Column{Type: "enum('pending','paid')", Nullable: boolPtr(false), Extra: "auto_increment"}
 	want := "enum('pending','paid') NOT NULL AUTO_INCREMENT"
-	if got := assembleDDLFragment(col); got != want {
+	if got := assembleDDLFragment(col, DialectMysql); got != want {
 		t.Errorf("assembleDDLFragment() = %q, want %q", got, want)
 	}
 }
@@ -2167,7 +2234,7 @@ func TestSanitizeCommentLine(t *testing.T) {
 // doc 注释被净化为单行，不再生成裸行（裸行会让落盘语法自校验报错且根因难定位）。
 func TestBuildStruct_TableCommentNewlineRegression(t *testing.T) {
 	cols := []Column{{Name: "id", StructFieldInfo: StructFieldInfo{Name: "ID", Type: "int64"}}}
-	got := buildStruct("TEntity", cols, false, "订单表\n第二行\r\n第三行", "db", nil)
+	got := buildStruct("TEntity", cols, false, "订单表\n第二行\r\n第三行", "db", nil, DialectMysql)
 	if !strings.HasPrefix(got, "// 订单表 第二行 第三行\ntype TEntity struct {") {
 		t.Errorf("TableComment 换行应净化为空格并保持单行注释:\n%s", got)
 	}
@@ -2182,7 +2249,7 @@ func TestBuildStruct_TableCommentNewlineRegression(t *testing.T) {
 func TestBuildStruct_DocCommentQuotesSurviveGofmt(t *testing.T) {
 	cols := []Column{{Name: "id", StructFieldInfo: StructFieldInfo{Name: "ID", Type: "int64"}}}
 	indexes := []IndexInfo{{Name: "idx_''a", Columns: []string{"lower(''x'')"}}}
-	got := buildStruct("TEntity", cols, false, "默认值为'' 或 ``x``", "db", indexes)
+	got := buildStruct("TEntity", cols, false, "默认值为'' 或 ``x``", "db", indexes, DialectMysql)
 	formatted, err := format.Source([]byte("package model\n\n" + got + "\n"))
 	if err != nil {
 		t.Fatalf("产物无法通过 gofmt: %v\n%s", err, got)
@@ -2287,7 +2354,7 @@ func TestBuildStruct_CompositePrimaryKey(t *testing.T) {
 		{Name: "role_id", Type: "bigint", Nullable: boolPtr(false), PrimaryKey: true, StructFieldInfo: StructFieldInfo{Name: "RoleID", Type: "int64"}},
 		{Name: "granted_at", Type: "datetime", Nullable: boolPtr(false), StructFieldInfo: StructFieldInfo{Name: "GrantedAt", Type: "time.Time"}},
 	}
-	got := buildStruct("UserRoleEntity", cols, false, "", "db", nil)
+	got := buildStruct("UserRoleEntity", cols, false, "", "db", nil, DialectMysql)
 	if n := strings.Count(got, `primary_key:"true"`); n != 2 {
 		t.Errorf("联合主键应标记两列，实际标记 %d 处:\n%s", n, got)
 	}
@@ -2304,7 +2371,7 @@ func TestBuildStruct_CompositePrimaryKey(t *testing.T) {
 // 结构体为空但索引块照常渲染（数据驱动，两者各自独立），且产物可被 go/parser 解析。
 func TestBuildStruct_EmptyColumnsWithIndexes(t *testing.T) {
 	indexes := []IndexInfo{{Name: "PRIMARY", Columns: []string{"id"}, Unique: true, Primary: true}}
-	got := buildStruct("EmptyEntity", nil, false, "空表", "db", indexes)
+	got := buildStruct("EmptyEntity", nil, false, "空表", "db", indexes, DialectMysql)
 	want := "// 空表\n//\n// 索引:\n//   - PRIMARY KEY (id)\ntype EmptyEntity struct {\n}"
 	if got != want {
 		t.Errorf("空列 + 非空索引的产物错误\ngot:  %q\nwant: %q", got, want)
@@ -2334,7 +2401,7 @@ func TestBuildIndexCommentBlock_SymbolOnlyName(t *testing.T) {
 			t.Errorf("索引块第 %d 行错误\ngot:  %q\nwant: %q", i+1, got[i], want[i])
 		}
 	}
-	structCode := buildStruct("TEntity", []Column{{Name: "a", Type: "text", StructFieldInfo: StructFieldInfo{Name: "A", Type: "string"}}}, false, "T 表", "db", []IndexInfo{{Name: "-|-", Columns: []string{"a"}}})
+	structCode := buildStruct("TEntity", []Column{{Name: "a", Type: "text", StructFieldInfo: StructFieldInfo{Name: "A", Type: "string"}}}, false, "T 表", "db", []IndexInfo{{Name: "-|-", Columns: []string{"a"}}}, DialectMysql)
 	if _, err := parser.ParseFile(token.NewFileSet(), "", "package model\n"+structCode, parser.AllErrors); err != nil {
 		t.Errorf("含符号索引名的产物应可解析: %v\n%s", err, structCode)
 	}
@@ -2561,7 +2628,8 @@ func fuzzExtraFragmentExpectations() map[string]string {
 }
 
 // FuzzAssembleDDLFragment 校验类 DDL 片段与 tag 净化：
-// 独立参考模型推导 NULL/NOT NULL、DEFAULT（空串为 ”）与 EXTRA 白名单/顺序/精度；
+// 独立参考模型推导 NULL/NOT NULL、DEFAULT（空串为 ”）与 EXTRA 白名单/顺序/精度，
+// 并按 dialectIdx 覆盖三方言（mysql 走 DOC-12 的 DEFAULT NULL 归一化）；
 // EXTRA 另用独立字面量期望表锚定白名单语义；再经 buildStruct + go/parser +
 // reflect.StructTag 验证 tag 值完整还原（含反引号时使用解释型字符串字面量）。
 // 普通 go test 只运行种子；探索命令：
@@ -2586,16 +2654,23 @@ func FuzzAssembleDDLFragment(f *testing.F) {
 		{"text", "", "", "a`b\nc\"d\\e", 0, false},
 		{"text", "", "", "", 1, false},
 		{"text", "", "", "", 2, false},
+		{"int", "", "", "", 1, false},
+		{"longblob", "", "", "", 1, false},
+		{"int", "", "STORED GENERATED", "", 1, false},
 	}
+	// 每个种子跑三种方言：dialectIdx%3 == 0 为 mysql（DOC-12 归一化只在该方言生效）
 	for _, s := range seeds {
-		f.Add(s.colType, s.defaultText, s.extra, s.comment, s.nullableIdx, s.defaultSet)
+		for d := uint8(0); d < 3; d++ {
+			f.Add(s.colType, s.defaultText, s.extra, s.comment, s.nullableIdx, s.defaultSet, d)
+		}
 	}
 	extraRefs := fuzzExtraFragmentExpectations()
 	for extra := range extraRefs {
-		f.Add("text", "", extra, "", uint8(0), false)
+		f.Add("text", "", extra, "", uint8(0), false, uint8(0))
 	}
 
-	f.Fuzz(func(t *testing.T, colType, defaultText, extra, comment string, nullableIdx uint8, defaultSet bool) {
+	f.Fuzz(func(t *testing.T, colType, defaultText, extra, comment string, nullableIdx uint8, defaultSet bool, dialectIdx uint8) {
+		dialect := []Dialect{DialectMysql, DialectPostgres, DialectSqlite}[dialectIdx%3]
 		if len(colType) > 1<<10 || len(defaultText) > 1<<10 || len(extra) > 1<<10 || len(comment) > 1<<10 {
 			return
 		}
@@ -2623,21 +2698,21 @@ func FuzzAssembleDDLFragment(f *testing.F) {
 			StructFieldInfo: StructFieldInfo{Name: "F", Type: "string"},
 		}
 
-		got := assembleDDLFragment(column)
+		got := assembleDDLFragment(column, dialect)
 		if wantExtra, ok := extraRefs[extra]; ok {
 			wantFragment := strings.TrimSpace("v " + wantExtra)
-			if refGot := assembleDDLFragment(Column{Type: "v", Extra: extra}); refGot != wantFragment {
+			if refGot := assembleDDLFragment(Column{Type: "v", Extra: extra}, dialect); refGot != wantFragment {
 				t.Fatalf("extra=%q: assembleDDLFragment=%q, want %q", extra, refGot, wantFragment)
 			}
 		}
-		if want := fuzzExpectedDDLFragment(column); got != want {
+		if want := fuzzExpectedDDLFragment(column, dialect); got != want {
 			t.Fatalf("type=%q nullable=%v default=%v extra=%q\ngot:  %q\nwant: %q", colType, nullable, defaultSet, extra, got, want)
 		}
-		if again := assembleDDLFragment(column); again != got {
+		if again := assembleDDLFragment(column, dialect); again != got {
 			t.Fatalf("assembleDDLFragment not deterministic: %q -> %q", got, again)
 		}
 
-		source := "package model\n" + buildStruct("TEntity", []Column{column}, false, "", "db", nil)
+		source := "package model\n" + buildStruct("TEntity", []Column{column}, false, "", "db", nil, dialect)
 		file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.AllErrors)
 		if err != nil {
 			t.Fatalf("generated struct syntax error: %v\n%s", err, source)
@@ -2657,22 +2732,44 @@ func FuzzAssembleDDLFragment(f *testing.F) {
 	})
 }
 
-// fuzzExpectedDDLFragment 独立实现 assembleDDLFragment 的文档规则。
-func fuzzExpectedDDLFragment(col Column) string {
+// fuzzExpectedDDLFragment 独立实现 assembleDDLFragment 的文档规则，
+// 含 DOC-12 的 MySQL 归一化：可空、无默认值、非 TEXT/BLOB 族、非生成列时输出 DEFAULT NULL 取代 NULL。
+func fuzzExpectedDDLFragment(col Column, dialect Dialect) string {
 	parts := []string{col.Type}
-	if col.Nullable != nil {
-		if *col.Nullable {
-			parts = append(parts, "NULL")
-		} else {
-			parts = append(parts, "NOT NULL")
+	normalized := false
+	if dialect == DialectMysql && col.Default == nil && col.Nullable != nil && *col.Nullable {
+		base := strings.ToLower(strings.TrimSpace(col.Type))
+		if i := strings.IndexByte(base, '('); i >= 0 {
+			base = base[:i]
 		}
+		textBlob := false
+		for _, name := range []string{"tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob"} {
+			if base == name {
+				textBlob = true
+				break
+			}
+		}
+		lowerExtra := strings.ToLower(col.Extra)
+		generated := strings.Contains(lowerExtra, "virtual generated") || strings.Contains(lowerExtra, "stored generated")
+		normalized = !textBlob && !generated
 	}
-	if col.Default != nil {
-		value := *col.Default
-		if value == "" {
-			value = "''"
+	if normalized {
+		parts = append(parts, "DEFAULT NULL")
+	} else {
+		if col.Nullable != nil {
+			if *col.Nullable {
+				parts = append(parts, "NULL")
+			} else {
+				parts = append(parts, "NOT NULL")
+			}
 		}
-		parts = append(parts, "DEFAULT "+value)
+		if col.Default != nil {
+			value := *col.Default
+			if value == "" {
+				value = "''"
+			}
+			parts = append(parts, "DEFAULT "+value)
+		}
 	}
 	parts = append(parts, fuzzExpectedDDLExtra(col.Extra)...)
 	return strings.Join(parts, " ")

@@ -248,6 +248,47 @@ func fuzzColumnTypeRefs() map[Dialect]map[string]fuzzColumnTypeRef {
 	}
 }
 
+// TestColumnTypeMappingKeySet 双向锁死三方言映射表与独立期望表的键集一致：
+// 实现映射新增键而独立期望表未收录、独立期望表的键在实现中被删除，两种单侧漂移都必须失败。
+// 独立期望键取 fuzzColumnTypeRefs 中 want 非空的条目的 normalized 字段
+// （want 为空的是未知类型/畸形输入，不属于映射键）；同时逐键比较 Go 类型，
+// 使映射值漂移在普通 go test（不跑 fuzz 探索）时也能被发现。
+func TestColumnTypeMappingKeySet(t *testing.T) {
+	for _, dialect := range []Dialect{DialectMysql, DialectPostgres, DialectSqlite} {
+		t.Run(string(dialect), func(t *testing.T) {
+			impl := makeColumnTypeToGoTypeMap(dialect)
+			want := make(map[string]string)
+			for input, ref := range fuzzColumnTypeRefs()[dialect] {
+				if ref.want == "" {
+					continue
+				}
+				if prev, ok := want[ref.normalized]; ok && prev != ref.want {
+					t.Fatalf("独立期望表自身矛盾：输入 %q 归一化为 %q，Go 类型 %q 与已登记的 %q 冲突", input, ref.normalized, ref.want, prev)
+				}
+				want[ref.normalized] = ref.want
+			}
+			if len(impl) != len(want) {
+				t.Errorf("dialect=%s 映射键数不一致：实现 %d，独立期望 %d", dialect, len(impl), len(want))
+			}
+			for key, gotType := range impl {
+				wantType, ok := want[key]
+				if !ok {
+					t.Errorf("dialect=%s 实现映射多出键 %q（独立期望表未收录）", dialect, key)
+					continue
+				}
+				if gotType != wantType {
+					t.Errorf("dialect=%s 键 %q 的 Go 类型：实现 %q，独立期望 %q", dialect, key, gotType, wantType)
+				}
+			}
+			for key := range want {
+				if _, ok := impl[key]; !ok {
+					t.Errorf("dialect=%s 独立期望表的键 %q 在实现映射中缺失", dialect, key)
+				}
+			}
+		})
+	}
+}
+
 // FuzzColumnTypeToGoType 校验归一化与映射的确定性、幂等性和独立期望表覆盖：
 // 任意类型字符串归一化后不得含括号/首尾空白、保持小写，二次归一化不变；
 // 命中独立期望表的输入必须得到精确的归一化结果与 Go 类型；

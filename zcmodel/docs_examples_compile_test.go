@@ -153,7 +153,7 @@ func TestDocExamples_ManualInput(t *testing.T) {
 		"//   - PRIMARY KEY (id)",
 		"//   - UNIQUE KEY uk_order_no (order_no)",
 		"`json:\"id\" db:\"id\" primary_key:\"true\" ddl:\"bigint unsigned NOT NULL AUTO_INCREMENT\" description:\"主键\"`",
-		"`json:\"remark\" db:\"remark\" ddl:\"varchar(255) NULL\" description:\"备注\"`",
+		"`json:\"remark\" db:\"remark\" ddl:\"varchar(255) DEFAULT NULL\" description:\"备注\"`",
 		"`json:\"createdAt\" db:\"created_at\" ddl:\"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP\" description:\"创建时间\"`",
 	} {
 		if !strings.Contains(got, want) {

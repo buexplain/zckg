@@ -22,7 +22,7 @@
 | 段 | 取值规则 |
 |---|---|
 | `Type` | `Column.Type` 方言原样，不归一化（保留 `unsigned`、`enum` 值域、长度/精度等） |
-| NULL 标记 | `Nullable` 为 `*bool`：`true` → `NULL`、`false` → `NOT NULL`、`nil`（未知）→ **整段省略**。已知值一律显式书写，不模拟各方言 `SHOW CREATE` 的省略习惯；未知时省略而非假定 `NOT NULL`，避免误标可空列 |
+| NULL 标记 | `Nullable` 为 `*bool`：`true` → `NULL`、`false` → `NOT NULL`、`nil`（未知）→ **整段省略**。已知值一律显式书写，不模拟各方言 `SHOW CREATE` 的省略习惯；未知时省略而非假定 `NOT NULL`，避免误标可空列。**MySQL 例外**见下方「MySQL 的 DEFAULT NULL 归一化」 |
 | DEFAULT | `Default` 非 `nil` 时追加（判定只看指针不看值）；值为空串时渲染为 `DEFAULT ''`（MySQL 元数据对空串默认值给出裸空串，补一对单引号还原为合法的字符串字面量）；其余值方言原样：MySQL 裸值（`pending`）、PostgreSQL 表达式（`'pending'::character varying`、`nextval(...)`）、SQLite 带引号字面量 |
 | EXTRA | 仅 MySQL：`Column.Extra` 透传 information_schema 的 `EXTRA`，按白名单过滤并以大写形态输出，顺序固定为 `AUTO_INCREMENT` → `ON UPDATE CURRENT_TIMESTAMP` → `VIRTUAL GENERATED` → `STORED GENERATED`。`ON UPDATE CURRENT_TIMESTAMP` 保留紧随其后的 `(n)` 精度（MySQL 对 `datetime(3)` 等列给出 `on update CURRENT_TIMESTAMP(3)`，渲染为 `ON UPDATE CURRENT_TIMESTAMP(3)`；括号内非纯数字时不追加）。`DEFAULT_GENERATED` 属噪音（默认值已由 DEFAULT 段呈现）被过滤；`VIRTUAL/STORED GENERATED` 必须保留——该列不可写，片段是 DO 侧唯一能提示这一点的位置（EXTRA 不含生成表达式本身，完整表达式仍需回查 DDL） |
 
@@ -31,11 +31,36 @@
 - 元数据是**生成时刻的快照**，表结构变更后未重新生成即过期；`ddl` 只呈现单个列定义片段，不含索引与约束（索引见索引块，约束请回查建表语句）；
 - 各段的值形态因方言而异（裸值 / 带引号字面量 / 带 cast 表达式），这是「方言原样」决策的自然结果，不抹平方言与版本差异；
 - **MySQL 裸值默认值的数字形态有歧义**：`varchar(10) DEFAULT '0'` 在元数据里是裸值 `0`，片段渲染为 `DEFAULT 0`（读起来像数值默认值）；列类型紧邻其前可消除歧义，如需精确语义请回查建表语句；
-- **显式 `DEFAULT NULL` 的呈现因方言而异**：MySQL 元数据与「无默认值」不可区分，片段不含 DEFAULT 段；PostgreSQL 给出表达式 `NULL::character varying`、SQLite 给出字面量 `NULL`，二者都会如实渲染出 DEFAULT 段（判定只看指针，不做特殊抹平）；
+- **MySQL 的「无默认值」与「显式 `DEFAULT NULL`」在元数据中不可区分**（`information_schema.COLUMNS.COLUMN_DEFAULT` 同为 SQL NULL，`SHOW CREATE TABLE` 也一律打印 `DEFAULT NULL`）；zcmodel 按 MySQL 的有效默认语义归一化，见下节。PostgreSQL 给出表达式 `NULL::character varying`、SQLite 给出字面量 `NULL`，二者都会如实渲染出 DEFAULT 段（判定只看指针，不做特殊抹平）；
 - MySQL 版本间差异（如 8.0.13+ 才支持表达式默认值）未逐一验证（测试基准为 MySQL 8.4）；
 - SQLite 的 `INTEGER PRIMARY KEY` 在 `table_info` 中 `notnull=0`，会渲染为 `INTEGER NULL`——该列实为 rowid 别名、不可能为 NULL，属元数据固有局限，不做特判修正。
 
 > 实现：`build.go` `assembleDDLFragment`、`formatDDLDefault`、`ddLExtraParts`、`precisionSuffix`；测试：`TestAssembleDDLFragment_NullableTriState`、`TestAssembleDDLFragment_Default`、`TestAssembleDDLFragment_ExtraWhiteList`、`TestAssembleDDLFragment_TypePreservedVerbatim`。
+
+### MySQL 的 DEFAULT NULL 归一化
+
+MySQL 的 `COLUMN_DEFAULT` 为 SQL NULL 时同时覆盖「列没有默认值」与「列显式 `DEFAULT NULL`」，`SHOW CREATE TABLE` 对两者也一律打印 `{type} DEFAULT NULL`——元数据层面无法区分。可空标量列的**有效默认值就是 NULL**，因此 `Dialect` 为 `mysql` 时按下表归一化，形态与 `SHOW CREATE TABLE` 对齐：
+
+| 条件（全部满足） | 输出 |
+|---|---|
+| `Dialect == mysql`、`Default == nil`、`Nullable != nil && *Nullable == true`、非生成列、类型不属于 `TEXT`/`BLOB` 族 | `{Type} DEFAULT NULL`（用 `DEFAULT NULL` **取代** `NULL` 标记，不输出 `{Type} NULL DEFAULT NULL`） |
+
+四类例外保持原规则：
+
+| 例外 | 原因与输出 |
+|---|---|
+| `NOT NULL`（`Nullable == false`） | 不可空列没有隐式 NULL 默认值，仍输出 `{Type} NOT NULL` |
+| `Nullable == nil`（未知） | 手工构造 Input 未提供可空性，整段省略，不臆测 |
+| `TEXT`/`BLOB` 族（`tinytext`/`text`/`mediumtext`/`longtext`/`tinyblob`/`blob`/`mediumblob`/`longblob`，忽略大小写与长度后缀） | MySQL 不接受这些类型的默认值，`SHOW CREATE` 只打印类型名，输出 `{Type} NULL` |
+| 生成列（`Extra` 含 `VIRTUAL GENERATED`/`STORED GENERATED`） | 值由表达式计算，没有默认值，输出 `{Type} NULL VIRTUAL GENERATED` 等 |
+
+`Default` 非 `nil` 时一律走原 DEFAULT 段规则，不被归一化覆盖；`DEFAULT_GENERATED` 只表示默认值是表达式，**不是**生成列标记，不参与排除。`json`/`geometry`/`varbinary`/`enum`/`set`/`decimal`/`bit`/`year` 等可空列在 MySQL 8.4 实测中同样打印 `DEFAULT NULL`，因此都在归一化范围内。
+
+其它方言不做该归一化：PostgreSQL/SQLite 的显式 `DEFAULT NULL` 是非 `nil` 的元数据文本，能如实区分。
+
+**与 `SHOW CREATE` 的已知偏离**：`TIMESTAMP NULL`（显式声明可空、无默认值）在 MySQL 8.4 的 `SHOW CREATE TABLE` 中打印 `timestamp NULL DEFAULT NULL`，两个标记都在；归一化按统一规则用 `DEFAULT NULL` **取代** `NULL`，输出 `timestamp DEFAULT NULL`。元数据无法区分该列是否显式写了 `NULL`（`TIMESTAMP` 与 `TIMESTAMP NULL` 的 `IS_NULLABLE` 同为 `YES`），因此不为它特判，语义等价、形态少一个冗余标记。该偏离由 `TestInteg_MySQL_DefaultNullShowCreate` 显式锁死。
+
+> 实现：`build.go` `assembleDDLFragment`、`isMySQLTextBlobType`、`hasGeneratedColumnExtra`；测试：`TestAssembleDDLFragment_MySQLDefaultNullNormalization`、`TestAssembleDDLFragment_NullableTriState`、`FuzzAssembleDDLFragment`（三方言差分）、`TestInteg_MySQL_DefaultNullShowCreate`（真实 MySQL `SHOW CREATE TABLE` 对照）。
 
 ## 索引块
 

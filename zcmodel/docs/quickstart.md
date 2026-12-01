@@ -58,7 +58,7 @@ type UserOrderEntity struct {
 	ID        int64     `json:"id" db:"id" primary_key:"true" ddl:"bigint unsigned NOT NULL AUTO_INCREMENT" description:"主键"`
 	OrderNo   string    `json:"orderNo" db:"order_no" ddl:"varchar(64) NOT NULL" description:"订单号"`
 	Amount    float64   `json:"amount" db:"amount" ddl:"decimal(10,2) NOT NULL DEFAULT 0.00"`
-	Remark    string    `json:"remark" db:"remark" ddl:"varchar(255) NULL" description:"备注"`
+	Remark    string    `json:"remark" db:"remark" ddl:"varchar(255) DEFAULT NULL" description:"备注"`
 	CreatedAt time.Time `json:"createdAt" db:"created_at" ddl:"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP" description:"创建时间"`
 }
 ```

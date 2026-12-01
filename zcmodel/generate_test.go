@@ -1790,7 +1790,7 @@ func fuzzAssertGeneratedStruct(t *testing.T, file *ast.File, name string, column
 			t.Fatalf("%s field %q unexpectedly has primary_key tag", name, fieldName)
 		}
 		if column.Type != "" {
-			want := assembleDDLFragment(*column)
+			want := assembleDDLFragment(*column, dialect)
 			if got, ok := tag.Lookup("ddl"); !ok || got != want {
 				t.Fatalf("%s field %q ddl tag = (%q,%v), want %q", name, fieldName, got, ok, want)
 			}

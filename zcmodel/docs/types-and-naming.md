@@ -46,9 +46,9 @@
 | real / double / double precision / float / numeric / decimal | `float64` | date / datetime / timestamp | `time.Time` |
 | boolean / bool | `bool` | blob | `[]byte` |
 
-三张表的键数量分别为 MySQL 32、PostgreSQL 36、SQLite 30（与源码映射表逐键一致，测试会校验键集）。
+三张表的键数量分别为 MySQL 32、PostgreSQL 36、SQLite 30（与源码映射表逐键一致）。`TestColumnTypeMappingKeySet` 对三方言做**双向**键集相等断言（实现多出键、独立期望表多出键都失败），并逐键比较 Go 类型；独立期望来自 `fuzzColumnTypeRefs`，与实现不同源。
 
-> 实现：`columnTypeToGoType.go` `normalizeColumnType`、`makeColumnTypeToGoTypeMap`、`formatStructFieldType`；测试：`TestNormalizeColumnType`、`TestNormalizeColumnTypeMatchesMap`、`TestFormatStructFieldType`、三方言集成测试。
+> 实现：`columnTypeToGoType.go` `normalizeColumnType`、`makeColumnTypeToGoTypeMap`、`formatStructFieldType`；测试：`TestNormalizeColumnType`、`TestNormalizeColumnTypeMatchesMap`、`TestColumnTypeMappingKeySet`、`TestFormatStructFieldType`、三方言集成测试。
 
 ### 已知边界
 

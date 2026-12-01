@@ -135,8 +135,8 @@ func Generate(input Input) error {
 	entityComment := fmt.Sprintf("%s %s %sentity结构体，常用于数据库读取操作。", entityName, qualifiedName, tableComment)
 	doComment := fmt.Sprintf("%s %s %sdo结构体，常用于数据库写入操作。", doName, qualifiedName, tableComment)
 
-	entityStruct := buildStruct(entityName, columns, false, entityComment, input.ColumnTagName, input.Indexes)
-	doStruct := buildStruct(doName, columns, true, doComment, input.ColumnTagName, input.Indexes)
+	entityStruct := buildStruct(entityName, columns, false, entityComment, input.ColumnTagName, input.Indexes, input.Dialect)
+	doStruct := buildStruct(doName, columns, true, doComment, input.ColumnTagName, input.Indexes, input.Dialect)
 	toDOMethod := buildToDOMethod(entityName, doName, columns)
 	toEntityMethod := buildToEntityMethod(entityName, doName, columns)
 

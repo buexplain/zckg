@@ -133,21 +133,54 @@ var ddlExtraWhiteList = []struct {
 	{"stored generated", "STORED GENERATED", false},
 }
 
+// mysqlTextBlobTypes 是 MySQL 不接受默认值的 TEXT/BLOB 族类型：
+// SHOW CREATE TABLE 对它们只输出类型名，不补 DEFAULT NULL。
+var mysqlTextBlobTypes = map[string]bool{
+	"tinytext": true, "text": true, "mediumtext": true, "longtext": true,
+	"tinyblob": true, "blob": true, "mediumblob": true, "longblob": true,
+}
+
+// isMySQLTextBlobType 判定类型是否属于 TEXT/BLOB 族：取括号前的基名，忽略大小写与首尾空白。
+func isMySQLTextBlobType(typ string) bool {
+	base := typ
+	if i := strings.IndexByte(base, '('); i >= 0 {
+		base = base[:i]
+	}
+	return mysqlTextBlobTypes[strings.ToLower(strings.TrimSpace(base))]
+}
+
+// hasGeneratedColumnExtra 判定 EXTRA 是否标记生成列（VIRTUAL/STORED GENERATED）。
+// 不能用「含 generated」判定——DEFAULT_GENERATED 只表示默认值是表达式，不是生成列。
+func hasGeneratedColumnExtra(extra string) bool {
+	lower := strings.ToLower(extra)
+	return strings.Contains(lower, "virtual generated") || strings.Contains(lower, "stored generated")
+}
+
 // assembleDDLFragment 组装字段的类 DDL 列定义片段：{Type} [{NULL|NOT NULL}] [DEFAULT 值] [EXTRA 白名单项]。
 // Type 与 Default 取方言元数据原样，NULL 标记为显式书写（Nullable 为 nil 表示未知，整段省略，
 // 避免手动构造 Input 时把可空列误标为 NOT NULL），EXTRA 仅保留白名单项。
+//
+// MySQL 例外（DOC-12）：information_schema 的 COLUMN_DEFAULT 为 NULL 时无法区分「无默认值」与
+// 「显式 DEFAULT NULL」，而可空标量列的有效默认值就是 NULL。因此 Dialect 为 mysql、Default 为 nil、
+// Nullable 为 true、非生成列、非 TEXT/BLOB 族时，按 SHOW CREATE TABLE 的形态输出 {Type} DEFAULT NULL，
+// 用 DEFAULT NULL 取代 NULL 标记（不输出 {Type} NULL DEFAULT NULL）。
 // 返回未转义的原始文本，写入 tag 前由调用方经 formatStructTag 统一转义。
-func assembleDDLFragment(col Column) string {
+func assembleDDLFragment(col Column, dialect Dialect) string {
 	parts := []string{col.Type}
-	if col.Nullable != nil {
-		if *col.Nullable {
-			parts = append(parts, "NULL")
-		} else {
-			parts = append(parts, "NOT NULL")
+	if dialect == DialectMysql && col.Default == nil && col.Nullable != nil && *col.Nullable &&
+		!isMySQLTextBlobType(col.Type) && !hasGeneratedColumnExtra(col.Extra) {
+		parts = append(parts, "DEFAULT NULL")
+	} else {
+		if col.Nullable != nil {
+			if *col.Nullable {
+				parts = append(parts, "NULL")
+			} else {
+				parts = append(parts, "NOT NULL")
+			}
 		}
-	}
-	if col.Default != nil {
-		parts = append(parts, "DEFAULT "+formatDDLDefault(*col.Default))
+		if col.Default != nil {
+			parts = append(parts, "DEFAULT "+formatDDLDefault(*col.Default))
+		}
 	}
 	parts = append(parts, ddLExtraParts(col.Extra)...)
 	return strings.Join(parts, " ")
@@ -266,7 +299,8 @@ func buildIndexCommentBlock(indexes []IndexInfo) []string {
 // columnTagName 指定结构体字段的 tag 名称（如 "column"、"db" 等），为空时不生成列名 tag，避免产生空 tag 名 `:"colname"`。
 // json、列映射、ddl、description 的 tag 值由 formatStructTag 统一转义；含引号、反斜杠、换行或
 // 反引号的列名也能经反射完整还原（含反引号时整个 tag 使用解释型字符串字面量）。
-func buildStruct(name string, columns []Column, useAny bool, comment string, columnTagName string, indexes []IndexInfo) string {
+// dialect 决定 ddl 片段的方言归一化（mysql 的可空无默认值列渲染 DEFAULT NULL，见 assembleDDLFragment）。
+func buildStruct(name string, columns []Column, useAny bool, comment string, columnTagName string, indexes []IndexInfo, dialect Dialect) string {
 	// 计算字段名和类型的最大宽度，用于对齐
 	maxNameLen, maxTypeLen := 0, 0
 	for _, col := range columns {
@@ -305,7 +339,7 @@ func buildStruct(name string, columns []Column, useAny bool, comment string, col
 			tagParts = append(tagParts, structTagPart{"primary_key", "true"})
 		}
 		if col.Type != "" {
-			tagParts = append(tagParts, structTagPart{"ddl", assembleDDLFragment(col)})
+			tagParts = append(tagParts, structTagPart{"ddl", assembleDDLFragment(col, dialect)})
 		}
 		if col.Comment != "" {
 			tagParts = append(tagParts, structTagPart{"description", col.Comment})
