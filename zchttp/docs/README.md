@@ -130,10 +130,11 @@ ServeHTTP
 - handler 签名固定为 `func(ctx context.Context, req Req) (Res, error)`；注册期校验失败即 panic。
 - 路由优先级：静态段 > 参数段 > 通配尾段；绑定优先级：path > body > query。
 - query/body 一旦参与绑定就严格：语法错误或已知字段转换失败返回 400。
-- 没有可绑定字段的来源不解析、不校验；没有 body 可绑定字段时不读取 body。
-- Form 链绑定名重复、JSON 名重复在注册期 panic。
+- 没有可绑定字段的来源不解析、不校验；没有 body 可绑定字段时不读取 body（`chan`/`func`、文件字段、`json:"-"` 排除的字段与匿名父嵌入都不算 JSON 可绑定）。
+- Form 链绑定名重复、JSON 名重复、`ignore:"true"` 与 `nonzero:"true"` 同字段并存，都在注册期 panic。
+- 文件只能来自 multipart：JSON 请求体里的文件键（含嵌套/容器元素）解码后清零，请求侧 JSON schema 不输出文件属性。
 - 中间件链的 `next` 每层只能调用一次；重复调用返回 `ErrNextCalledMultipleTimes`。
-- 默认 JSON 响应由 `encoding/json` 生成；默认错误 500、校验/绑定失败 400、未命中 404。
+- 默认成功响应恒 JSON（不看 `WantHtml`）；默认错误 500、校验/绑定失败 400、未命中 404，这四条失败路径按 `WantHtml` 选 HTML/JSON。
 - OpenAPI 请求/响应角色分开生成 schema；响应不输出请求侧约束标签。
 
 完整清单与源码/测试映射见 [reference.md](reference.md)。

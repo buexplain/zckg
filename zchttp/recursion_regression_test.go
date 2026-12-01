@@ -129,6 +129,7 @@ func newRecGenerator() *openAPIGenerator {
 		nameToType:        map[string]schemaKey{},
 		reachedViaValue:   map[reflect.Type]bool{},
 		reachedByDefaults: map[reflect.Type]bool{},
+		wrapperData:       map[string]map[string]any{},
 	}
 }
 

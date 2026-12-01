@@ -4,6 +4,7 @@ import (
 	"encoding"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"sort"
@@ -54,13 +55,14 @@ type OpenAPIInfo struct {
 
 // openAPIGenerator 承载一次生成过程中的可复用状态
 type openAPIGenerator struct {
-	schemas           map[string]any        // components/schemas
-	typeNames         map[schemaKey]string  // 已注册的类型/角色/命名规则 → schema 名，避免重复与循环递归
-	nameToType        map[string]schemaKey  // schema 名 → 注册键，用于命名去重
-	reachedViaValue   map[reflect.Type]bool // struct 类型是否被"值嵌套"路径到达（含顶层；仅请求侧）
-	reachedByDefaults map[reflect.Type]bool // struct 类型是否可被 applyDefaults 递归到达（仅请求侧）
-	currentType       reflect.Type          // 当前正在生成 schema 的 struct 类型（decorate 据此判断上下文）
-	responseWrapper   any                   // 自定义响应包装结构体样例
+	schemas           map[string]any            // components/schemas
+	typeNames         map[schemaKey]string      // 已注册的类型/角色/命名规则 → schema 名，避免重复与循环递归
+	nameToType        map[string]schemaKey      // schema 名 → 注册键，用于命名去重
+	reachedViaValue   map[reflect.Type]bool     // struct 类型是否被"值嵌套"路径到达（含顶层；仅请求侧）
+	reachedByDefaults map[reflect.Type]bool     // struct 类型是否可被 applyDefaults 递归到达（仅请求侧）
+	currentType       reflect.Type              // 当前正在生成 schema 的 struct 类型（decorate 据此判断上下文）
+	responseWrapper   any                       // 自定义响应包装结构体样例
+	wrapperData       map[string]map[string]any // 包装 schema 名 → 其 data schema，用于值/指针 Res 的包装判重
 	// jsonWire 表示当前 schema 描述的是 encoding/json 的线上形态（JSON 请求体、响应）：
 	// 此时 time_format 不生效（时间恒为 date-time）；[]byte 的请求/响应差异由 schemaRole 处理
 	// （请求恒为字节数组，响应在默认 JSON 下为 base64 字符串）。
@@ -104,6 +106,7 @@ func GenerateOpenAPI(r *Router, info OpenAPIInfo) map[string]any {
 		reachedViaValue:   map[reflect.Type]bool{},
 		reachedByDefaults: map[reflect.Type]bool{},
 		responseWrapper:   info.ResponseWrapper,
+		wrapperData:       map[string]map[string]any{},
 	}
 
 	// Pass 1：收集请求侧所有 struct 类型的嵌套上下文（值嵌套 vs 指针嵌套）。
@@ -394,7 +397,6 @@ func (g *openAPIGenerator) buildOperation(method string, entry *routeEntry, para
 		return nil
 	}
 	reqType := derefType(entry.reqType)
-	resType := derefType(entry.resType)
 
 	opMeta := entry.opMeta
 
@@ -439,7 +441,7 @@ func (g *openAPIGenerator) buildOperation(method string, entry *routeEntry, para
 		op["parameters"] = params
 	}
 
-	op["responses"] = g.buildResponses(resType)
+	op["responses"] = g.buildResponses(entry.resType)
 	return op
 }
 
@@ -612,6 +614,8 @@ func (g *openAPIGenerator) buildResponses(resType reflect.Type) map[string]any {
 // wrapResponseSchema 将 Res 结构体包装进统一的响应结构。
 // 若设置了 responseWrapper，则通过反射推导自定义包装 schema；否则使用默认 Response{data,code,message}。
 // Res 以响应角色注册：只描述序列化产物，不读取 default/nonzero/time_format 等请求侧标签。
+// 顶层 *Res 保留指针语义：handler 返回 nil 时 data 序列化为 null，故 data schema 外层加 nullable
+// （$ref 不能有兄弟键，用 allOf 承载）。值类型 Res 不可能为 null，不加。
 func (g *openAPIGenerator) wrapResponseSchema(resType reflect.Type) map[string]any {
 	rt := derefType(resType)
 	dataSchema := g.registerResponseSchema(rt)
@@ -619,12 +623,27 @@ func (g *openAPIGenerator) wrapResponseSchema(resType reflect.Type) map[string]a
 	if resName == "" {
 		resName = "AnonymousStruct"
 	}
-	// 包装层沿用文档约定的 Response_<Type>：从响应数据 schema 名去掉固定的角色后缀
-	wrapName := "Response_" + strings.TrimSuffix(resName, responseSchemaSuffix)
-	if _, ok := g.schemas[wrapName]; !ok {
-		g.schemas[wrapName] = g.buildWrapperProperties(dataSchema)
+	if resType.Kind() == reflect.Ptr {
+		dataSchema = map[string]any{"nullable": true, "allOf": []any{dataSchema}}
 	}
-	return refSchema(wrapName)
+	// 包装层沿用文档约定的 Response_<Type>：从响应数据 schema 名去掉固定的角色后缀
+	base := "Response_" + strings.TrimSuffix(resName, responseSchemaSuffix)
+	// 同一 Res 类型可能同时以值与指针形式返回，两者的 data 可空性不同，
+	// 不能共用一份包装 schema：按已登记的 data schema 判重，冲突时追加序号。
+	name := base
+	for i := 2; ; i++ {
+		prev, used := g.wrapperData[name]
+		if !used {
+			g.wrapperData[name] = dataSchema
+			g.schemas[name] = g.buildWrapperProperties(dataSchema)
+			break
+		}
+		if reflect.DeepEqual(prev, dataSchema) {
+			break
+		}
+		name = base + strconv.Itoa(i)
+	}
+	return refSchema(name)
 }
 
 func validateResponseWrapper(wrapper any) reflect.Type {
@@ -812,6 +831,11 @@ func (g *openAPIGenerator) registerStructSchema(t reflect.Type, meta structMeta,
 	} else {
 		for _, jf := range jsonFields(t) {
 			if isIgnored(jf.field) {
+				continue
+			}
+			// 请求侧文件字段只能来自 multipart，JSON 解码后会被清零，
+			// 展示它们会让调用方以为能用 JSON 传文件（响应侧照实描述序列化产物，不跳过）。
+			if role == roleRequest && isFileType(jf.field.Type) {
 				continue
 			}
 			props[jf.name] = g.typeToSchema(jf.field.Type, jf.field, 0, role)
@@ -1007,9 +1031,13 @@ func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructFiel
 			// 与普通指针不同，不附加 nullable（见 openapi.md 类型映射表）。
 			return g.decorate(map[string]any{"type": "string", "format": "binary"}, field, role)
 		}
-		inner := g.typeToSchema(t.Elem(), field, depth+1, role)
+		inner := stripFieldDecorations(g.typeToSchema(t.Elem(), field, depth+1, role))
 		if _, isRef := inner["$ref"]; isRef {
 			return g.decorate(map[string]any{"nullable": true, "allOf": []any{inner}}, field, role)
+		}
+		// 内层已是 allOf 包装（值嵌套 struct 带装饰）：合并而不是再套一层
+		if allOf, ok := inner["allOf"].([]any); ok && len(inner) == 1 {
+			return g.decorate(map[string]any{"nullable": true, "allOf": allOf}, field, role)
 		}
 		inner["nullable"] = true
 		return g.decorate(inner, field, role)
@@ -1040,7 +1068,8 @@ func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructFiel
 			// 表单/query/multipart 通过重复的十进制字节参数传递。
 			// 响应侧由默认 encoding/json 序列化为 base64 字符串。
 			if role == roleResponse {
-				return g.decorate(map[string]any{"type": "string", "format": "byte"}, field, role)
+				// nil []byte 经 encoding/json 序列化为 null（不是 ""），故可空
+				return g.decorate(map[string]any{"type": "string", "format": "byte", "nullable": true}, field, role)
 			}
 			schema := map[string]any{
 				"type": "array",
@@ -1069,9 +1098,9 @@ func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructFiel
 		return g.decorate(schema, field, role)
 	case reflect.Struct:
 		if role == roleResponse {
-			return g.decorate(g.registerResponseSchema(t), field, role)
+			return g.decorateRef(g.registerResponseSchema(t), field, role)
 		}
-		return g.decorate(g.registerRequestSchema(t, buildStructMeta(t), false), field, role)
+		return g.decorateRef(g.registerRequestSchema(t, buildStructMeta(t), false), field, role)
 	case reflect.Map:
 		valueSchema := g.containerElementSchema(t.Elem(), field, depth, role)
 		schema := map[string]any{
@@ -1133,6 +1162,30 @@ func (g *openAPIGenerator) timeSchemaForTag(format string, role schemaRole) map[
 	return map[string]any{"type": "string", "format": "date-time"}
 }
 
+// fieldDecorationKeys 是 decorate 写入的字段级装饰键。
+// $ref 不允许兄弟键（OpenAPI 3.0），因此这些键只能挂在 allOf 包装的外层。
+var fieldDecorationKeys = []string{"default", "example", "description", "deprecated"}
+
+// decorateRef 为 $ref schema 施加字段级装饰：有装饰时用 allOf 承载，
+// 无装饰时保持裸 $ref。直接把 description/example/deprecated 写成 $ref 兄弟键
+// 会让整份文档通不过 OpenAPI 3.0 校验（不是"工具忽略"那么轻）。
+func (g *openAPIGenerator) decorateRef(ref map[string]any, field reflect.StructField, role schemaRole) map[string]any {
+	decorated := g.decorate(map[string]any{"allOf": []any{ref}}, field, role)
+	if len(decorated) == 1 {
+		return ref
+	}
+	return decorated
+}
+
+// stripFieldDecorations 摘掉 schema 最外层的字段级装饰，使同一批标签只保留在
+// 指针链的最外层一处（内层副本既冗余又容易与外层不一致）。返回同一个 map。
+func stripFieldDecorations(schema map[string]any) map[string]any {
+	for _, k := range fieldDecorationKeys {
+		delete(schema, k)
+	}
+	return schema
+}
+
 // decorate 依据字段标签补充 default / example / description / deprecated（后三者为纯文档标签，两个角色都读）。
 // default 只在请求角色展示（响应由服务端产出，不存在"缺省值"语义；applyDefaults 也仅作用于 Req），
 // 且只有 parseDefaultValue 能解析的值才展示；suppressDefault 为 true（必选 path 参数）时跳过。
@@ -1146,8 +1199,8 @@ func (g *openAPIGenerator) timeSchemaForTag(format string, role schemaRole) map[
 //   - 值类型（int/string 等）：仅当所属 struct 被"值嵌套"到达时才展示 default（注册阶段可靠）
 //
 // deprecated 为纯文档标签，不查可达性，无条件写入字段自身生成的 schema 节点。
-// 嵌套 struct 的 $ref 会先经 decorate 再包装（值嵌套为 $ref 兄弟键、指针嵌套放入 allOf[0]），
-// 故同一批标签在两处各出现一份副本；渲染层忽略 $ref 副本，生效的始终是最外层键。
+// 嵌套 struct 的 $ref 不能带兄弟键，装饰由 decorateRef 挂到 allOf 外层；
+// 指针链上的内层副本由 stripFieldDecorations 摘除，同一批标签只出现在最外层一处。
 func (g *openAPIGenerator) decorate(schema map[string]any, field reflect.StructField, role schemaRole) map[string]any {
 	if field.Tag == "" {
 		return schema
@@ -1172,7 +1225,15 @@ func (g *openAPIGenerator) decorate(schema map[string]any, field reflect.StructF
 		}
 	}
 	if ex := field.Tag.Get("example"); ex != "" {
-		schema["example"] = coerceExample(schema, ex)
+		if v, ok := exampleForSchema(schema, ex); ok {
+			schema["example"] = v
+		} else {
+			slog.Warn("example tag is not a JSON object for an object schema, skipped",
+				"zckg", "zchttp",
+				"field", field.Name,
+				"example", ex,
+			)
+		}
 	}
 	if d := field.Tag.Get("description"); d != "" {
 		schema["description"] = d
@@ -1181,6 +1242,31 @@ func (g *openAPIGenerator) decorate(schema map[string]any, field reflect.StructF
 		schema["deprecated"] = true
 	}
 	return schema
+}
+
+// exampleForSchema 把 example 标签值转换为 schema 允许的 JSON 形态。
+// 对象形态（struct 的 allOf 包装、map）的 example 必须是 JSON 对象：
+// 字符串示例会让 OpenAPI 校验以 "value must be an object" 拒绝整份文档，
+// 因此解析不出对象时返回 false，由调用方跳过并告警，而不是产出非法文档。
+func exampleForSchema(schema map[string]any, raw string) (any, bool) {
+	if isObjectSchema(schema) {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
+			return nil, false
+		}
+		return obj, true
+	}
+	return coerceExample(schema, raw), true
+}
+
+// isObjectSchema 判定 schema 是否描述 JSON 对象：map 的显式 object，或 struct 的 allOf 包装
+// （裸 $ref 不会进入 decorate，decorateRef 已把装饰挂到 allOf 外层）。
+func isObjectSchema(schema map[string]any) bool {
+	if schema["type"] == "object" {
+		return true
+	}
+	_, ok := schema["allOf"]
+	return ok
 }
 
 // coerceExample 依据 schema 类型把字符串标签值转换为对应的 JSON 类型，使输出更规范

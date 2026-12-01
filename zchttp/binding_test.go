@@ -4715,3 +4715,371 @@ func FuzzBindDifferential(f *testing.F) {
 		})
 	})
 }
+
+// ======== DOC-26：文件只能来自 multipart；DOC-27：无 JSON 可绑定字段不读 body ========
+
+// TestBindBody_FileHeaderNotJSONBindable 锁死 DOC-26：*multipart.FileHeader 与
+// []*multipart.FileHeader 都不具备 JSON 来源能力。JSON 请求体里的文件键被忽略（不填元数据），
+// 嵌套结构、map/切片/数组元素里的文件字段同样被清零；只有文件字段的 Req 干脆不读 body；
+// multipart 上传与 form:"-" 文件字段的行为同时锁死。
+func TestBindBody_FileHeaderNotJSONBindable(t *testing.T) {
+	type fileOnlyReq struct {
+		File *multipart.FileHeader `json:"file"`
+	}
+	type fileAndTextReq struct {
+		Name string                `json:"name"`
+		File *multipart.FileHeader `json:"file"`
+	}
+	type fileSliceReq struct {
+		Name  string                  `json:"name"`
+		Files []*multipart.FileHeader `json:"files"`
+	}
+	type formDashFileReq struct {
+		Name string                `json:"name"`
+		File *multipart.FileHeader `form:"-" json:"file"`
+	}
+
+	t.Run("json_metadata_ignored_with_text_field", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader(`{"name":"a","file":{"filename":"x","size":1}}`))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(fileAndTextReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(fileAndTextReq{})), 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got := reqPtr.Elem().Interface().(fileAndTextReq)
+		if got.Name != "a" {
+			t.Fatalf("Name = %q, want a", got.Name)
+		}
+		if got.File != nil {
+			t.Fatalf("JSON 不得填充文件字段，实际 %+v", got.File)
+		}
+	})
+
+	t.Run("json_metadata_ignored_file_only", func(t *testing.T) {
+		body := `{"file":{"filename":"x","size":1}}`
+		r := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(fileOnlyReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(fileOnlyReq{})), 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := reqPtr.Elem().Interface().(fileOnlyReq); got.File != nil {
+			t.Fatalf("JSON 不得填充文件字段，实际 %+v", got.File)
+		}
+		assertBodyIntact(t, r, body)
+	})
+
+	t.Run("malformed_json_ignored_file_only", func(t *testing.T) {
+		body := `{"file":`
+		r := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(fileOnlyReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(fileOnlyReq{})), 32<<20, false); err != nil {
+			t.Fatalf("无 JSON 可绑定字段时畸形 body 不应报错: %v", err)
+		}
+		assertBodyIntact(t, r, body)
+	})
+
+	t.Run("json_file_slice_ignored", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader(`{"name":"a","files":[{"filename":"x"}]}`))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(fileSliceReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(fileSliceReq{})), 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := reqPtr.Elem().Interface().(fileSliceReq); len(got.Files) != 0 {
+			t.Fatalf("JSON 不得填充文件切片，实际 %+v", got.Files)
+		}
+	})
+
+	t.Run("form_dash_file_not_json_bound", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader(`{"name":"a","file":{"filename":"x"}}`))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(formDashFileReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(formDashFileReq{})), 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := reqPtr.Elem().Interface().(formDashFileReq); got.File != nil {
+			t.Fatalf("form:\"-\" 的文件字段也不得由 JSON 填充，实际 %+v", got.File)
+		}
+	})
+
+	t.Run("nested_struct_file_not_json_bound", func(t *testing.T) {
+		type nestedInner struct {
+			Note string                `json:"note"`
+			File *multipart.FileHeader `json:"file"`
+		}
+		type nestedReq struct {
+			Inner  nestedInner  `json:"inner"`
+			PInner *nestedInner `json:"pinner"`
+		}
+		body := `{"inner":{"note":"n","file":{"filename":"x"}},"pinner":{"note":"p","file":{"filename":"y"}}}`
+		r := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(nestedReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(nestedReq{})), 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got := reqPtr.Elem().Interface().(nestedReq)
+		if got.Inner.Note != "n" || got.PInner == nil || got.PInner.Note != "p" {
+			t.Fatalf("嵌套结构的普通字段应正常绑定，实际 %+v", got)
+		}
+		if got.Inner.File != nil || got.PInner.File != nil {
+			t.Fatalf("嵌套结构里的文件字段同样不得由 JSON 填充，实际 %+v / %+v", got.Inner.File, got.PInner.File)
+		}
+	})
+
+	t.Run("containers_of_file_fields", func(t *testing.T) {
+		type inner struct {
+			Note string                `json:"note"`
+			File *multipart.FileHeader `json:"file"`
+		}
+		type containerReq struct {
+			MapFile   map[string]*multipart.FileHeader `json:"mapFile"`
+			MapStruct map[string]inner                 `json:"mapStruct"`
+			Slice     []inner                          `json:"slice"`
+			Array     [2]*multipart.FileHeader         `json:"array"`
+		}
+		body := `{"mapFile":{"a":{"filename":"x"}},"mapStruct":{"b":{"note":"n","file":{"filename":"y"}}},` +
+			`"slice":[{"note":"s","file":{"filename":"z"}}],"array":[{"filename":"p"},null]}`
+		r := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(containerReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(containerReq{})), 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got := reqPtr.Elem().Interface().(containerReq)
+		if got.MapFile["a"] != nil || got.Array[0] != nil || got.Array[1] != nil {
+			t.Fatalf("map/数组里的文件字段应被清零，实际 %v / %v", got.MapFile, got.Array)
+		}
+		if got.MapStruct["b"].File != nil || got.Slice[0].File != nil {
+			t.Fatalf("map/切片元素结构里的文件字段应被清零，实际 %v / %v", got.MapStruct, got.Slice)
+		}
+		if got.MapStruct["b"].Note != "n" || got.Slice[0].Note != "s" {
+			t.Fatalf("容器元素里的普通字段应保留，实际 %v / %v", got.MapStruct, got.Slice)
+		}
+	})
+
+	t.Run("unexported_field_skipped", func(t *testing.T) {
+		type unexportedReq struct {
+			Name   string                `json:"name"`
+			File   *multipart.FileHeader `json:"file"`
+			hidden string
+		}
+		r := httptest.NewRequest(http.MethodPost, "/f", strings.NewReader(`{"name":"a","file":{"filename":"x"}}`))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(unexportedReq{}))
+		meta := buildStructMeta(reflect.TypeOf(unexportedReq{}))
+		if !meta.hasJSON || !meta.jsonHasFileField {
+			t.Fatalf("前置不符：hasJSON=%v jsonHasFileField=%v", meta.hasJSON, meta.jsonHasFileField)
+		}
+		if err := bindRequestData(r, reqPtr, meta, 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got := reqPtr.Elem().Interface().(unexportedReq)
+		if got.Name != "a" {
+			t.Fatalf("普通字段应正常绑定，实际 %+v", got)
+		}
+		if got.File != nil || got.hidden != "" {
+			t.Fatalf("文件字段应清零、未导出字段不受影响，实际 %+v", got)
+		}
+	})
+
+	t.Run("multipart_upload_still_works", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		if err := mw.WriteField("name", "a"); err != nil {
+			t.Fatalf("write field: %v", err)
+		}
+		part, err := mw.CreateFormFile("file", "x.txt")
+		if err != nil {
+			t.Fatalf("create form file: %v", err)
+		}
+		if _, err := part.Write([]byte("hello")); err != nil {
+			t.Fatalf("write part: %v", err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatalf("close writer: %v", err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/f", bytes.NewReader(buf.Bytes()))
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		reqPtr := reflect.New(reflect.TypeOf(fileAndTextReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(fileAndTextReq{})), 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got := reqPtr.Elem().Interface().(fileAndTextReq)
+		if got.File == nil || got.File.Filename != "x.txt" || got.File.Size != 5 {
+			t.Fatalf("multipart 文件应正常绑定，实际 %+v", got.File)
+		}
+		if got.Name != "a" {
+			t.Fatalf("Name = %q, want a", got.Name)
+		}
+	})
+}
+
+// TestBindBody_NoJSONBindableFieldSkipsBody 锁死 DOC-27：hasJSON 表达「实际可绑定」而非「字段可见」。
+// 仅含 chan/func 等承载不了 JSON 值的字段、或仅含 json:"-" 匿名父嵌入的 Req，
+// 完全不读取 body（畸形 JSON 也不报错、body 逐字节完好）；正常 JSON 字段仍严格解码。
+func TestBindBody_NoJSONBindableFieldSkipsBody(t *testing.T) {
+	type chanOnlyReq struct {
+		Ch chan int `json:"ch"`
+	}
+	type funcOnlyReq struct {
+		Fn func() `json:"fn"`
+	}
+	type excludedInner struct {
+		A string `json:"a"`
+	}
+	type excludedEmbeddedReq struct {
+		excludedInner `json:"-"`
+	}
+	type normalReq struct {
+		A string `json:"a"`
+	}
+
+	skipCases := []struct {
+		name string
+		typ  reflect.Type
+	}{
+		{"chan_only", reflect.TypeOf(chanOnlyReq{})},
+		{"func_only", reflect.TypeOf(funcOnlyReq{})},
+		{"json_dash_anonymous_parent", reflect.TypeOf(excludedEmbeddedReq{})},
+	}
+	for _, tc := range skipCases {
+		for _, body := range []string{`{"ch":1,"a":"x","fn":2}`, `{"a":`, `not json at all`} {
+			t.Run(tc.name+"/"+body, func(t *testing.T) {
+				r := httptest.NewRequest(http.MethodPost, "/s", strings.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				reqPtr := reflect.New(tc.typ)
+				if err := bindRequestData(r, reqPtr, buildStructMeta(tc.typ), 32<<20, false); err != nil {
+					t.Fatalf("无 JSON 可绑定字段时不应解码 body: %v", err)
+				}
+				assertBodyIntact(t, r, body)
+			})
+		}
+	}
+
+	t.Run("normal_json_field_still_strict", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/s", strings.NewReader(`{"a":`))
+		r.Header.Set("Content-Type", "application/json")
+		reqPtr := reflect.New(reflect.TypeOf(normalReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(normalReq{})), 32<<20, false); err == nil {
+			t.Fatal("正常 JSON 字段的畸形 body 必须报错")
+		}
+	})
+
+	t.Run("json_dash_parent_keeps_form_binding", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/s?a=fromquery", nil)
+		reqPtr := reflect.New(reflect.TypeOf(excludedEmbeddedReq{}))
+		if err := bindRequestData(r, reqPtr, buildStructMeta(reflect.TypeOf(excludedEmbeddedReq{})), 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := reqPtr.Elem().Interface().(excludedEmbeddedReq); got.A != "fromquery" {
+			t.Fatalf("json:\"-\" 只排除 JSON，Form 链应仍能绑定，实际 %q", got.A)
+		}
+	})
+}
+
+// assertBodyIntact 断言请求体未被读取：逐字节仍等于原始内容。
+func assertBodyIntact(t *testing.T, r *http.Request, want string) {
+	t.Helper()
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if string(raw) != want {
+		t.Fatalf("body 应完好未被读取，got %q want %q", raw, want)
+	}
+}
+
+// TestBindBody_MultipartTextOnlyParsed 锁死 DOC-30：multipart 解析的门槛是
+// 「有 Form 文本字段或文件字段」，不是「有文件字段」。只含文本字段的 Req 收到纯文本
+// multipart（无文件 part）时正常绑定且 r.MultipartForm 被填充；两类字段都没有才跳过 body。
+func TestBindBody_MultipartTextOnlyParsed(t *testing.T) {
+	type textOnlyReq struct {
+		Name string `json:"name"`
+		Age  int    `json:"age"`
+	}
+	type noFormReq struct {
+		Inner struct {
+			Name string `json:"name"`
+		} `json:"inner"`
+	}
+
+	newTextMultipart := func(t *testing.T) (*http.Request, string) {
+		t.Helper()
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		if err := mw.WriteField("name", "alice"); err != nil {
+			t.Fatalf("write name field: %v", err)
+		}
+		if err := mw.WriteField("age", "30"); err != nil {
+			t.Fatalf("write age field: %v", err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatalf("close multipart writer: %v", err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/t", bytes.NewReader(buf.Bytes()))
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		return r, buf.String()
+	}
+
+	t.Run("text_only_parsed", func(t *testing.T) {
+		r, _ := newTextMultipart(t)
+		reqPtr := reflect.New(reflect.TypeOf(textOnlyReq{}))
+		meta := buildStructMeta(reflect.TypeOf(textOnlyReq{}))
+		if !meta.hasFormText || meta.hasFormFile {
+			t.Fatalf("前置不符：hasFormText=%v hasFormFile=%v", meta.hasFormText, meta.hasFormFile)
+		}
+		if err := bindRequestData(r, reqPtr, meta, 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got := reqPtr.Elem().Interface().(textOnlyReq)
+		if got.Name != "alice" || got.Age != 30 {
+			t.Fatalf("纯文本 multipart 应正常绑定，实际 %+v", got)
+		}
+		if r.MultipartForm == nil {
+			t.Fatal("纯文本 multipart 也应填充 r.MultipartForm")
+		}
+		if len(r.MultipartForm.File) != 0 {
+			t.Fatalf("没有文件 part，File 应为空，实际 %v", r.MultipartForm.File)
+		}
+		if got := r.MultipartForm.Value["name"]; len(got) != 1 || got[0] != "alice" {
+			t.Fatalf("MultipartForm.Value[name] = %v, want [alice]", got)
+		}
+	})
+
+	t.Run("no_form_field_skips_body", func(t *testing.T) {
+		r, body := newTextMultipart(t)
+		reqPtr := reflect.New(reflect.TypeOf(noFormReq{}))
+		meta := buildStructMeta(reflect.TypeOf(noFormReq{}))
+		if meta.hasFormText || meta.hasFormFile {
+			t.Fatalf("前置不符：hasFormText=%v hasFormFile=%v", meta.hasFormText, meta.hasFormFile)
+		}
+		if err := bindRequestData(r, reqPtr, meta, 32<<20, false); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if r.MultipartForm != nil {
+			t.Fatal("两类字段都没有时不应解析 multipart")
+		}
+		assertBodyIntact(t, r, body)
+	})
+
+	t.Run("end_to_end_200", func(t *testing.T) {
+		router := NewRouter()
+		router.POST("/t", func(_ context.Context, req textOnlyReq) (textOnlyReq, error) { return req, nil })
+		engine := NewEngine()
+		engine.Router = router
+		r, _ := newTextMultipart(t)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("code = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var res textOnlyReq
+		decodeData(t, rec, &res)
+		if res.Name != "alice" || res.Age != 30 {
+			t.Fatalf("响应应为绑定后的值，实际 %+v", res)
+		}
+	})
+}

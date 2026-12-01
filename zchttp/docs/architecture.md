@@ -184,7 +184,7 @@ responseWriter
 | 扩展点 | 位置 | 说明 |
 | --- | --- | --- |
 | 中间件 | `Use` / `Group` / 路由尾部变参 | 洋葱模型，可替换 w/r、短路、捕获错误 |
-| 响应/错误/校验失败/panic/404 回调 | `HttpEngine` 字段 | 默认 JSON/HTML；可完全自定义 |
+| 响应/错误/校验失败/panic/404 回调 | `HttpEngine` 字段 | 成功响应恒 JSON，失败四回调按 `WantHtml` 选 JSON/HTML；可完全自定义 |
 | `Validator` | Req 实现 `Validate() error` | 在 nonzero 之后调用 |
 | `OpenAPIInfo.ResponseWrapper` | OpenAPI 生成 | 自定义统一响应包装 schema |
 | `KeepRawBody` | Req 顶层值嵌入 | 保留原始请求体 |

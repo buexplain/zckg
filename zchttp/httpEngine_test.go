@@ -1991,3 +1991,309 @@ func TestHttpEngine_NilRequestFromNext(t *testing.T) {
 		}
 	}
 }
+
+// TestServeHTTP_ErrAbortHandlerRealServer 锁死 net/http 的 abort 哨兵语义（DOC-22）：
+// 真实 server 下 panic(http.ErrAbortHandler) 必须原样穿透框架，客户端拿到连接中断（EOF），
+// OnPanic 不被调用；handler / 中间件 / 响应回调三条路径分别覆盖。
+// 对照组：普通 panic 仍 500 且 OnPanic 调用；被 %w 包装的哨兵**不是**哨兵（net/http 用等值比较），
+// 仍走 OnPanic；abort 之后同一 engine 的后续请求正常，池化对象未被污染。
+func TestServeHTTP_ErrAbortHandlerRealServer(t *testing.T) {
+	panicCalls := make(chan any, 8)
+	router := NewRouter()
+	router.Use(func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+		if r.URL.Path == "/abort-middleware" {
+			panic(http.ErrAbortHandler)
+		}
+		return next(w, r)
+	})
+	router.GET("/abort-handler", func(_ context.Context, _ engineReq) (engineRes, error) {
+		panic(http.ErrAbortHandler)
+	})
+	router.GET("/abort-middleware", func(_ context.Context, _ engineReq) (engineRes, error) {
+		return engineRes{Message: "unreachable"}, nil
+	})
+	router.GET("/abort-callback", func(_ context.Context, _ engineReq) (engineRes, error) {
+		return engineRes{Message: "callback aborts"}, nil
+	})
+	router.GET("/abort-wrapped", func(_ context.Context, _ engineReq) (engineRes, error) {
+		panic(fmt.Errorf("wrapped: %w", http.ErrAbortHandler))
+	})
+	router.GET("/normal-panic", func(_ context.Context, _ engineReq) (engineRes, error) {
+		panic("boom")
+	})
+	router.GET("/ok", func(_ context.Context, _ engineReq) (engineRes, error) {
+		return engineRes{Message: "alive"}, nil
+	})
+
+	engine := NewEngine()
+	engine.Router = router
+	engine.OnPanic = func(w http.ResponseWriter, r *http.Request, recovered any) {
+		panicCalls <- recovered
+		DefaultPanicHandler(w, r, recovered)
+	}
+	engine.OnResponse = func(w http.ResponseWriter, r *http.Request, res any) {
+		if r.URL.Path == "/abort-callback" {
+			panic(http.ErrAbortHandler)
+		}
+		DefaultResponseHandler(w, r, res)
+	}
+	srv := httptest.NewServer(engine)
+	defer srv.Close()
+	// 关闭 keep-alive：abort 时连接被服务端直接关闭，客户端必须观察到 EOF 而非复用连接
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	defer client.CloseIdleConnections()
+
+	for _, path := range []string{"/abort-handler", "/abort-middleware", "/abort-callback"} {
+		resp, err := client.Get(srv.URL + path)
+		if err == nil {
+			body, readErr := io.ReadAll(resp.Body)
+			if readErr != nil {
+				t.Fatalf("%s: 读响应体失败: %v", path, readErr)
+			}
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				t.Fatalf("%s: 关闭响应体失败: %v", path, closeErr)
+			}
+			t.Fatalf("%s: 哨兵 panic 应中断连接，实际得到 status=%d body=%q", path, resp.StatusCode, body)
+		}
+		select {
+		case got := <-panicCalls:
+			t.Fatalf("%s: 哨兵不应到达 OnPanic，实际收到 %v", path, got)
+		default:
+		}
+	}
+
+	// 普通 panic 与 %w 包装的哨兵都走 OnPanic → 500
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/normal-panic", "boom"},
+		{"/abort-wrapped", "wrapped:"},
+	} {
+		resp, err := client.Get(srv.URL + tc.path)
+		if err != nil {
+			t.Fatalf("%s: 请求失败: %v", tc.path, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("%s: 读响应体失败: %v", tc.path, err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatalf("%s: 关闭响应体失败: %v", tc.path, err)
+		}
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("%s: 期望 500，实际 %d body=%s", tc.path, resp.StatusCode, body)
+		}
+		select {
+		case got := <-panicCalls:
+			if !strings.Contains(fmt.Sprint(got), tc.want) {
+				t.Fatalf("%s: OnPanic 收到 %v，应含 %q", tc.path, got, tc.want)
+			}
+		default:
+			t.Fatalf("%s: OnPanic 未被调用", tc.path)
+		}
+	}
+
+	// abort 之后引擎仍正常服务（池化 ResponseWriter 未泄漏状态）
+	resp, err := client.Get(srv.URL + "/ok")
+	if err != nil {
+		t.Fatalf("abort 后请求失败: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("abort 后读响应体失败: %v", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("abort 后关闭响应体失败: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "alive") {
+		t.Fatalf("abort 后引擎异常: status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
+// wrapErrReq 用于错误链分发回归：query 的 n 转换失败产生 *BindingError。
+type wrapErrReq struct {
+	N int `json:"n"`
+}
+
+// wrapErrSingle 实现单层 Unwrap 的自定义包装错误。
+type wrapErrSingle struct{ inner error }
+
+func (e *wrapErrSingle) Error() string { return "single: " + e.inner.Error() }
+func (e *wrapErrSingle) Unwrap() error { return e.inner }
+
+// wrapErrMulti 实现 Unwrap() []error 的自定义包装错误（errors.Join 同形态）。
+type wrapErrMulti struct{ inners []error }
+
+func (e *wrapErrMulti) Error() string   { return "multi" }
+func (e *wrapErrMulti) Unwrap() []error { return e.inners }
+
+// TestEngineErrorDispatch_WrappedChain 锁死 DOC-29：错误分发用 errors.As 沿错误链匹配，
+// 中间件用 %w / errors.Join / 自定义 Unwrap（两种形态）包装下游 *BindingError 后仍走 400，
+// 消息保留包装前缀；替换为无关联的新 error 才落到 500；返回 nil 吞错则引擎不写响应。
+func TestEngineErrorDispatch_WrappedChain(t *testing.T) {
+	cases := []struct {
+		name     string
+		wrap     func(error) error
+		wantCode int
+		wantMsg  []string
+	}{
+		{"percent_w", func(err error) error { return fmt.Errorf("mw wrap: %w", err) },
+			http.StatusBadRequest, []string{"mw wrap:", "n"}},
+		{"errors_join", func(err error) error { return errors.Join(err, errors.New("extra")) },
+			http.StatusBadRequest, []string{"n", "extra"}},
+		{"custom_unwrap", func(err error) error { return &wrapErrSingle{inner: err} },
+			http.StatusBadRequest, []string{"single:", "n"}},
+		{"custom_unwrap_slice", func(err error) error { return &wrapErrMulti{inners: []error{errors.New("side"), err}} },
+			http.StatusBadRequest, []string{"n"}},
+		{"replaced", func(error) error { return errors.New("replaced") },
+			http.StatusInternalServerError, []string{"internal server error"}},
+		{"swallowed_nil", func(error) error { return nil }, http.StatusOK, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			router := NewRouter()
+			router.Use(func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+				return c.wrap(next(w, r))
+			})
+			router.GET("/wrap", func(_ context.Context, req wrapErrReq) (engineRes, error) {
+				return engineRes{Message: "ok"}, nil
+			})
+			engine := NewEngine()
+			engine.Router = router
+
+			req := httptest.NewRequest(http.MethodGet, "/wrap?n=abc", nil)
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			if rec.Code != c.wantCode {
+				t.Fatalf("code = %d, want %d (body=%s)", rec.Code, c.wantCode, rec.Body.String())
+			}
+			body := rec.Body.String()
+			for _, want := range c.wantMsg {
+				if !strings.Contains(body, want) {
+					t.Fatalf("body 应含 %q，实际 %s", want, body)
+				}
+			}
+			if c.name == "swallowed_nil" && body != "" {
+				t.Fatalf("吞错后引擎不写响应，body 应为空，实际 %s", body)
+			}
+			if c.name == "replaced" && strings.Contains(body, "mw wrap") {
+				t.Fatalf("替换错误不应保留原文案，实际 %s", body)
+			}
+		})
+	}
+
+	t.Run("double_wrap_two_layers", func(t *testing.T) {
+		router := NewRouter()
+		router.Use(func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+			return fmt.Errorf("outer: %w", next(w, r))
+		})
+		router.Use(func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+			return fmt.Errorf("inner: %w", next(w, r))
+		})
+		router.GET("/wrap", func(_ context.Context, req wrapErrReq) (engineRes, error) {
+			return engineRes{}, nil
+		})
+		engine := NewEngine()
+		engine.Router = router
+		req := httptest.NewRequest(http.MethodGet, "/wrap?n=abc", nil)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("两层 %%w 包装仍应 400，实际 %d", rec.Code)
+		}
+		for _, want := range []string{"outer:", "inner:"} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Fatalf("body 应含 %q，实际 %s", want, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("wrapped_validation_error", func(t *testing.T) {
+		router := NewRouter()
+		router.Use(func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+			return fmt.Errorf("mw: %w", next(w, r))
+		})
+		router.GET("/ve", func(_ context.Context, _ engineReq) (engineRes, error) {
+			return engineRes{}, NewValidationError("name", "must not be empty", nil)
+		})
+		engine := NewEngine()
+		engine.Router = router
+		req := httptest.NewRequest(http.MethodGet, "/ve", nil)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("包装后的 ValidationError 仍应 400，实际 %d", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "must not be empty") {
+			t.Fatalf("body 应保留校验文案，实际 %s", rec.Body.String())
+		}
+	})
+}
+
+// TestDefaultCallbacks_ContentNegotiation 锁死 DOC-31：内容协商只作用于失败路径。
+// 成功响应恒 application/json（Accept: text/html 也不变），400/404/500/panic 四条失败路径
+// 在 Accept: text/html 下返回 text/html，在无 Accept 时返回 application/json。
+func TestDefaultCallbacks_ContentNegotiation(t *testing.T) {
+	router := NewRouter()
+	router.GET("/ok", func(_ context.Context, _ engineReq) (engineRes, error) {
+		return engineRes{Message: "hi"}, nil
+	})
+	router.GET("/bad", func(_ context.Context, req wrapErrReq) (engineRes, error) {
+		return engineRes{}, nil
+	})
+	router.GET("/err", func(_ context.Context, _ engineReq) (engineRes, error) {
+		return engineRes{}, errors.New("boom")
+	})
+	router.GET("/panic", func(_ context.Context, _ engineReq) (engineRes, error) {
+		panic("boom")
+	})
+	engine := NewEngine()
+	engine.Router = router
+
+	cases := []struct {
+		name     string
+		path     string
+		wantCode int
+		wantHTML bool
+	}{
+		{"success", "/ok", http.StatusOK, false},
+		{"binding_400", "/bad?n=abc", http.StatusBadRequest, true},
+		{"notfound_404", "/missing", http.StatusNotFound, true},
+		{"error_500", "/err", http.StatusInternalServerError, true},
+		{"panic_500", "/panic", http.StatusInternalServerError, true},
+	}
+	for _, accept := range []string{"", "text/html"} {
+		label := accept
+		if label == "" {
+			label = "no_accept"
+		}
+		for _, c := range cases {
+			t.Run(label+"/"+c.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, c.path, nil)
+				if accept != "" {
+					req.Header.Set("Accept", accept)
+				}
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				if rec.Code != c.wantCode {
+					t.Fatalf("code = %d, want %d", rec.Code, c.wantCode)
+				}
+				wantCT := "application/json"
+				if c.wantHTML && accept == "text/html" {
+					wantCT = "text/html; charset=utf-8"
+				}
+				if got := rec.Header().Get("Content-Type"); got != wantCT {
+					t.Fatalf("Content-Type = %q, want %q", got, wantCT)
+				}
+				if c.name == "success" {
+					var res engineRes
+					decodeData(t, rec, &res)
+					if res.Message != "hi" {
+						t.Fatalf("成功响应体应仍是统一 JSON 包装，实际 %+v", res)
+					}
+				}
+			})
+		}
+	}
+}

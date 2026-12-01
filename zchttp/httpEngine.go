@@ -82,7 +82,8 @@ type ResponseHandler func(w http.ResponseWriter, r *http.Request, res any)
 // ErrorHandler 自定义错误响应的写入逻辑，err 为中间件链或 handler 产生的错误
 type ErrorHandler func(w http.ResponseWriter, r *http.Request, err error)
 
-// PanicHandler 自定义 panic 恢复的处理逻辑，recovered 为 recover() 捕获的值
+// PanicHandler 自定义 panic 恢复的处理逻辑，recovered 为 recover() 捕获的值。
+// http.ErrAbortHandler 不会到达这里：框架原样重新 panic，交由 net/http 中止请求。
 type PanicHandler func(w http.ResponseWriter, r *http.Request, recovered any)
 
 type HttpEngine struct {
@@ -261,7 +262,8 @@ func invokePanicHandler(handler PanicHandler, w http.ResponseWriter, r *http.Req
 //  3. 构造 Req 并绑定 query/body/路径参数与请求阶段默认值（Req 嵌入 KeepRawBody 时不绑定 body；
 //     绑定失败不提前返回，错误随中间件链穿透到 core 层）；
 //  4. 执行洋葱模型中间件链；*BindingError/*ValidationError 路由到 OnValidationError
-//     （默认 400），其余错误路由到 OnError（默认 500）；panic 由 recover 捕获后交 OnPanic。
+//     （默认 400），其余错误路由到 OnError（默认 500）；panic 由 recover 捕获后交 OnPanic
+//     （http.ErrAbortHandler 除外，原样重新 panic 交 net/http 中止请求）。
 func (e *HttpEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 整体请求体大小限制（MaxBodyBytes > 0 时生效）：超限请求在绑定阶段收到
 	// *http.MaxBytesError 并映射为 400，防止超大请求体造成内存/磁盘 DoS
@@ -285,8 +287,12 @@ func (e *HttpEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var st *requestState
 	// panic 捕获使用中间件链最后一次 next(w, r) 提交的当前对象；自定义 OnPanic
 	// 若再次 panic，则记录日志并在尚未写响应时兜底返回 500，不再向 net/http 传播。
+	// http.ErrAbortHandler 例外：原样重新 panic，保留 net/http「中止请求且不记录 panic」的语义。
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if recovered == http.ErrAbortHandler {
+				panic(recovered)
+			}
 			currentW, currentR := http.ResponseWriter(rw), r
 			if st != nil {
 				currentW, currentR = st.w, st.req

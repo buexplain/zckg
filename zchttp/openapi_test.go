@@ -833,14 +833,12 @@ func TestGenerateOpenAPI_MultiLevelNestedSchema(t *testing.T) {
 		t.Errorf("OaFamily.bankList.items.$ref = %v, want #/components/schemas/OaBank", blItems)
 	}
 
-	// healthInfo: OaHealthInfo 值类型 → $ref
+	// healthInfo: OaHealthInfo 值类型 → $ref（带 description 时由 allOf 承载）
 	hiField := familyProps["healthInfo"].(map[string]any)
 	if hiField["description"] != "家庭成员健康信息" {
 		t.Errorf("OaFamily.healthInfo.description = %v, want 家庭成员健康信息", hiField["description"])
 	}
-	if ref, ok := hiField["$ref"]; !ok || ref != "#/components/schemas/OaHealthInfo" {
-		t.Errorf("OaFamily.healthInfo.$ref = %v, want #/components/schemas/OaHealthInfo", hiField)
-	}
+	assertSchemaRef(t, hiField, "#/components/schemas/OaHealthInfo", "OaFamily.healthInfo")
 
 	// required: 仅 name、relation（isMinor 有 default，bankList/healthInfo 无 required）
 	familyRequired := familyObj["required"].([]any)
@@ -966,14 +964,12 @@ func TestGenerateOpenAPI_ReqNestedFields(t *testing.T) {
 		t.Errorf("company.allOf[0].$ref = %v, want #/components/schemas/OaCompany", compAllOf[0])
 	}
 
-	// school: OaSchool 值类型嵌套 → 直接 $ref（非 nullable，非 allOf 包裹）
+	// school: OaSchool 值类型嵌套 → $ref + description 由 allOf 承载（非 nullable）
 	schField := reqProps["school"].(map[string]any)
 	if schField["description"] != "就读的学校信息" {
 		t.Errorf("school.description = %v, want 就读的学校信息", schField["description"])
 	}
-	if ref, ok := schField["$ref"]; !ok || ref != "#/components/schemas/OaSchool" {
-		t.Errorf("school.$ref = %v, want #/components/schemas/OaSchool", schField)
-	}
+	assertSchemaRef(t, schField, "#/components/schemas/OaSchool", "school")
 
 	// family: []OaFamily → array, items 为直接 $ref（值类型切片，非 nullable）
 	famField := reqProps["family"].(map[string]any)
@@ -1102,14 +1098,12 @@ func TestGenerateOpenAPI_ResNested(t *testing.T) {
 	userObj := userSchema.(map[string]any)
 	userProps := userObj["properties"].(map[string]any)
 
-	// info: resNestedInfo 值类型 → 直接 $ref
+	// info: resNestedInfo 值类型 → $ref + description 由 allOf 承载
 	infoField := userProps["info"].(map[string]any)
 	if infoField["description"] != "用户扩展信息" {
 		t.Errorf("resNestedUserResponse.info.description = %v, want 用户扩展信息", infoField["description"])
 	}
-	if ref, ok := infoField["$ref"]; !ok || ref != "#/components/schemas/resNestedInfoResponse" {
-		t.Errorf("resNestedUserResponse.info.$ref = %v, want #/components/schemas/resNestedInfoResponse", infoField)
-	}
+	assertSchemaRef(t, infoField, "#/components/schemas/resNestedInfoResponse", "resNestedUserResponse.info")
 
 	// manager: *resNestedUser 指针（自引用）→ nullable + allOf[$ref]
 	mgrField := userProps["manager"].(map[string]any)
@@ -2398,6 +2392,7 @@ func newTestGenerator() *openAPIGenerator {
 		nameToType:        map[string]schemaKey{},
 		reachedViaValue:   map[reflect.Type]bool{},
 		reachedByDefaults: map[reflect.Type]bool{},
+		wrapperData:       map[string]map[string]any{},
 	}
 }
 
@@ -2845,6 +2840,7 @@ func TestBuildPathParams_NonStruct(t *testing.T) {
 		nameToType:        map[string]schemaKey{},
 		reachedViaValue:   map[reflect.Type]bool{},
 		reachedByDefaults: map[reflect.Type]bool{},
+		wrapperData:       map[string]map[string]any{},
 	}
 	if got := g.buildPathParams(reflect.TypeOf(42), structMeta{}, map[string]bool{"a": true}, nil, nil); got != nil {
 		t.Fatalf("非结构体应返回 nil，实际: %v", got)
@@ -3195,8 +3191,10 @@ func TestGenerateOpenAPI_DeprecatedTagInteraction(t *testing.T) {
 	}
 }
 
-// TestOpenAPIDeprecated_ValueStructField_RefSiblingEmitted 验证值 struct 的 deprecated 作为 $ref 兄弟键写入，即使 OpenAPI 3.0 会忽略它。
-func TestOpenAPIDeprecated_ValueStructField_RefSiblingEmitted(t *testing.T) {
+// TestOpenAPIDeprecated_ValueStructField_AllOfWrapEffective 锁死 DOC-25：值嵌套 struct 的
+// deprecated 必须由 allOf 外层承载。写成 $ref 兄弟键不是"工具忽略"那么轻——kin-openapi 会以
+// "extra sibling fields" 拒绝整份文档，Swagger/代码生成/网关接入会直接失败。
+func TestOpenAPIDeprecated_ValueStructField_AllOfWrapEffective(t *testing.T) {
 	type oaDepValSub struct {
 		V string `json:"v"`
 	}
@@ -3208,10 +3206,15 @@ func TestOpenAPIDeprecated_ValueStructField_RefSiblingEmitted(t *testing.T) {
 	doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "Dep", Version: "1.0.0"})
 	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
 	sub := schemas["oaDepValReq"].(map[string]any)["properties"].(map[string]any)["sub"].(map[string]any)
-	if sub["$ref"] != "#/components/schemas/oaDepValSub" {
-		t.Fatalf("sub 应为 $ref 引用，实际: %v", sub)
+	assertSchemaRef(t, sub, "#/components/schemas/oaDepValSub", "值类型嵌套 struct 字段 sub")
+	if _, isRef := sub["$ref"]; isRef {
+		t.Fatalf("带装饰的值嵌套 struct 顶层不应出现 $ref，实际: %v", sub)
 	}
-	assertDeprecatedTrue(t, sub, "值类型嵌套 struct 字段 sub（$ref 兄弟键）")
+	if _, hasNullable := sub["nullable"]; hasNullable {
+		t.Fatalf("值嵌套 struct 不应 nullable，实际: %v", sub)
+	}
+	assertDeprecatedTrue(t, sub, "值类型嵌套 struct 字段 sub（allOf 包装顶层）")
+	loadGeneratedOpenAPI(t, doc)
 }
 
 // TestOpenAPIDeprecated_PtrStructField_AllOfWrapEffective 验证 *Struct 的 nullable/allOf 包装在外层承载 deprecated，而非顶层 $ref 兄弟键。
@@ -3241,11 +3244,13 @@ func TestOpenAPIDeprecated_PtrStructField_AllOfWrapEffective(t *testing.T) {
 		t.Errorf("指针嵌套 struct 字段顶层不应出现 $ref，实际: %v", sub)
 	}
 	assertDeprecatedTrue(t, sub, "指针嵌套 struct 字段 sub（allOf 包装顶层）")
-	// allOf[0] 是 $ref 副本：typeToSchema 先 decorate $ref 再包装，同一批标签在此处还写入一份副本。
-	// 该副本作为 $ref 兄弟键被 OpenAPI 3.0 渲染层忽略（与值类型嵌套 struct 的边界同源），
-	// 生效的是外层包装键。此处锁死"两份都物理写入"的现状，调整装饰策略（如递归传 emptyField）时
-	// 必须同步本用例与 docs/openapi.md 的字段级说明。
-	assertDeprecatedTrue(t, allOf[0].(map[string]any), "指针嵌套 allOf[0] 的 $ref 副本（渲染层忽略）")
+	// allOf[0] 必须是裸 $ref：装饰只保留在最外层一处，内层副本由 stripFieldDecorations 摘除
+	// （DOC-25：内层副本曾是非法的 $ref 兄弟键，会让整份文档校验失败）。
+	inner := allOf[0].(map[string]any)
+	if len(inner) != 1 {
+		t.Fatalf("allOf[0] 应是裸 $ref，实际: %v", inner)
+	}
+	loadGeneratedOpenAPI(t, doc)
 }
 
 // TestOpenAPIDeprecated_ContainerField_NodeCarriesElementDoesNot 验证容器字段保留 deprecated，而使用 emptyField 的 items/map value 不继承该标记。
@@ -5218,4 +5223,547 @@ func TestOpenAPI_ContractValidatorRejectsMismatch(t *testing.T) {
 			t.Fatal("expected response type mismatch to be rejected")
 		}
 	})
+}
+
+// ======== DOC-23：响应侧 nullable（nil []byte 与顶层 nil *Res） ========
+
+type oaNullableReq struct{}
+
+type oaNullableBytesRes struct {
+	Blob []byte `json:"blob"`
+}
+
+type oaNullablePtrRes struct {
+	ID int `json:"id"`
+}
+
+// assertSchemaRef 断言节点引用 wantRef：无字段级装饰时是裸 $ref，有装饰时由单元素 allOf 承载。
+// 两种形态都不得出现 $ref 兄弟键（OpenAPI 3.0 会以 extra sibling fields 拒绝整份文档）。
+func assertSchemaRef(t *testing.T, node map[string]any, wantRef string, label string) {
+	t.Helper()
+	if ref, ok := node["$ref"]; ok {
+		if ref != wantRef {
+			t.Fatalf("%s.$ref = %v, want %s", label, ref, wantRef)
+		}
+		for _, k := range fieldDecorationKeys {
+			if _, has := node[k]; has {
+				t.Fatalf("%s 的 $ref 带兄弟键 %q（OpenAPI 3.0 非法）: %v", label, k, node)
+			}
+		}
+		return
+	}
+	allOf, ok := node["allOf"].([]any)
+	if !ok || len(allOf) != 1 {
+		t.Fatalf("%s 应为裸 $ref 或单元素 allOf，实际: %v", label, node)
+	}
+	inner, ok := allOf[0].(map[string]any)
+	if !ok || len(inner) != 1 || inner["$ref"] != wantRef {
+		t.Fatalf("%s.allOf[0] 应是裸 $ref %s，实际: %v", label, wantRef, allOf[0])
+	}
+}
+
+// oaMapAt 沿键路径下钻生成的 OpenAPI map，任一层缺失或类型不符即前置失败。
+func oaMapAt(t *testing.T, node any, keys ...string) map[string]any {
+	t.Helper()
+	cur := node
+	for _, k := range keys {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			t.Fatalf("节点 %v 不是对象，无法取键 %q（路径 %v）", cur, k, keys)
+		}
+		cur, ok = m[k]
+		if !ok {
+			t.Fatalf("缺少键 %q（路径 %v）", k, keys)
+		}
+	}
+	m, ok := cur.(map[string]any)
+	if !ok {
+		t.Fatalf("节点 %v 不是对象（路径 %v）", cur, keys)
+	}
+	return m
+}
+
+// oaResponseWrapName 取某 GET 路由 200 响应引用的包装 schema 名。
+func oaResponseWrapName(t *testing.T, doc map[string]any, path string) string {
+	t.Helper()
+	schema := oaMapAt(t, doc, "paths", path, "get", "responses", "200", "content", "application/json", "schema")
+	ref, ok := schema["$ref"].(string)
+	if !ok {
+		t.Fatalf("%s 的响应 schema 不是 $ref: %v", path, schema)
+	}
+	return strings.TrimPrefix(ref, "#/components/schemas/")
+}
+
+// TestOpenAPI_NullableResponseTraffic 锁死响应侧的两处可空形态（DOC-23）：
+// nil []byte 经 encoding/json 序列化为 null（不是 ""），顶层 *Res 为 nil 时 data 为 null。
+// 二者都必须在 schema 上标 nullable，且顶层指针的 nullable 只能挂在 allOf 外层
+// （$ref 兄弟键会让整份文档校验失败）。同一 Res 类型同时以值/指针形式返回时，
+// 两份包装 schema 不能互相覆盖。
+// oracle：kin-openapi 先做整份文档规范校验，再逐条校验真实响应流量。
+func TestOpenAPI_NullableResponseTraffic(t *testing.T) {
+	router := NewRouter()
+	router.GET("/nil-bytes", func(_ context.Context, _ oaNullableReq) (oaNullableBytesRes, error) {
+		return oaNullableBytesRes{}, nil
+	})
+	router.GET("/some-bytes", func(_ context.Context, _ oaNullableReq) (oaNullableBytesRes, error) {
+		return oaNullableBytesRes{Blob: []byte("hi")}, nil
+	})
+	router.GET("/nil-ptr", func(_ context.Context, _ oaNullableReq) (*oaNullablePtrRes, error) {
+		return nil, nil
+	})
+	router.GET("/some-ptr", func(_ context.Context, _ oaNullableReq) (*oaNullablePtrRes, error) {
+		return &oaNullablePtrRes{ID: 7}, nil
+	})
+	router.GET("/value-ptr", func(_ context.Context, _ oaNullableReq) (oaNullablePtrRes, error) {
+		return oaNullablePtrRes{ID: 9}, nil
+	})
+
+	doc := GenerateOpenAPI(router, OpenAPIInfo{Title: "Nullable Response", Version: "1.0.0"})
+	loadGeneratedOpenAPI(t, doc)
+
+	// nil []byte 的响应 schema：string/byte 且 nullable
+	bytesWrap := oaResponseWrapName(t, doc, "/nil-bytes")
+	blob := oaMapAt(t, doc, "components", "schemas", bytesWrap, "properties", "data")
+	blobRef, ok := blob["$ref"].(string)
+	if !ok {
+		t.Fatalf("值类型 Res 的 data 应是裸 $ref，实际 %v", blob)
+	}
+	blobSchema := oaMapAt(t, doc, "components", "schemas", strings.TrimPrefix(blobRef, "#/components/schemas/"), "properties", "blob")
+	if blobSchema["type"] != "string" || blobSchema["format"] != "byte" || blobSchema["nullable"] != true {
+		t.Fatalf("响应 []byte 应为 nullable 的 string/byte，实际 %v", blobSchema)
+	}
+
+	// 顶层 *Res：data 为 allOf + nullable，且 allOf[0] 是裸 $ref（无兄弟键）
+	ptrWrap := oaResponseWrapName(t, doc, "/nil-ptr")
+	ptrData := oaMapAt(t, doc, "components", "schemas", ptrWrap, "properties", "data")
+	if ptrData["nullable"] != true {
+		t.Fatalf("顶层指针 Res 的 data 应 nullable，实际 %v", ptrData)
+	}
+	if _, hasRef := ptrData["$ref"]; hasRef {
+		t.Fatalf("nullable 不得作为 $ref 兄弟键，实际 %v", ptrData)
+	}
+	allOf, ok := ptrData["allOf"].([]any)
+	if !ok || len(allOf) != 1 {
+		t.Fatalf("data 应为单元素 allOf，实际 %v", ptrData["allOf"])
+	}
+	inner, ok := allOf[0].(map[string]any)
+	if !ok || len(inner) != 1 || inner["$ref"] == nil {
+		t.Fatalf("allOf[0] 应是裸 $ref，实际 %v", allOf[0])
+	}
+
+	// 值形式返回同一类型：data 仍是裸 $ref、不可空，且包装 schema 与指针形式不共用
+	valueWrap := oaResponseWrapName(t, doc, "/value-ptr")
+	if valueWrap == ptrWrap {
+		t.Fatalf("值/指针 Res 共用同一包装 schema %q，可空性会互相覆盖", valueWrap)
+	}
+	valueData := oaMapAt(t, doc, "components", "schemas", valueWrap, "properties", "data")
+	if _, hasNullable := valueData["nullable"]; hasNullable {
+		t.Fatalf("值类型 Res 的 data 不应 nullable，实际 %v", valueData)
+	}
+	if valueData["$ref"] != inner["$ref"] {
+		t.Fatalf("值/指针形式应引用同一份数据 schema: %v vs %v", valueData["$ref"], inner["$ref"])
+	}
+
+	// 真实流量：五条路由的响应都必须通过生成契约的校验
+	parsed := loadGeneratedOpenAPI(t, doc)
+	specRouter, err := legacy.NewRouter(parsed)
+	if err != nil {
+		t.Fatalf("create OpenAPI router: %v", err)
+	}
+	engine := NewEngine()
+	engine.Router = router
+	options := &openapi3filter.Options{IncludeResponseStatus: true, MultiError: true}
+	for _, path := range []string{"/nil-bytes", "/some-bytes", "/nil-ptr", "/some-ptr", "/value-ptr"} {
+		t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("runtime status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+			}
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			route, pathParams, err := specRouter.FindRoute(request)
+			if err != nil {
+				t.Fatalf("spec route not found: %v", err)
+			}
+			requestInput := &openapi3filter.RequestValidationInput{
+				Request:    request,
+				PathParams: pathParams,
+				Route:      route,
+				Options:    options,
+			}
+			responseInput := (&openapi3filter.ResponseValidationInput{
+				RequestValidationInput: requestInput,
+				Status:                 rec.Code,
+				Header:                 rec.Header(),
+				Options:                options,
+			}).SetBodyBytes(rec.Body.Bytes())
+			if err := openapi3filter.ValidateResponse(context.Background(), responseInput); err != nil {
+				t.Fatalf("响应违反生成契约: %v; body=%s", err, rec.Body.String())
+			}
+		})
+	}
+
+	// 反向自检：值类型 Res 的 data 不可空，null 必须被拒绝（证明上面的正向绿灯不是空转）
+	request := httptest.NewRequest(http.MethodGet, "/value-ptr", nil)
+	route, pathParams, err := specRouter.FindRoute(request)
+	if err != nil {
+		t.Fatalf("spec route not found: %v", err)
+	}
+	requestInput := &openapi3filter.RequestValidationInput{
+		Request:    request,
+		PathParams: pathParams,
+		Route:      route,
+		Options:    options,
+	}
+	responseInput := (&openapi3filter.ResponseValidationInput{
+		RequestValidationInput: requestInput,
+		Status:                 http.StatusOK,
+		Header:                 http.Header{"Content-Type": []string{"application/json"}},
+		Options:                options,
+	}).SetBodyBytes([]byte(`{"data":null,"code":0,"message":"success"}`))
+	if err := openapi3filter.ValidateResponse(context.Background(), responseInput); err == nil {
+		t.Fatal("值类型 Res 的 data 为 null 时应被拒绝，校验器可能空转")
+	}
+}
+
+// oaTypedNoopHandler 用 reflect 构造 func(context.Context, reqType) (struct{}, error) 形态的
+// 空 handler，便于按表驱动注册不同 Req 类型（注册入口按反射校验签名，不要求编译期具体类型）。
+func oaTypedNoopHandler(reqType reflect.Type) any {
+	ctxType := reflect.TypeOf((*context.Context)(nil)).Elem()
+	errType := reflect.TypeOf((*error)(nil)).Elem()
+	fnType := reflect.FuncOf([]reflect.Type{ctxType, reqType},
+		[]reflect.Type{reflect.TypeOf(struct{}{}), errType}, false)
+	return reflect.MakeFunc(fnType, func(_ []reflect.Value) []reflect.Value {
+		return []reflect.Value{reflect.ValueOf(struct{}{}), reflect.Zero(errType)}
+	}).Interface()
+}
+
+// TestOpenAPI_NestedStructDecorationsValid 锁死 DOC-25 的完整矩阵：值嵌套 / 指针嵌套 /
+// 双层指针嵌套 struct 分别带 description、example、deprecated 的单独与组合形态，
+// 装饰一律挂在 allOf 外层、内层保持裸 $ref，整份文档必须通过 kin-openapi 规范校验。
+// 指针形态额外带 nullable；值形态不得 nullable。
+func TestOpenAPI_NestedStructDecorationsValid(t *testing.T) {
+	type oaDecSub struct {
+		V string `json:"v"`
+	}
+	type oaDecDescriptionReq struct {
+		Sub oaDecSub `json:"sub" description:"描述"`
+	}
+	type oaDecExampleReq struct {
+		Sub oaDecSub `json:"sub" example:"{\"v\":\"x\"}"`
+	}
+	type oaDecExampleNotObjectReq struct {
+		Sub oaDecSub `json:"sub" example:"示例"`
+	}
+	type oaDecDeprecatedReq struct {
+		Sub oaDecSub `json:"sub" deprecated:"true"`
+	}
+	type oaDecAllReq struct {
+		Sub oaDecSub `json:"sub" description:"描述" example:"{\"v\":\"x\"}" deprecated:"true"`
+	}
+	type oaDecPtrAllReq struct {
+		Sub *oaDecSub `json:"sub" description:"描述" example:"{\"v\":\"x\"}" deprecated:"true"`
+	}
+	type oaDecPtrPtrAllReq struct {
+		Sub **oaDecSub `json:"sub" description:"描述" example:"{\"v\":\"x\"}" deprecated:"true"`
+	}
+	type oaDecPlainReq struct {
+		Sub oaDecSub `json:"sub"`
+	}
+
+	cases := []struct {
+		name         string
+		req          any
+		wantNullable bool
+		wantKeys     []string
+	}{
+		{"value_description", oaDecDescriptionReq{}, false, []string{"description"}},
+		{"value_example", oaDecExampleReq{}, false, []string{"example"}},
+		{"value_deprecated", oaDecDeprecatedReq{}, false, []string{"deprecated"}},
+		{"value_all", oaDecAllReq{}, false, []string{"description", "example", "deprecated"}},
+		{"ptr_all", oaDecPtrAllReq{}, true, []string{"description", "example", "deprecated"}},
+		{"ptrptr_all", oaDecPtrPtrAllReq{}, true, []string{"description", "example", "deprecated"}},
+		{"value_plain", oaDecPlainReq{}, false, nil},
+		// 对象 schema 的 example 必须是 JSON 对象；非对象示例被跳过（否则整份文档校验失败）
+		{"value_example_not_object", oaDecExampleNotObjectReq{}, false, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRouter()
+			r.POST("/dec", oaTypedNoopHandler(reflect.TypeOf(tc.req)))
+			doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "Nested Decorations", Version: "1.0.0"})
+			loadGeneratedOpenAPI(t, doc)
+
+			reqName := reflect.TypeOf(tc.req).Name()
+			sub := oaMapAt(t, doc, "components", "schemas", reqName, "properties", "sub")
+			if tc.wantNullable {
+				if sub["nullable"] != true {
+					t.Fatalf("指针嵌套应 nullable，实际 %v", sub)
+				}
+			} else if _, has := sub["nullable"]; has {
+				t.Fatalf("值嵌套不应 nullable，实际 %v", sub)
+			}
+			for _, k := range tc.wantKeys {
+				if _, has := sub[k]; !has {
+					t.Fatalf("装饰 %q 应挂在最外层，实际 %v", k, sub)
+				}
+			}
+			if ex, has := sub["example"]; has {
+				obj, ok := ex.(map[string]any)
+				if !ok || obj["v"] != "x" {
+					t.Fatalf("对象 schema 的 example 应是 JSON 对象，实际 %#v", ex)
+				}
+			}
+			if len(tc.wantKeys) == 0 {
+				if _, isRef := sub["$ref"]; !isRef {
+					t.Fatalf("无装饰的值嵌套应是裸 $ref，实际 %v", sub)
+				}
+				return
+			}
+			if _, isRef := sub["$ref"]; isRef {
+				t.Fatalf("带装饰时顶层不得出现 $ref，实际 %v", sub)
+			}
+			allOf, ok := sub["allOf"].([]any)
+			if !ok || len(allOf) != 1 {
+				t.Fatalf("应为单元素 allOf（不许多层嵌套），实际 %v", sub["allOf"])
+			}
+			inner, ok := allOf[0].(map[string]any)
+			if !ok || len(inner) != 1 || inner["$ref"] == nil {
+				t.Fatalf("allOf[0] 应是裸 $ref（内层副本已摘除），实际 %v", allOf[0])
+			}
+		})
+	}
+}
+
+// oaRequestBodyProps 取某路由请求体在指定 Content-Type 下的 schema 属性集合。
+func oaRequestBodyProps(t *testing.T, doc map[string]any, path, method, contentType string) map[string]any {
+	t.Helper()
+	schema := oaMapAt(t, doc, "paths", path, method, "requestBody", "content", contentType, "schema")
+	ref, ok := schema["$ref"].(string)
+	if !ok {
+		t.Fatalf("%s %s 的请求体 schema 不是 $ref: %v", method, path, schema)
+	}
+	name := strings.TrimPrefix(ref, "#/components/schemas/")
+	return oaMapAt(t, doc, "components", "schemas", name, "properties")
+}
+
+// TestOpenAPI_FileFieldNotInJSONSchema 锁死 DOC-26 的文档侧：文件只能来自 multipart，
+// 请求侧 JSON schema 不得展示文件字段（含 form:"-"、文件切片与嵌套结构里的文件字段），
+// 否则调用方会以为能用 JSON 传文件而运行期被清零。multipart 请求体仍按 binary 描述；
+// 响应角色照实描述 encoding/json 的序列化产物，不做跳过。
+func TestOpenAPI_FileFieldNotInJSONSchema(t *testing.T) {
+	type oaFileJSONReq struct {
+		Name string                `json:"name"`
+		File *multipart.FileHeader `form:"-" json:"file"`
+	}
+	type oaFileSliceJSONReq struct {
+		Name  string                  `json:"name"`
+		Files []*multipart.FileHeader `form:"-" json:"files"`
+	}
+	type oaFileNestedInner struct {
+		Note string                `json:"note"`
+		File *multipart.FileHeader `json:"file"`
+	}
+	type oaFileNestedReq struct {
+		Inner oaFileNestedInner `json:"inner"`
+	}
+	type oaFileMultipartReq struct {
+		Name string                `form:"name"`
+		File *multipart.FileHeader `form:"file"`
+	}
+	type oaFileRes struct {
+		File *multipart.FileHeader `json:"file"`
+	}
+	type oaFileNoop struct{}
+
+	r := NewRouter()
+	r.POST("/file-json", func(_ context.Context, req oaFileJSONReq) (oaFileNoop, error) { return oaFileNoop{}, nil })
+	r.POST("/file-slice-json", func(_ context.Context, req oaFileSliceJSONReq) (oaFileNoop, error) { return oaFileNoop{}, nil })
+	r.POST("/file-nested-json", func(_ context.Context, req oaFileNestedReq) (oaFileNoop, error) { return oaFileNoop{}, nil })
+	r.POST("/file-multipart", func(_ context.Context, req oaFileMultipartReq) (oaFileNoop, error) { return oaFileNoop{}, nil })
+	r.POST("/file-res", func(_ context.Context, _ oaFileNoop) (oaFileRes, error) { return oaFileRes{}, nil })
+	doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "t", Version: "1"})
+	loadGeneratedOpenAPI(t, doc)
+
+	for _, tc := range []struct {
+		path    string
+		absent  string
+		present string
+	}{
+		{"/file-json", "file", "name"},
+		{"/file-slice-json", "files", "name"},
+	} {
+		t.Run(strings.TrimPrefix(tc.path, "/"), func(t *testing.T) {
+			props := oaRequestBodyProps(t, doc, tc.path, "post", "application/json")
+			if _, ok := props[tc.absent]; ok {
+				t.Fatalf("JSON 请求体不得展示文件字段 %q，实际 %v", tc.absent, props)
+			}
+			if _, ok := props[tc.present]; !ok {
+				t.Fatalf("普通字段 %q 应保留，实际 %v", tc.present, props)
+			}
+		})
+	}
+
+	t.Run("nested", func(t *testing.T) {
+		props := oaRequestBodyProps(t, doc, "/file-nested-json", "post", "application/json")
+		inner, ok := props["inner"].(map[string]any)
+		if !ok {
+			t.Fatalf("inner 应为对象 schema，实际 %v", props["inner"])
+		}
+		ref, _ := inner["$ref"].(string)
+		name := strings.TrimPrefix(ref, "#/components/schemas/")
+		innerProps := oaMapAt(t, doc, "components", "schemas", name, "properties")
+		if _, ok := innerProps["file"]; ok {
+			t.Fatalf("嵌套结构的 JSON schema 也不得展示文件字段，实际 %v", innerProps)
+		}
+		if _, ok := innerProps["note"]; !ok {
+			t.Fatalf("嵌套结构的普通字段应保留，实际 %v", innerProps)
+		}
+	})
+
+	t.Run("multipart_still_binary", func(t *testing.T) {
+		props := oaRequestBodyProps(t, doc, "/file-multipart", "post", "multipart/form-data")
+		file := oaMapAt(t, props, "file")
+		if file["type"] != "string" || file["format"] != "binary" {
+			t.Fatalf("multipart 文件字段应为 string/binary，实际 %v", file)
+		}
+	})
+
+	t.Run("response_role_keeps_field", func(t *testing.T) {
+		wrap := oaMapAt(t, doc, "paths", "/file-res", "post", "responses", "200", "content", "application/json", "schema")
+		wrapName := strings.TrimPrefix(wrap["$ref"].(string), "#/components/schemas/")
+		data := oaMapAt(t, doc, "components", "schemas", wrapName, "properties", "data")
+		ref, _ := data["$ref"].(string)
+		resName := strings.TrimPrefix(ref, "#/components/schemas/")
+		props := oaMapAt(t, doc, "components", "schemas", resName, "properties")
+		if _, ok := props["file"]; !ok {
+			t.Fatalf("响应角色照实描述序列化产物，文件字段应保留，实际 %v", props)
+		}
+	})
+}
+
+// oaOrderSameReq 既作 multipart 顶层请求体（含文件字段），又作 JSON 请求体的嵌套结构，
+// 用于验证同类型同角色、form 维度不同时的 schema 序号分配顺序。
+type oaOrderSameReq struct {
+	Name string                `form:"name" json:"name"`
+	File *multipart.FileHeader `form:"file" json:"file"`
+}
+
+type oaOrderWrapperReq struct {
+	Inner oaOrderSameReq `json:"inner"`
+}
+
+// TestOpenAPI_SchemaNumberingFollowsSortedTraversal 锁死 DOC-32：schema 裸名与序号按
+// 排序后的 method 升序、同 method 再 path 升序的遍历顺序分配，与路由注册顺序无关。
+// 覆盖同 method 路径逆序注册、不同 method（method 优先于 path）、同路径不同 method，
+// 并验证重复生成字节一致。
+func TestOpenAPI_SchemaNumberingFollowsSortedTraversal(t *testing.T) {
+	uploadHandler := func(_ context.Context, req oaOrderSameReq) (struct{}, error) { return struct{}{}, nil }
+	jsonHandler := func(_ context.Context, req oaOrderWrapperReq) (struct{}, error) { return struct{}{}, nil }
+
+	// refName 取某路由请求体（或其嵌套 inner）引用的 schema 名。
+	refName := func(t *testing.T, doc map[string]any, path, method string, nested bool) string {
+		t.Helper()
+		ct := "application/json"
+		if !nested {
+			ct = "multipart/form-data"
+		}
+		schema := oaMapAt(t, doc, "paths", path, strings.ToLower(method), "requestBody", "content", ct, "schema")
+		if nested {
+			outer := strings.TrimPrefix(schema["$ref"].(string), "#/components/schemas/")
+			schema = oaMapAt(t, doc, "components", "schemas", outer, "properties", "inner")
+		}
+		ref, ok := schema["$ref"].(string)
+		if !ok {
+			t.Fatalf("%s %s 的 schema 不是 $ref: %v", method, path, schema)
+		}
+		return strings.TrimPrefix(ref, "#/components/schemas/")
+	}
+
+	cases := []struct {
+		name       string
+		jsonMethod string
+		jsonPath   string
+		upMethod   string
+		upPath     string
+		wantBare   string // 拿到裸名的那一侧：upload 或 json
+	}{
+		// 同 method，路径排序在前的 upload 后注册，仍拿裸名
+		{"same_method_reverse_registration", "POST", "/z-json", "POST", "/a-upload", "upload"},
+		// method 优先于 path：POST /z-json 先于 PUT /a-upload 遍历
+		{"method_major_over_path", "POST", "/z-json", "PUT", "/a-upload", "json"},
+		// 同路径不同 method：POST 先于 PUT
+		{"same_path_different_method", "PUT", "/x", "POST", "/x", "upload"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := NewRouter()
+			// 刻意先注册 JSON 侧，再注册 multipart 侧
+			switch c.jsonMethod {
+			case "POST":
+				r.POST(c.jsonPath, jsonHandler)
+			case "PUT":
+				r.PUT(c.jsonPath, jsonHandler)
+			}
+			switch c.upMethod {
+			case "POST":
+				r.POST(c.upPath, uploadHandler)
+			case "PUT":
+				r.PUT(c.upPath, uploadHandler)
+			}
+			doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "t", Version: "1"})
+			loadGeneratedOpenAPI(t, doc)
+
+			upName := refName(t, doc, c.upPath, c.upMethod, false)
+			jsonName := refName(t, doc, c.jsonPath, c.jsonMethod, true)
+			wantUp, wantJSON := "oaOrderSameReq", "oaOrderSameReq2"
+			if c.wantBare == "json" {
+				wantUp, wantJSON = "oaOrderSameReq2", "oaOrderSameReq"
+			}
+			if upName != wantUp || jsonName != wantJSON {
+				t.Fatalf("upload=%s json=%s, want upload=%s json=%s", upName, jsonName, wantUp, wantJSON)
+			}
+
+			again := GenerateOpenAPI(r, OpenAPIInfo{Title: "t", Version: "1"})
+			a, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatalf("marshal first doc: %v", err)
+			}
+			b, err := json.Marshal(again)
+			if err != nil {
+				t.Fatalf("marshal second doc: %v", err)
+			}
+			if !bytes.Equal(a, b) {
+				t.Fatal("重复生成的文档应字节一致")
+			}
+		})
+	}
+}
+
+// TestOpenAPI_ExampleObjectSchemaRule 锁死 map 形态的 example 规则：对象 schema 的 example
+// 必须是 JSON 对象文本，合法时按对象写入，非对象（字符串/数组/非法 JSON）时跳过并告警，
+// 整份文档仍通过 kin-openapi 校验（DOC-25 修复的同一约束在 map 分支上的表现）。
+func TestOpenAPI_ExampleObjectSchemaRule(t *testing.T) {
+	type oaMapExampleReq struct {
+		Good map[string]string `json:"good" example:"{\"a\":\"b\"}"`
+		Bad  map[string]string `json:"bad" example:"示例"`
+		Arr  map[string]string `json:"arr" example:"[1,2]"`
+	}
+	r := NewRouter()
+	r.POST("/map-example", oaTypedNoopHandler(reflect.TypeOf(oaMapExampleReq{})))
+	doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "t", Version: "1"})
+	loadGeneratedOpenAPI(t, doc)
+
+	props := oaMapAt(t, doc, "components", "schemas", "oaMapExampleReq", "properties")
+	good := oaMapAt(t, props, "good")
+	ex, ok := good["example"].(map[string]any)
+	if !ok || ex["a"] != "b" {
+		t.Fatalf("合法对象 example 应按对象写入，实际 %v", good["example"])
+	}
+	for _, name := range []string{"bad", "arr"} {
+		node := oaMapAt(t, props, name)
+		if _, has := node["example"]; has {
+			t.Fatalf("%s 的非对象 example 应被跳过，实际 %v", name, node)
+		}
+	}
 }

@@ -6,7 +6,7 @@
 
 ## 一、心智模型
 
-1. **按来源决定是否绑定**：只有存在 Form 链可绑定字段才解析 query；只有选中的 body 来源存在可绑定字段才读取 body；没有可绑定字段的来源完全不解析、不校验。
+1. **按来源决定是否绑定**：只有存在 Form 链可绑定字段才解析 query；只有选中的 body 来源存在可绑定字段才读取 body；没有可绑定字段的来源完全不解析、不校验。「可绑定」指该来源真能写入字段值，不是字段在标签上可见（`chan`/`func`、文件字段、`json:"-"` 排除的字段都不算 JSON 可绑定）。
 2. **合并而非二选一**：POST/PUT/PATCH 等先严格解析/绑定 query，再绑定 body；body 中出现的字段覆盖 query，缺失字段保留 query。
 3. **path 最后写**：query/body 绑定成功后，路径参数再绑定并覆盖同名值；若 query/body 绑定失败，path 不写入。优先级 path > body > query。
 4. **一旦参与就严格**：query/body/path 已知字段转换失败返回 400；JSON 解码失败 400；不采用“跳过失败字段”的尽力绑定。
@@ -88,12 +88,15 @@ Form 链（query/urlencoded/multipart/path）：
 | `time.Time` | ✅ 按标签/自动探测 | ✅ 按标签/自动探测 | 仅 RFC3339 |
 | `map[K]V` | ❌ 跳过 | ❌ 注册期 panic | ✅ |
 | 具名 struct | ❌ 不递归 | ❌ 注册期 panic | ✅ |
-| `*multipart.FileHeader` / `[]*multipart.FileHeader` | ✅ multipart 文件 | ❌ 注册期 panic | — |
+| `*multipart.FileHeader` / `[]*multipart.FileHeader` | ✅ multipart 文件 | ❌ 注册期 panic | ❌ 解码后清零 |
+| `chan`/`func`/`complex*`/`unsafe.Pointer` | ❌ | ❌ 注册期 panic | ❌ 不算可绑定字段 |
 
 > `path` 只接受标量、`time.Time` 与指向它们的多级指针；slice、`[]byte`、数组、map、struct、文件字段在注册期 panic，详见 [routing.md](routing.md) 的“路径参数”。
 
 - query/form 参数值**不做 TrimSpace**：标量与切片都保留首尾空格；`default` 值仍按默认值规则 Trim。
 - 未知参数与当前来源不可绑定的类型（query/urlencoded 中的 map/struct/文件）按既有规则忽略；JSON 的可绑定类型见上表。
+- **文件只能来自 multipart**：JSON 请求体里的文件键解码后被清零（嵌套结构、map/切片/数组元素里的同样清零），请求侧 JSON schema 也不输出这些属性；`form:"-"` 的文件字段同样不由 JSON 填充。
+- **「可绑定」按实际写入能力判定**：`chan`/`func`/`complex*`/`unsafe.Pointer` 与文件字段都不让 Req 具备 JSON 来源能力；被 `json:"-"` 排除的匿名父嵌入先整体排除再展开。只含这些字段的 Req 完全不读取 body，畸形 JSON 也不报错。
 - 切片元素必须是标量/标量指针；`[]Struct`、数组、指针包裹容器在 query/form 不写入；path 上则注册期 panic。
 - 单字段转换失败立即 400，不写入半成品。
 

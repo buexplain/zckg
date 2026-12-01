@@ -10,6 +10,7 @@
 - `Validate()` 是**顶层 Req 的自定义校验**：在绑定和 nonzero 之后调用，可以访问全部字段。
 - 两者都发生在 core 层、handler 之前；校验失败返回 `*ValidationError`，默认 400。
 - 校验只看绑定/默认值填充后的最终值；`default` 不会让 nonzero 失效（默认值非零则通过，零值仍失败）。
+- `nonzero:"true"` 不得与 `ignore:"true"` 同字段并存：注册期 panic（文档隐藏的必填字段无法用 OpenAPI 表达，见 [reference.md](reference.md)）。
 
 ## 二、nonzero
 

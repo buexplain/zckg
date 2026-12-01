@@ -74,6 +74,34 @@ func TestBuildStructMeta_SourceFlags(t *testing.T) {
 	type fileField struct {
 		F *multipart.FileHeader
 	}
+	type fileSliceField struct {
+		F []*multipart.FileHeader
+	}
+	type chanField struct {
+		Ch chan int `json:"ch"`
+	}
+	type funcField struct {
+		Fn func() `json:"fn"`
+	}
+	type complexField struct {
+		C complex128 `json:"c"`
+	}
+	type chanSliceField struct {
+		Chs []chan int `json:"chs"`
+	}
+	type fileWithText struct {
+		Name string `json:"name"`
+		F    *multipart.FileHeader
+	}
+	type Inner struct {
+		A string `json:"a"`
+	}
+	type jsonDashEmbedded struct {
+		Inner `json:"-"`
+	}
+	type jsonDashEmbeddedFormNamed struct {
+		Inner `json:"-" form:"inner"`
+	}
 	type bothSkipped struct {
 		A string `form:"-" json:"-"`
 	}
@@ -92,7 +120,18 @@ func TestBuildStructMeta_SourceFlags(t *testing.T) {
 		{"json dash", reflect.TypeOf(jsonDash{}), true, false, false, true},
 		{"json dash comma", reflect.TypeOf(jsonDashComma{}), true, false, true, true},
 		{"map", reflect.TypeOf(mapField{}), false, false, true, true},
-		{"file", reflect.TypeOf(fileField{}), false, true, true, true},
+		// 文件只能来自 multipart：FileHeader 不具备 JSON 来源能力（DOC-26）
+		{"file", reflect.TypeOf(fileField{}), false, true, false, true},
+		{"file slice", reflect.TypeOf(fileSliceField{}), false, true, false, true},
+		{"file with text", reflect.TypeOf(fileWithText{}), true, true, true, true},
+		// chan/func/complex 承载不了 JSON 值，不让 Req 具备 JSON 来源能力（DOC-27）
+		{"chan", reflect.TypeOf(chanField{}), false, false, false, false},
+		{"func", reflect.TypeOf(funcField{}), false, false, false, false},
+		{"complex", reflect.TypeOf(complexField{}), false, false, false, false},
+		{"chan slice", reflect.TypeOf(chanSliceField{}), false, false, false, false},
+		// 匿名父字段 json:"-" 整块排除 JSON，子字段 Form 链仍在（DOC-27）
+		{"json dash embedded", reflect.TypeOf(jsonDashEmbedded{}), true, false, false, true},
+		{"json dash embedded form named", reflect.TypeOf(jsonDashEmbeddedFormNamed{}), true, false, false, true},
 		{"both skipped", reflect.TypeOf(bothSkipped{}), false, false, false, false},
 		{"empty", reflect.TypeOf(empty{}), false, false, false, false},
 	}
@@ -779,4 +818,103 @@ func TestBuildStructMeta_TimeTagsOnAllBoundForms(t *testing.T) {
 			t.Errorf("绑定不支持的形态 %s 不应解析时间标签，实际 format=%q tz=%v", name, fm.timeFormat, fm.timeLocation)
 		}
 	}
+}
+
+// TestBuildStructMeta_IgnoreNonzeroConflict 锁死 DOC-24：ignore:"true" 与 nonzero:"true"
+// 并存时注册期 panic。ignore 只隐藏文档、nonzero 仍让运行时必填，两者并存会让 OpenAPI
+// 放行缺字段的请求而运行时 400，接受集合分裂且 3.0 无法表达「隐藏的必填字段」。
+// 覆盖 ParseBool 的真值变体、单标签、假值、双排除字段（不解析 nonzero）与匿名嵌入。
+func TestBuildStructMeta_IgnoreNonzeroConflict(t *testing.T) {
+	type conflictReq struct {
+		Token string `json:"token" ignore:"true" nonzero:"true"`
+	}
+	type conflictTrueVariants struct {
+		Token string `json:"token" ignore:"1" nonzero:"t"`
+	}
+	type ignoreOnly struct {
+		Token string `json:"token" ignore:"true"`
+	}
+	type nonzeroOnly struct {
+		Token string `json:"token" nonzero:"true"`
+	}
+	type ignoreFalse struct {
+		Token string `json:"token" ignore:"false" nonzero:"true"`
+	}
+	type nonzeroFalse struct {
+		Token string `json:"token" ignore:"true" nonzero:"false"`
+	}
+	type ignoreInvalid struct {
+		Token string `json:"token" ignore:"yes" nonzero:"true"`
+	}
+	type bothExcluded struct {
+		Token string `form:"-" json:"-" ignore:"true" nonzero:"true"`
+		Keep  string `json:"keep"`
+	}
+	type embeddedConflict struct {
+		conflictReq
+		Keep string `json:"keep"`
+	}
+
+	cases := []struct {
+		name string
+		typ  reflect.Type
+		// wantStruct 为 panic 消息应指名的结构体：匿名嵌入的冲突在展开子结构时被发现，
+		// 消息指向真正持有该字段的类型，而不是外层 Req。
+		wantStruct string
+		wantPanic  bool
+	}{
+		{"both_true", reflect.TypeOf(conflictReq{}), "conflictReq", true},
+		{"parsebool_true_variants", reflect.TypeOf(conflictTrueVariants{}), "conflictTrueVariants", true},
+		{"embedded_conflict", reflect.TypeOf(embeddedConflict{}), "conflictReq", true},
+		{"ignore_only", reflect.TypeOf(ignoreOnly{}), "", false},
+		{"nonzero_only", reflect.TypeOf(nonzeroOnly{}), "", false},
+		{"ignore_false", reflect.TypeOf(ignoreFalse{}), "", false},
+		{"nonzero_false", reflect.TypeOf(nonzeroFalse{}), "", false},
+		{"ignore_invalid_value", reflect.TypeOf(ignoreInvalid{}), "", false},
+		{"both_sources_excluded", reflect.TypeOf(bothExcluded{}), "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				_ = buildStructMeta(tc.typ)
+			}()
+			if !tc.wantPanic {
+				if recovered != nil {
+					t.Fatalf("不应 panic，实际 %v", recovered)
+				}
+				return
+			}
+			if recovered == nil {
+				t.Fatal("ignore + nonzero 组合应在注册期 panic")
+			}
+			msg := fmt.Sprint(recovered)
+			for _, want := range []string{"Token", tc.wantStruct, `ignore:"true"`, `nonzero:"true"`} {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("panic 消息应含 %q，实际 %q", want, msg)
+				}
+			}
+		})
+	}
+}
+
+// TestRouter_RegisterIgnoreNonzeroConflictPanic 验证冲突在真实注册入口（router.POST）
+// 就被拒绝，而不是等到生成 OpenAPI 或请求期才暴露。
+func TestRouter_RegisterIgnoreNonzeroConflictPanic(t *testing.T) {
+	type conflictReq struct {
+		Token string `json:"token" ignore:"true" nonzero:"true"`
+	}
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			t.Fatal("注册含 ignore+nonzero 的 Req 应 panic")
+		}
+		if !strings.Contains(fmt.Sprint(recovered), `ignore:"true"`) {
+			t.Fatalf("unexpected panic: %v", recovered)
+		}
+	}()
+	NewRouter().POST("/conflict", func(_ context.Context, _ conflictReq) (struct{}, error) {
+		return struct{}{}, nil
+	})
 }

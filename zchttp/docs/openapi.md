@@ -60,17 +60,17 @@ type DeleteUserReq struct {
 | 标签 | Req | Res | 说明 |
 | --- | --- | --- | --- |
 | `description` | ✅ | ✅ | 字段描述 |
-| `example` | ✅ | ✅ | schema `example`，按类型转换 |
-| `ignore:"true"` | ✅ | ✅ | 从 schema/query 排除；path 声明除外 |
+| `example` | ✅ | ✅ | schema `example`，按类型转换；对象形态（struct/map）必须是 JSON 对象文本，否则跳过并告警 |
+| `ignore:"true"` | ✅ | ✅ | 从 schema/query 排除；path 声明除外；与 `nonzero:"true"` 同字段并存时注册期 panic |
 | `default` | ✅ | ❌ | 请求 schema 展示；响应不展示 |
 | `nonzero` | ✅ | ❌ | 影响请求 `required`；响应不参与 |
 | `time_format` | ✅ | ❌ | 仅表单形态读；JSON 请求体/响应恒 date-time |
 | `deprecated` | ✅ | ✅ | schema/query/path 参数输出 |
 
 - 同一类型同时作 Req/Res 时生成两份：请求裸名 `<Type>`，响应 `<Type>Response`；响应不读请求侧约束。
-- 同一类型既作 multipart 顶层请求体又作 JSON 请求结构（同角色）时，因 `form` 维度不同生成两份，后注册者名追加序号（`Type2`）；响应变体仍用 `<Type>Response`。
+- 同一类型既作 multipart 顶层请求体又作 JSON 请求结构（同角色）时，因 `form` 维度不同生成两份，**后遍历者**名追加序号（`Type2`）；响应变体仍用 `<Type>Response`。遍历顺序是排序后的 method 升序、同 method 再 path 升序，**与路由注册顺序无关**：先注册 `/z-json` 后注册 `/a-upload`，裸名仍归 `/a-upload`。重复生成结果字节一致。
 - `ignore` 影响请求/响应 schema 与 query，不影响 path 声明。
-- 值类型嵌套 struct 的 `deprecated` 作为 `$ref` 兄弟键输出，但 OpenAPI 3.0 工具忽略；需要生效用指针嵌套。
+- 值类型嵌套 struct 的 `deprecated`（及 `description`/`example`）由 `{allOf:[$ref]}` 外层承载，与指针嵌套一样生效；`$ref` 不带任何兄弟键。
 
 ### deprecated 标记
 
@@ -95,7 +95,7 @@ type UpdateUserReq struct {
 
 - 生成字段 schema 的 `"deprecated": true`；GET/DELETE/HEAD 的 query 参数、所有方法的 path 参数在 Parameter Object 顶层输出同一标记。
 - 其余方法仍保留 requestBody；要从 body schema 移除路径字段，用 `ignore:"true"`（path 声明仍保留）。
-- 值类型嵌套 struct 字段的 deprecated 作为 `$ref` 兄弟键写入，但 OpenAPI 3.0 工具忽略；需要生效用指针嵌套。
+- 值类型嵌套 struct 字段的 deprecated 由 `{allOf:[$ref]}` 外层承载（不 nullable），指针嵌套为 `{nullable:true, allOf:[$ref]}`；两者都不写 `$ref` 兄弟键——那会让整份文档通不过 OpenAPI 3.0 校验。
 - 单文件/文件切片的 binary schema 也保留 deprecated/description/example；切片/数组/map 的标记只作用于字段自身，不传给元素。
 
 废弃原因写在 `description`（支持 Markdown）：
@@ -113,7 +113,7 @@ Go 原始字符串不能转义反引号；`\x60` 由 `reflect.StructTag.Get` 还
 - query/path/multipart 顶层：Form 链绑定名（`form` > 普通 `json` > 字段名）；`json:"-"`/`json:"-,"` 回退字段名，`form:"-"` 不参与。
 - multipart 顶层只展示 `bindValues` 可写入的扁平字段：标量、标量指针、标量切片、文件字段；命名 struct/map/数组/多层容器/指针包裹容器不输出。
 - JSON 请求体、响应、嵌套 struct：`encoding/json` 规则——json 名优先、空/非法名回退字段名、`json:"-"` 排除、`json:"-,"` 名为 `-`、匿名嵌入展开/带名嵌套、同深度冲突丢弃；`form` 不参与。
-- 与 `encoding/json` 的差异：未导出匿名指针嵌入不展开；`,string` 不改变 schema 类型；JSON 请求体不读 `time_format`；`[]byte` 请求侧按字节数组描述。
+- 与 `encoding/json` 的差异：未导出匿名指针嵌入不展开；`,string` 不改变 schema 类型；JSON 请求体不读 `time_format`；`[]byte` 请求侧按字节数组描述；**请求侧跳过文件字段**（`*multipart.FileHeader` 及其切片，含嵌套结构里的）——文件只能来自 multipart，JSON 解码后会被清零，展示它们会误导调用方。响应角色照实描述序列化产物，不跳过。
 
 ## 五、类型映射
 
@@ -127,10 +127,11 @@ Go 原始字符串不能转义反引号；`\x60` 由 `reflect.StructTag.Get` 还
 | `float32` | `{type:number, format:float}` |
 | `float64` | `{type:number, format:double}` |
 | `time.Time` | query/form/multipart/path 默认 date-time；`unix*` 为 integer/int64；JSON 请求体/响应恒 date-time |
-| `[]byte`/命名 byte slice | Req：array 0..255 + nullable；Res：string/byte（base64） |
+| `[]byte`/命名 byte slice | Req：array 0..255 + nullable；Res：string/byte（base64）+ nullable（nil slice 序列化为 `null`，不是 `""`） |
 | 切片/数组 | array + items；普通切片 nullable，固定数组不 |
 | 结构体 | `$ref` 到 components/schemas |
 | 指针 | 指向 `$ref` → `{nullable:true, allOf:[$ref]}`；否则加 nullable |
+| 顶层 `*Res` | 包装层的 `data` 为 `{nullable:true, allOf:[$ref]}`（handler 返回 nil 时 `data:null`）；值类型 `Res` 的 `data` 是裸 `$ref`，不可空 |
 | `map[K]V` | object + additionalProperties + nullable；非 string key 在 description 注明 |
 | 文件 | `string/binary` 或 array of binary |
 
@@ -152,6 +153,8 @@ Go 原始字符串不能转义反引号；`\x60` 由 `reflect.StructTag.Get` 还
 
 响应 schema 不输出 `required`：nonzero 是请求侧运行时约束，响应没有对应语义。
 
+`ignore:"true"` 与 `nonzero:"true"` 不得同字段并存（注册期 panic）：前者把字段从 schema 隐藏、后者让它在运行时必填，生成的契约无法表达这种「隐藏的必填字段」，只会放行运行时拒绝的请求。
+
 带 json 名的匿名嵌入在 JSON schema 中是嵌套对象；若其扁平 nonzero 子字段无法由 default 满足，父级会把嵌入属性名加入 required。无 json 名的匿名嵌入不产生属性，必填子字段直接列在父级 `required`。
 
 ## 七、参数位置
@@ -166,7 +169,7 @@ Go 原始字符串不能转义反引号；`\x60` 由 `reflect.StructTag.Get` 还
 ### 其余方法
 
 - 生成 `requestBody`；含文件字段（含嵌入 struct 中的）→ `multipart/form-data`，否则 `application/json`。
-- multipart 顶层只描述扁平字段；命名 struct/map/数组/多层容器不输出。
+- multipart 顶层只描述扁平字段；命名 struct/map/数组/多层容器不输出。`form:"-"` 的文件字段不算 multipart 文件字段：既不出现在 multipart schema，也不出现在 JSON schema。
 - `requestBody.required`：以 `defaultReq` 为初始状态，排除 path 字段后跑内建 `validateNonzero`；失败为 true。自定义 `Validate` 不参与。该推导有意比运行时可接受输入更严格（不考虑 query 满足 body 字段）。
 - `KeepRawBody`：非路径字段作 query，requestBody 固定 `{"content":{"*/*":{"schema":{}}}}`，不 required；GET/DELETE/HEAD 上无效果。
 
@@ -181,6 +184,7 @@ Go 原始字符串不能转义反引号；`\x60` 由 `reflect.StructTag.Get` 还
 ## 八、响应
 
 - 统一包装为 `Response_<Type>`，`data` 指向 `<Type>Response`；成功固定 200。
+- 顶层 `*Res` 的 `data` 为 `{nullable:true, allOf:[$ref]}`（handler 返回 nil 时 `data:null`）；值类型 `Res` 的 `data` 是裸 `$ref`，不可空。同一类型同时以值/指针形式返回时，两份包装的可空性不同，不能共用：先遍历到的占用 `Response_<Type>`，另一份追加序号（`Response_<Type>2`）。
 - `OpenAPIInfo.ResponseWrapper` 为 nil 时用默认 `{data, code, message}`；非 nil 必须是 struct/`*struct`，导出字段必须有非空 json 名或 `json:"-"`，且恰有一个 interface kind 占位符；否则 panic。
 - 自动响应 schema 只描述默认 JSON 响应（`[]byte` base64）；自定义 `OnResponse` 输出文件/流/Protobuf 时不再适用。
 

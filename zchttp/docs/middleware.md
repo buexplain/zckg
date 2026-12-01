@@ -118,7 +118,8 @@ func responseLogger(ctx context.Context, w http.ResponseWriter, r *http.Request,
 - 最外层仍返回 error 时，引擎按类型分发：
   - `*BindingError` / `*ValidationError` → `OnValidationError`（默认 400）；
   - 其余 → `OnError`（默认 500）。
-- 中间件返回 nil 可吞掉错误；返回包装后的 error 会改变类型分发。
+- 分发用 `errors.As` 沿错误链匹配，**`%w` 包装不改变分类**：`fmt.Errorf("wrap: %w", next(w, r))` 仍按下游的 `*BindingError`/`*ValidationError` 走 400，消息保留包装前缀。`errors.Join` 与自定义 `Unwrap`（含 `Unwrap() []error`）同样穿透。
+- 只有两种写法会改变结果：返回 nil 吞掉错误（引擎不再写任何响应；若错误发生在绑定阶段，handler 根本没执行，客户端得到空的 200）；返回与原错误无关联的新 error（如 `errors.New("bad request")`）——错误链断开，落到 `OnError` 的 500。
 
 ## 六、panic 恢复
 
@@ -126,7 +127,8 @@ func responseLogger(ctx context.Context, w http.ResponseWriter, r *http.Request,
 
 - `OnPanic` 收到最近一次成功传给 `next` 的 w/r；
 - 默认 `DefaultPanicHandler` 记录 panic 与 stack，未写响应才返回 500；
-- 自定义 `OnPanic` 若再次 panic，引擎第二层 recover 记录并兜底 500，不会递归调用 `OnPanic`。
+- 自定义 `OnPanic` 若再次 panic，引擎第二层 recover 记录并兜底 500，不会递归调用 `OnPanic`；
+- **例外**：`panic(http.ErrAbortHandler)` 不被恢复——引擎原样重新 panic，`OnPanic` 不调用、响应不写，由 `net/http` 中止请求（客户端得到连接中断）。中间件可用它放弃本次请求；注意包装后的哨兵（`%w`）不生效，仍按普通 panic 处理。详见 [http-engine-callback](http-engine-callback.md)。
 
 ## 七、注册与快照
 

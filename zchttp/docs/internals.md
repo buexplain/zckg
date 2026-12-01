@@ -17,7 +17,8 @@ structMeta
  ├─ hasFormText bool      // 至少一个 Form 链可绑定的标量/标量切片
  ├─ hasFormFile bool      // 至少一个 Form 链文件字段
  ├─ hasJSON bool          // 至少一个 JSON 可绑定字段
- └─ hasAnyBody bool       // 前 3 者任一
+ ├─ hasAnyBody bool       // 前 3 者任一
+ └─ jsonHasFileField bool // JSON 解码产物中可能出现文件字段（含嵌套），解码后需递归清零
 ```
 
 `fieldMeta` 缓存：Form 链绑定名、字段索引路径、`jsonIncluded`、`excluded`、`nonzero`、`hasDefault`、`defaultVal`、`defaultSatisfiesNonzero`、切片/文件标记、`time_format`/`time_location`。请求期绑定、校验、默认值、OpenAPI 都直接读它，不再解析标签。
@@ -25,13 +26,15 @@ structMeta
 ### 2. 来源投影
 
 - `resolveFormName`：`form` 普通名 → 普通 `json` 名 → 字段名；`form:"-"` 返回空；`json:"-"`/`json:"-,"` 的 `-` 不污染 Form 链，回退字段名。
-- `jsonIncluded`：精确 `json:"-"` 为 false；`json:"-,"` 为 true，键名 `-`。
+- `jsonIncluded`：精确 `json:"-"` 为 false；`json:"-,"` 为 true，键名 `-`；再与 `isJSONBindableType` 取合——`chan`/`func`/`complex*`/`unsafe.Pointer` 与文件类型为 false（自定义 `UnmarshalJSON`/`UnmarshalText` 一律 true，struct 不递归判定）。
 - `excluded`：`name == "" && !jsonIncluded`，两个来源都不参与，整体跳过后续标签解析。
-- 文件字段只在 Form 链绑定名非空时判定；`form:"-"` 的文件字段不算 multipart 文件字段。
+- 文件字段只在 Form 链绑定名非空时判定；`form:"-"` 的文件字段不算 multipart 文件字段，但仍不具备 JSON 来源能力。
+- `jsonHasFileField` 由 `typeHasFileField` 沿指针/容器/结构体导出字段递归得出（visiting 防结构体环、depth 防自引用命名类型），只作为清零闸门，不解析 json 标签。
 
 ### 3. 匿名嵌入展开
 
 - 导出 struct / 指向 struct 的指针、未导出值 struct：递归展开为扁平字段，`indices` 变为多级路径。
+- 父嵌入带 `json:"-"` 时先整体排除再展开：子字段 `jsonIncluded=false`，`excluded` 按 Form 链名是否为空重算（Form 链不受影响）。
 - 未导出匿名指针嵌入：跳过展开并 `slog.Warn`（`fieldByIndex` 无法对未导出字段 `Set`）。
 - 自引用嵌入：`visiting` 检测环，命中时跳过并告警。
 - 展开后的字段沿用子字段的绑定名；重复名检查在展开后的 `meta.fields` 上做。
@@ -112,7 +115,7 @@ bindRequestData(r, reqPtr, meta, multipartMaxMemory, keepRawBody)
 
 `bindBody` 先 `mime.ParseMediaType`（主类型小写）：
 
-- `application/json`：有 `hasJSON` 才解码；空 body 视为 EOF 合法。
+- `application/json`：有 `hasJSON` 才解码；空 body 视为 EOF 合法。解码走 `decodeJSONIntoReq`：`jsonHasFileField` 为真时用 `zeroFileFields` 递归清零文件字段（map 元素不可寻址，复制副本清零后写回）。
 - `application/x-www-form-urlencoded`：有 `hasFormText` 才解析；复制 request、清空 query、伪装 POST，只读 body；保留 `ParseForm` 的 10 MB 上限。
 - `multipart/form-data`：有 `hasFormText` 或 `hasFormFile` 才 `ParseMultipartForm`；复制 request 清空 query；把 `MultipartForm`/`Form`/`PostForm` 写回原 request。
 - 其他：有 `hasJSON` 时按 JSON 解码（空 body 合法）。
@@ -270,12 +273,12 @@ errors.As(*ValidationError) || errors.As(*BindingError) → OnValidationError
 
 ### 3. 默认回调
 
-- `DefaultResponseHandler`：未写响应才编码 JSON；编码失败（含 func/chan）→ 500 text/plain；写出失败只记日志。
+- `DefaultResponseHandler`：未写响应才编码 JSON（**不调用 `WantHtml`**，成功响应恒 `application/json`）；编码失败（含 func/chan）→ 500 text/plain；写出失败只记日志。
 - `DefaultErrorHandler`：未写响应才输出 500；详情只写日志。
 - `DefaultValidationErrorHandler`：未写响应才输出 400，回显 `err.Error()`。
 - `DefaultNotFoundHandler`：未写响应才输出 404。
 - `DefaultPanicHandler`：记录 panic + stack；未写响应才输出 500。
-- 所有默认回调都按 `WantHtml` 选择 HTML/JSON；日志带 `zckg=zchttp`。
+- 失败路径的四个默认回调（Error/ValidationError/NotFound/Panic）按 `WantHtml` 选择 HTML/JSON，成功响应不参与协商；日志带 `zckg=zchttp`。
 
 JSON 编码使用池化 `json.Encoder`，关闭 HTML 转义；先编码到缓冲，成功后再写响应。
 
@@ -297,14 +300,14 @@ JSON 编码使用池化 `json.Encoder`，关闭 HTML 转义；先编码到缓冲
 
 - 请求变体：裸名 `<Type>`；
 - 响应变体：`<Type>Response`；
-- 同类型同角色但 form 不同（multipart 顶层 vs JSON 结构）：`uniqueName` 追加序号（`Type2` 等）。
+- 同类型同角色但 form 不同（multipart 顶层 vs JSON 结构）：`uniqueName` 按**排序后的 method/path 遍历顺序**分配裸名与序号（`Type2` 等），注册顺序不决定名称。
 
 `registerStructSchema` 先占位再填充，支持递归 struct 循环引用。
 
 ### 3. 字段命名
 
 - query/path/multipart 顶层：`meta.fields` 的 Form 链名；multipart 只输出 `isQueryBindableType` 或文件字段，命名 struct/map/数组/多层容器跳过。
-- JSON 请求体、响应、嵌套 struct：`jsonFields`，按 `encoding/json` 规则（标签名、匿名嵌入展开、同深度冲突丢弃/标签优先）。
+- JSON 请求体、响应、嵌套 struct：`jsonFields`，按 `encoding/json` 规则（标签名、匿名嵌入展开、同深度冲突丢弃/标签优先）。请求角色额外跳过 `isFileType` 的字段（运行期会清零）；响应角色照实描述序列化产物，不跳过。
 
 ### 4. `typeToSchema`
 
@@ -327,11 +330,12 @@ JSON 编码使用池化 `json.Encoder`，关闭 HTML 转义；先编码到缓冲
 - `requestBodyRequired`：以 `defaultReq` 为初始状态，排除 path 字段后跑 `validateNonzero`；失败 → body required。自定义 `Validate` 不参与。
 - `KeepRawBody`：其余方法把非路径字段作 query，requestBody 固定 `{"content":{"*/*":{"schema":{}}}}`。
 - 响应：统一包装 `Response_<Type>`，data 指向 `<Type>Response`；`OpenAPIInfo.ResponseWrapper` 可自定义包装并校验占位符。
+- `wrapResponseSchema` 保留顶层 Res 的指针语义（`buildOperation` 不再提前 deref）：指针形式的 data 用 `{nullable:true, allOf:[$ref]}`；`wrapperData` 记录每个包装名用过的 data schema，值/指针形式冲突时按序号另起一份包装。
 
 ### 6. 展示规则
 
 - 请求 schema 才展示 default；响应不展示。
 - 请求 schema 的 required 由 `nonzero` + 有效非零 default 推断；响应不输出 required。
 - `ignore` 影响 schema/query，不影响 path 声明。
-- 值 struct 的 deprecated 作为 `$ref` 兄弟键输出，但 OpenAPI 3.0 工具忽略；指针 struct 用 allOf 外层承载。
+- 嵌套 struct 的装饰（description/example/deprecated）一律挂在 allOf 外层：`decorateRef` 有装饰时包 `{allOf:[$ref]}`、无装饰时保持裸 `$ref`；指针链上的内层副本由 `stripFieldDecorations` 摘除。`$ref` 兄弟键会让整份文档通不过 OpenAPI 3.0 校验，不是「工具忽略」。
 - 多层容器中的 struct 不可达时不展示 default；同一类型在单层/值嵌套路径可达时按类型并集展示。

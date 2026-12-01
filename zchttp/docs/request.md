@@ -40,16 +40,19 @@ func CreateUser(ctx context.Context, req CreateUserReq) (CreateUserRes, error) {
 | `json:"x"` | `x`（普通 json 名 fallback） | `x` |
 | `json:"-"` | 回退字段名 | 不参与 |
 | `json:"-,"` | 回退字段名 | 键名 `-` |
+| `form:"-" json:"-"` | 不参与 | 不参与 |
 
 - Form 链优先级：`form` > 普通 `json` 名 > 字段名。
 - JSON 完全按 `encoding/json`，`form` 标签无效。
 - Path 参数复用 Form 链绑定名。
-- `form:"-"` 只跳过 Form 链；`json:"-"` 只跳过 JSON。
+- `form:"-"` 只跳过 Form 链；`json:"-"` 只跳过 JSON。**两者同时写**（`form:"-" json:"-"`）则字段整体排除：注册期跳过后续标签解析，`default` 不填充、`nonzero` 不校验、`time_format`/`time_location` 不解析，OpenAPI 也不输出。
+- 文件字段（`*multipart.FileHeader` 及其切片）只能来自 multipart：JSON 请求体里的文件键解码后被清零，嵌套结构、map/切片/数组元素里的文件字段同样清零，JSON schema 也不输出这些属性。
+- `chan`/`func`/`complex*`/`unsafe.Pointer` 承载不了 JSON 值，不算 JSON 可绑定字段；只含这类字段（或只含被 `json:"-"` 排除的字段/匿名父嵌入）的 Req 完全不读取 body。
 
 ## 三、匿名嵌入
 
 - **query / form / path**：匿名嵌入（值或 `*struct`）展开为顶层字段，按子字段绑定名直接绑定。
-- **JSON**：按 `encoding/json`——无 json 名的匿名嵌入展开到父级；带 json 名的匿名嵌入作为父级嵌套对象。
+- **JSON**：按 `encoding/json`——无 json 名的匿名嵌入展开到父级；带 json 名的匿名嵌入作为父级嵌套对象。父嵌入带 `json:"-"` 时先整体排除，再决定是否展开：其子字段一律不参与 JSON 绑定，也不让 Req 具备 JSON 来源能力（Form 链不受影响）。
 - 嵌入指针在注册期由 `fieldByIndex` 物化，内部 default 与顶层一样在注册期填充；内部 `nonzero` 没有“父字段判零”环节，等价于顶层必填。
 - 未导出匿名指针嵌入（`type Req struct { *base }`）不展开：query/form 不绑定、不填默认值、不做 nonzero、OpenAPI 不输出；JSON 只有在 Req 还有其他 JSON 可绑定字段、body 被解码时才可能报 `json: cannot set embedded pointer to unexported struct`（400）。只含该嵌入的 Req 不读取 body，JSON 内容不会被绑定。
 - 展开后的字段与顶层字段在 Form 链/默认值/校验上等价；JSON 仍按 json 标签规则。
@@ -139,7 +142,7 @@ type ListUserReq struct {
 - `ignore:"true"` 从请求/响应 schema 与 query 排除；path 声明仍保留。
 - `example` 按字段 schema 类型转换；`description`/`deprecated` 只影响文档。
 - `OpenAPIMeta` 只能嵌入 Req（顶层）；标签 `tags`/`summary`/`description`/`deprecated` 生成操作级元信息；写在 Res 上会告警且无效。
-- 值类型嵌套 struct 的 `deprecated` 会作为 `$ref` 兄弟键写入，但 OpenAPI 3.0 工具忽略；需要生效用指针嵌套。
+- 值类型嵌套 struct 的 `deprecated` 由 `{allOf:[$ref]}` 外层承载，与指针嵌套一样生效（`$ref` 兄弟键会让整份文档校验失败，框架不产出）。
 
 ## 九、综合示例
 

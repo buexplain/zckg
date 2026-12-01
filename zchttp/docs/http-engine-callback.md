@@ -32,7 +32,7 @@ type HttpEngine struct {
 
 | 回调 | 触发 | 默认行为 |
 | --- | --- | --- |
-| `DefaultResponseHandler` | handler 成功且未写响应 | JSON `{data:res, code:0, message:"success"}`；res 无法编码（func/chan）→ 500 text/plain `internal server error`；写出失败只记日志 |
+| `DefaultResponseHandler` | handler 成功且未写响应 | **恒 JSON**（不看 `WantHtml`）`{data:res, code:0, message:"success"}`；res 无法编码（func/chan）→ 500 text/plain `internal server error`；写出失败只记日志 |
 | `DefaultErrorHandler` | 其他 error | 500；详情只写日志，客户端只见通用消息 |
 | `DefaultValidationErrorHandler` | BindingError/ValidationError | 400；回显 `err.Error()` |
 | `DefaultNotFoundHandler` | 路由未命中 | 404 |
@@ -41,9 +41,10 @@ type HttpEngine struct {
 所有默认回调：
 
 - 先检查 `IsResponseWritten(w)`，已写则跳过；
-- 按 `WantHtml(r)` 选择 HTML 或 JSON；
 - 日志带 `zckg=zchttp`（业务自定义日志不需要）；
 - 默认 JSON 由池化 `json.Encoder` 生成，关闭 HTML 转义。
+
+内容协商只作用于**失败路径**：`DefaultErrorHandler`、`DefaultValidationErrorHandler`、`DefaultNotFoundHandler`、`DefaultPanicHandler` 按 `WantHtml(r)` 选择 HTML 或 JSON；`DefaultResponseHandler` 不参与协商，`Accept: text/html` 的成功响应仍是 `application/json`。需要 HTML 成功响应时自行在 handler 里写 `w`（已写响应会让默认回调跳过），或替换 `OnResponse`。
 
 `WantHtml`：
 
@@ -83,6 +84,8 @@ errors.As(*BindingError) || errors.As(*ValidationError)
 - `OnResponse`/`OnError`/`OnValidationError`/`OnNotFound`。
 
 `OnPanic` 收到最近一次成功传给 `next` 的 w/r；进入中间件链前 panic 用初始 writer/request。默认处理器记录 method/path/panic/stack，未写响应才 500。
+
+**唯一例外：`http.ErrAbortHandler`**。recover 到该哨兵时引擎原样重新 panic，不调用 `OnPanic`、不写任何响应，交由 `net/http` 中止本次请求且不记录 panic 日志——与标准库语义一致，客户端表现为连接中断（EOF）。判定用等值比较（`recovered == http.ErrAbortHandler`），因此 `fmt.Errorf("...: %w", http.ErrAbortHandler)` 这类**包装后的哨兵不是哨兵**，仍走 `OnPanic` → 500。需要中止请求（上游断连、反向代理放弃转发等）时直接 `panic(http.ErrAbortHandler)`，不要包装。
 
 `OnPanic` 自身再 panic：`invokePanicHandler` 第二层 recover 记录，响应未写时兜底 `WriteHeader(500)`，不递归调用 `OnPanic`，也不会传播到 `net/http`。
 

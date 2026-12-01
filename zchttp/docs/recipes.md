@@ -31,7 +31,7 @@ func upload(ctx context.Context, req UploadReq) (UploadRes, error) {
 
 - 文件字段类型必须是 `*multipart.FileHeader` 或 `[]*multipart.FileHeader`；有 Form 链绑定名才算文件字段。
 - multipart 解析受 `MultipartFormMaxMemory`（默认 32 MB）与 `MaxBodyBytes`（默认 32 MB）双重限制；文件超出内存部分落临时盘。
-- 没有文件字段的 Req 不会走 multipart；带文件字段的请求按 multipart 解析。
+- 只要 Req 有 Form 文本字段**或**文件字段，`multipart/form-data` 请求就会被解析：纯文本 multipart（没有文件 part）同样正常绑定，`r.MultipartForm` 被填充；两类字段都没有才跳过 body。
 - 文件字段与 `KeepRawBody` 冲突，注册期 panic。
 
 ## 反向代理（保留原始请求体）

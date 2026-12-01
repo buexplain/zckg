@@ -34,6 +34,7 @@
 | `json:"-"` | **回退字段名** | **不参与** |
 | `json:"-,"` | **回退字段名** | 键名 `-` |
 | `form:"-" json:"x"` | 不参与 | `x` |
+| `form:"-" json:"-"` | **不参与** | **不参与** |
 
 规则：
 
@@ -42,6 +43,7 @@
 - `form:"-"` 只跳过 Form 链，字段仍可被 JSON 绑定。
 - Path 参数完全复用 Form 链绑定名。
 - 未导出普通字段跳过；未导出值嵌入展开；未导出匿名指针嵌入跳过（见下）。
+- **双排除例外**：`form:"-" json:"-"` 的字段两个来源都不参与，注册期整体跳过后续标签解析——`default` 不填充、`nonzero` 不校验、`time_format`/`time_location` 不解析，OpenAPI 也不输出。想让 default/nonzero 生效，至少要保留一个来源。
 
 ### 3. `default`
 
@@ -51,6 +53,7 @@
 - 值必须能被运行时解析：`int` 的 `"abc"`、`bool` 的 `"yes"`、`NaN`/`Inf`、含非法元素的切片都视为无效；注册期 `slog.Warn`，`hasDefault=false`，运行时/OpenAPI 都不填充/展示。
 - 标量值先 `TrimSpace`；切片先 `TrimSpace` 再去除首尾逗号，Trim 后为空视为空切片 `[]`。
 - 两阶段：注册期填充模板中“注册期可达”的零值字段；请求期只补 nil 指针（详见“默认值规则”）。
+- 例外：`form:"-" json:"-"` 双排除字段整体跳过标签解析，`default` 不生效（见“`json` 与 `form`”）。
 
 ### 4. `nonzero`
 
@@ -60,6 +63,7 @@
 - 与 `default` 独立解析：校验阶段看的是默认值填充后的值；OpenAPI 只有“能解析且本身非零”的 default 才能取消 required。
 - 递归：嵌套 struct/指针、单层容器（`[]Struct`、`[]*Struct`、`[N]Struct`、`[N]*Struct`、`map[K]Struct`、`map[K]*Struct`）及其任意层非 nil 指针包裹；固定数组即使整体为零也逐元素；nil/空切片、nil map 无元素；多层容器不穿透。
 - 错误路径使用 Form 链绑定名；切片/数组不附加索引；map 追加 `fmt.Sprint(key)`，key 中的点号不转义。
+- 例外：`form:"-" json:"-"` 双排除字段整体跳过标签解析，`nonzero` 不生效（见“`json` 与 `form`”）。
 
 ### 5. `time_format` / `time_location`
 
@@ -69,13 +73,15 @@
 - `time_location`：默认 `time.Local`；解析失败降级为 `time.Local` 并 `slog.Warn`。
 - 支持 `time.Time`、其任意层指针、`[]time.Time`、`[]*time.Time`；`[][]time.Time`、`*[]time.Time`、`map[K]time.Time` 不参与标量绑定。
 - 时间切片的空字符串元素跳过并保留原位置旧值；旧值为零时间时仍为零时间。
+- 例外：`form:"-" json:"-"` 双排除字段整体跳过标签解析，两个时间标签都不生效。
 
 ### 6. `ignore` / `example` / `description` / `deprecated`
 
 - `ignore:"true"`：从请求/响应 schema 与 query 中排除字段，不影响绑定/校验；path 参数声明受 OpenAPI 规范强制，不受影响。
-- `example`：只用于 OpenAPI；按字段 schema 类型转换（integer→int64、number→float64、boolean→bool；无法转换保留字符串；数组按逗号拆分）。
+- **`ignore:"true"` 与 `nonzero:"true"` 不得同时出现在同一字段**：注册期直接 panic。ignore 只隐藏文档、运行时仍必填，OpenAPI 会放行缺字段的请求而运行时返回 400，接受集合分裂且 3.0 无法表达「隐藏的必填字段」。要隐藏又要必填，请去掉 `ignore` 改用自定义 `OnValidationError` 脱敏，或去掉 `nonzero` 在 `Validate()` 里自行校验。
+- `example`：只用于 OpenAPI；按字段 schema 类型转换（integer→int64、number→float64、boolean→bool；无法转换保留字符串；数组按逗号拆分）。**对象形态例外**（struct 的 `$ref`/`allOf`、`map`）：值必须是 JSON 对象文本（如 `example:"{\"city\":\"Hangzhou\"}"`），解析不出对象时跳过并告警——字符串示例会让整份文档通不过 OpenAPI 3.0 校验。
 - `description`：只用于 OpenAPI；字段描述；写在 `OpenAPIMeta` 上为操作描述。
-- `deprecated:"true"`：只用于 OpenAPI；字段 schema、query/path Parameter Object 输出 `deprecated: true`；写在 `OpenAPIMeta` 上为操作级废弃；值类型嵌套 struct 的 deprecated 会作为 `$ref` 兄弟键写入，但 OpenAPI 3.0 工具会忽略。
+- `deprecated:"true"`：只用于 OpenAPI；字段 schema、query/path Parameter Object 输出 `deprecated: true`；写在 `OpenAPIMeta` 上为操作级废弃；嵌套 struct（值与指针）的 deprecated 由 `allOf` 外层承载，不写 `$ref` 兄弟键。
 - `deprecated`/`ignore` 都用 `strconv.ParseBool`：`1/t/T/TRUE/true/True` 为真，`0/f/F/FALSE/false/False` 为假；空/非法值不启用。
 
 ### 7. `OpenAPIMeta` 与 `KeepRawBody`
@@ -101,23 +107,24 @@
 | `float32/64` | ✅ `ParseFloat` | ✅ | ✅ | ✅ | number/float 或 double | 同左 |
 | 上述标量指针 | ✅ 自动分配 | ✅ | ✅ | ✅（nil→null） | nullable 包装 | 同左 |
 | 标量切片 | ✅ 同名多值 | ❌ 注册期 panic | ✅ | ✅（nil→null） | array + nullable | 同左 |
-| `[]byte` / 命名 byte slice | ✅ 重复十进制字节 | ❌ 注册期 panic | ✅ 数字数组（也接受 base64） | base64 字符串 | array 0..255 + nullable | string/byte |
+| `[]byte` / 命名 byte slice | ✅ 重复十进制字节 | ❌ 注册期 panic | ✅ 数字数组（也接受 base64） | base64 字符串（nil→null） | array 0..255 + nullable | string/byte + nullable |
 | `[N]T` 固定数组 | ❌ | ❌ 注册期 panic | ✅ | ✅ | array（不 nullable） | 同左 |
 | `map[K]V` | ❌ 跳过 | ❌ 注册期 panic | ✅（encoding/json 约束） | ✅（nil→null） | object + additionalProperties + nullable | 同左 |
 | `time.Time` | ✅（按标签/自动探测） | ✅（按标签/自动探测） | 仅 RFC3339 字符串 | RFC3339 字符串 | 表单按 `unix*`→integer，否则 date-time；JSON 恒 date-time | date-time |
 | 具名 struct | ❌ 不递归 | ❌ 注册期 panic | ✅ | ✅ | `$ref` | `$ref` |
 | `*struct` | ❌ | ❌ 注册期 panic | ✅ | ✅（nil→null） | nullable + allOf[$ref] | 同左 |
-| `*multipart.FileHeader` | 仅 multipart 文件 | ❌ 注册期 panic | — | — | string/binary | — |
-| `[]*multipart.FileHeader` | 仅 multipart 文件 | ❌ 注册期 panic | — | — | array of binary | — |
+| `*multipart.FileHeader` | 仅 multipart 文件 | ❌ 注册期 panic | ❌ 解码后清零 | — | multipart: string/binary；JSON 请求体不输出 | — |
+| `[]*multipart.FileHeader` | 仅 multipart 文件 | ❌ 注册期 panic | ❌ 解码后清零 | — | multipart: array of binary；JSON 请求体不输出 | — |
 | `any` / 接口 | ❌ | ❌ 注册期 panic | ✅ | ✅ | 空 schema（不精确） | 空 schema |
-| `chan`/`func` 等 | ❌ | ❌ 注册期 panic | ❌ | ❌ | 空 schema | 空 schema |
+| `chan`/`func`/`complex*`/`unsafe.Pointer` | ❌ | ❌ 注册期 panic | ❌ 不算可绑定字段 | ❌ | 空 schema | 空 schema |
 
 > `path` 列不是 Form 链的普通来源：只接受标量、`time.Time` 与指向它们的多级指针；slice、`[]byte`、数组、map、struct、文件字段、chan/func 在注册期 panic（见 [routing.md](routing.md) 的“路径参数”）。`query/form/multipart` 列表示运行时绑定能力；`*time.Time` 与 `time.Time` 同规则。
 
 补充：
 
 - 自定义 `MarshalJSON`/`UnmarshalJSON` 的类型（如 `json.RawMessage`）不按底层类型精确映射；文档按底层 Go 类型生成，可能与实际线上 JSON 不同。
-- 文件字段只用于 multipart 请求体，schema 不输出 `nullable`。
+- 文件字段只用于 multipart 请求体，schema 不输出 `nullable`。JSON 请求体中的文件键解码后被清零（嵌套结构、map/切片/数组元素里的同样清零），请求侧 JSON schema 也不输出这些属性；响应角色照实描述 `encoding/json` 的序列化产物，不做跳过。
+- `hasJSON` 表达「实际可绑定」而非「字段可见」：`chan`/`func`/`complex*`/`unsafe.Pointer` 与文件字段都不让 Req 具备 JSON 来源能力；被 `json:"-"` 排除的匿名父嵌入先整体排除再展开，其子字段同样不算。只含这些字段的 Req 完全不读取 body（畸形 JSON 也不报错）。
 - 非 string key 的 map 在 OpenAPI description 中注明 key type。
 
 ## 三、默认值规则
@@ -181,13 +188,13 @@
 
 | 回调 | 触发 | 默认状态码 | 默认响应 |
 | --- | --- | --- | --- |
-| `OnResponse` | handler 成功且未写响应 | 200 | `{data, code:0, message:"success"}` |
+| `OnResponse` | handler 成功且未写响应 | 200 | `{data, code:0, message:"success"}`（恒 JSON，不看 `WantHtml`） |
 | `OnValidationError` | BindingError/ValidationError | 400 | `{data:null, code:400, message:err}` |
 | `OnError` | 其他 error | 500 | `{data:null, code:500, message:"internal server error"}` |
 | `OnNotFound` | 路由未命中 | 404 | `{data:null, code:404, message:"not found"}` |
 | `OnPanic` | recover 到 panic | 500 | 通用 `internal server error` |
 
-默认回调都先检查 `IsResponseWritten(w)`；已写响应则跳过。`WantHtml(r)` 为 true 时返回 HTML，否则 JSON。
+默认回调都先检查 `IsResponseWritten(w)`；已写响应则跳过。内容协商只作用于失败路径：`OnError`/`OnValidationError`/`OnNotFound`/`OnPanic` 在 `WantHtml(r)` 为 true 时返回 HTML，否则 JSON；**默认成功响应恒 JSON**。
 
 ### 3. 大小与数量限制
 
@@ -219,6 +226,13 @@
 12. OpenAPI 请求/响应角色分开生成 schema；响应不输出 `required`/`default`；请求 `required` 由 `nonzero` + 有效非零 default 推断。
 13. OpenAPI 输出确定性：生成前对 method/path 排序，多次生成字节级一致。
 14. 注册必须在服务对外提供请求前完成；运行期注册属数据竞争。
+15. `ignore:"true"` 与 `nonzero:"true"` 不得同字段并存，注册期 panic。
+16. 文件只能来自 multipart：JSON 请求体里的文件键（含嵌套/容器元素）解码后清零，请求侧 JSON schema 不输出文件属性。
+17. JSON 来源能力按实际可绑定判定：`chan`/`func`/`complex*`/`unsafe.Pointer`、文件字段、`json:"-"` 排除的字段与匿名父嵌入都不算。
+18. 默认成功响应恒 JSON；只有 `OnError`/`OnValidationError`/`OnNotFound`/`OnPanic` 按 `WantHtml` 协商 HTML。
+19. 错误分发沿错误链（`errors.As`）：`%w`/`errors.Join`/自定义 `Unwrap` 不改变 400/500 分类；替换为无关联新 error 才落 500。
+20. `panic(http.ErrAbortHandler)` 原样重抛，不调用 `OnPanic`、不写响应；`%w` 包装后的哨兵不生效。
+21. `form:"-" json:"-"` 双排除字段整体跳过标签解析：`default`/`nonzero`/`time_*` 均不生效。
 
 源码与测试对应关系见 [internals.md](internals.md) 各节，以及 `zchttp/docs_deviation_review_test.go`。
 
@@ -230,10 +244,11 @@
 | `default` | 展示（可解析且上下文可达） | 不展示 |
 | `nonzero` | 影响 `required` | 不参与 |
 | `time_format` | 表单形态读；JSON 请求体不读 | 不读，恒 date-time |
-| `[]byte` | 字节数组（0..255，nullable） | base64 `string/byte` |
-| 值类型嵌套 struct | `$ref`，兄弟键可能被工具忽略 | `$ref` |
+| `[]byte` | 字节数组（0..255，nullable） | base64 `string/byte` + nullable（nil→null） |
+| 值类型嵌套 struct | 无装饰 `$ref`；有装饰 `{allOf:[$ref]}` | 同左 |
 | 指针 struct | `{nullable:true, allOf:[$ref]}` | 同左 |
-| 文件字段 | multipart `string/binary` | — |
+| 文件字段 | multipart `string/binary`；JSON 请求体不输出 | 照实描述序列化产物 |
+| 顶层 `*Res` | — | `data` 为 `{nullable:true, allOf:[$ref]}`；值类型 `data` 不 nullable |
 | path 参数 | 所有方法都声明，`required:true`；通配语义写 description | — |
 | KeepRawBody | 非路径字段作 query，requestBody `*/*` | — |
 

@@ -108,7 +108,7 @@ func bindBody(r *http.Request, reqPtr reflect.Value, meta structMeta, multipartM
 		if !meta.hasJSON {
 			return nil
 		}
-		return decodeJSONBody(r.Body, reqPtr.Interface())
+		return decodeJSONIntoReq(r.Body, reqPtr, meta)
 	case "application/x-www-form-urlencoded":
 		if !meta.hasFormText {
 			return nil
@@ -137,7 +137,7 @@ func bindBody(r *http.Request, reqPtr reflect.Value, meta structMeta, multipartM
 		if !meta.hasJSON {
 			return nil
 		}
-		return decodeJSONBody(r.Body, reqPtr.Interface())
+		return decodeJSONIntoReq(r.Body, reqPtr, meta)
 	}
 }
 
@@ -190,6 +190,55 @@ func decodeJSONBody(body io.Reader, dst any) error {
 		return err
 	}
 	return errors.New("request body must contain exactly one JSON value")
+}
+
+// decodeJSONIntoReq 解码 JSON 请求体，并抹掉解码写入的文件字段。
+// 文件只能来自 multipart：FileHeader 的 JSON 能力为「—」，但 encoding/json 不认识这条约定，
+// 会把 {"file":{"filename":"x","size":1}} 写进 *multipart.FileHeader（嵌套结构里的同样如此）。
+// 文件字段不支持 default，零值即其绑定前状态，故解码后按类型清零即可。
+func decodeJSONIntoReq(body io.Reader, reqPtr reflect.Value, meta structMeta) error {
+	if err := decodeJSONBody(body, reqPtr.Interface()); err != nil {
+		return err
+	}
+	if meta.jsonHasFileField {
+		zeroFileFields(reqPtr.Elem())
+	}
+	return nil
+}
+
+// zeroFileFields 递归把 v 中的文件字段清零。JSON 解码产物是树、不含环，故无需访问标记；
+// map 元素不可寻址，复制到可写副本清零后写回。interface 字段无需处理：
+// encoding/json 只会往 any 里放 map/slice/标量，放不进 *multipart.FileHeader。
+func zeroFileFields(v reflect.Value) {
+	if !v.CanSet() {
+		return
+	}
+	t := v.Type()
+	if isFileType(t) {
+		v.Set(reflect.Zero(t))
+		return
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			zeroFileFields(v.Field(i))
+		}
+	case reflect.Ptr:
+		if !v.IsNil() {
+			zeroFileFields(v.Elem())
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			zeroFileFields(v.Index(i))
+		}
+	case reflect.Map:
+		for _, k := range v.MapKeys() {
+			cp := reflect.New(t.Elem()).Elem()
+			cp.Set(v.MapIndex(k))
+			zeroFileFields(cp)
+			v.SetMapIndex(k, cp)
+		}
+	}
 }
 
 // bindValues 将表单 body 的 values/files 按字段标签映射到结构体。

@@ -1,6 +1,8 @@
 package zchttp
 
 import (
+	"encoding"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -83,6 +85,10 @@ type structMeta struct {
 	hasFormFile bool // 至少一个 multipart 文件字段
 	hasJSON     bool // 至少一个 JSON body 可绑定字段
 	hasAnyBody  bool // hasFormText || hasFormFile || hasJSON
+	// jsonHasFileField 表示 JSON 解码产物中可能出现文件字段（含嵌套结构、容器与 map）。
+	// 文件只能来自 multipart，故这类类型解码后需要递归清零文件字段；
+	// 绝大多数 Req 不含文件字段，用该标记把递归开销挡在请求期之外。
+	jsonHasFileField bool
 }
 
 // operationMeta 从 Req 结构体的 OpenAPIMeta 嵌入字段解析出的操作级元信息
@@ -144,8 +150,85 @@ func cachedStructMeta(t reflect.Type) structMeta {
 }
 
 // isJSONExcluded 判断字段是否被精确的 json:"-" 排除（json:"-," 是合法键名，不排除）。
+var (
+	jsonUnmarshalerType = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()
+	textUnmarshalerType = reflect.TypeOf((*encoding.TextUnmarshaler)(nil)).Elem()
+)
+
 func isJSONExcluded(f reflect.StructField) bool {
 	return f.Tag.Get("json") == "-"
+}
+
+// isJSONBindableType 判定 encoding/json 能否把 JSON 值写入该类型。
+// hasJSON 表达的是「实际可绑定」而不是「字段可见」：chan/func/complex 等承载不了 JSON 值，
+// 文件字段只能来自 multipart，它们都不让 Req 具备 JSON 来源能力，
+// 从而「没有可绑定字段就完全不读取 body」的承诺对这些类型同样成立。
+// 自定义 UnmarshalJSON/UnmarshalText 的类型由自定义方法决定，一律视为可绑定。
+// struct 不递归判定：其内部字段能否承载 JSON 由 encoding/json 在解码时逐字段决定。
+func isJSONBindableType(t reflect.Type) bool {
+	return isJSONBindableTypeDepth(t, 0)
+}
+
+func isJSONBindableTypeDepth(t reflect.Type, depth int) bool {
+	// 自引用命名类型（type P *P / type S []S）防环，上限与 derefType 一致
+	if depth > maxPtrDerefDepth {
+		return false
+	}
+	if t == fileHeaderPtrType {
+		return false
+	}
+	if t.Implements(jsonUnmarshalerType) || reflect.PointerTo(t).Implements(jsonUnmarshalerType) ||
+		t.Implements(textUnmarshalerType) || reflect.PointerTo(t).Implements(textUnmarshalerType) {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Complex64, reflect.Complex128, reflect.UnsafePointer:
+		return false
+	case reflect.Ptr, reflect.Slice, reflect.Array:
+		return isJSONBindableTypeDepth(t.Elem(), depth+1)
+	case reflect.Map:
+		return isJSONBindableTypeDepth(t.Elem(), depth+1)
+	default:
+		return true
+	}
+}
+
+// isFileType 报告 t 是否为 multipart 文件字段类型：*multipart.FileHeader 或其切片。
+// 文件只能来自 multipart，JSON 请求体与 query/form 文本都不参与这类字段。
+func isFileType(t reflect.Type) bool {
+	return t == fileHeaderPtrType || (t.Kind() == reflect.Slice && t.Elem() == fileHeaderPtrType)
+}
+
+// typeHasFileField 判定 t 的 JSON 解码产物中是否可能出现文件字段，
+// 沿指针/切片/数组/map 元素与结构体导出字段递归。visiting 防结构体自引用环，
+// depth 防自引用命名类型（type P *P / type S []S）无限解引用，上限与 derefType 一致。
+// 只作为「是否需要清零」的保守闸门：不解析 json 标签，误判为 true 只多一次遍历，不影响正确性。
+func typeHasFileField(t reflect.Type, depth int, visiting map[reflect.Type]bool) bool {
+	if depth > maxPtrDerefDepth {
+		return false
+	}
+	if isFileType(t) {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.Ptr, reflect.Slice, reflect.Array, reflect.Map:
+		return typeHasFileField(t.Elem(), depth+1, visiting)
+	case reflect.Struct:
+		if visiting[t] {
+			return false
+		}
+		visiting[t] = true
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			if typeHasFileField(f.Type, depth+1, visiting) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // buildStructMeta 通过反射遍历结构体字段，预计算 structMeta 与 fieldMeta 列表。
@@ -221,7 +304,14 @@ func buildStructMetaWithVisiting(t reflect.Type, visiting map[reflect.Type]bool)
 					continue
 				}
 				subMeta := buildStructMetaWithVisiting(embeddedType, visiting)
+				// 父字段的 json:"-" 先于展开生效：encoding/json 整块跳过该嵌入，
+				// 子字段一律不参与 JSON；Form 链不受影响，仍按各自绑定名展开。
+				parentJSONExcluded := isJSONExcluded(f)
 				for _, subFm := range subMeta.fields {
+					if parentJSONExcluded {
+						subFm.jsonIncluded = false
+						subFm.excluded = subFm.name == ""
+					}
 					if subFm.excluded {
 						continue
 					}
@@ -238,7 +328,7 @@ func buildStructMetaWithVisiting(t reflect.Type, visiting map[reflect.Type]bool)
 
 		fm := fieldMeta{indices: []int{i}, field: f}
 		fm.name = resolveFormName(f)
-		fm.jsonIncluded = !isJSONExcluded(f)
+		fm.jsonIncluded = !isJSONExcluded(f) && isJSONBindableType(f.Type)
 		fm.excluded = fm.name == "" && !fm.jsonIncluded
 		if fm.excluded {
 			// form:"-" 且 json:"-"：两个来源都不接收，整体跳过运行时标签解析。
@@ -297,8 +387,10 @@ func buildStructMetaWithVisiting(t reflect.Type, visiting map[reflect.Type]bool)
 		meta.fields = append(meta.fields, fm)
 	}
 	computeStructMetaFlags(&meta)
+	meta.jsonHasFileField = typeHasFileField(t, 0, map[reflect.Type]bool{})
 	checkDuplicateFormNames(t, meta.fields)
 	checkDuplicateJSONNames(t)
+	checkIgnoreNonzeroConflict(t, meta.fields)
 	return meta
 }
 
@@ -333,6 +425,23 @@ func checkDuplicateFormNames(t reflect.Type, fields []fieldMeta) {
 			))
 		}
 		seen[fm.name] = fm
+	}
+}
+
+// checkIgnoreNonzeroConflict 在注册期拒绝 ignore:"true" 与 nonzero:"true" 的组合。
+// ignore 只把字段从 schema/query 隐藏，运行时仍绑定并校验；nonzero 又让它在运行时必填。
+// 两者并存时 OpenAPI 会放行缺字段的请求而运行时返回 400，接受集合分裂且无法在 3.0 中表达
+// 「隐藏的必填字段」，因此要求 Req 定义显式二选一，而不是静默产出不可信的契约。
+func checkIgnoreNonzeroConflict(t reflect.Type, fields []fieldMeta) {
+	for _, fm := range fields {
+		if fm.nonzero && isIgnored(fm.field) {
+			panic(fmt.Sprintf(
+				"zchttp: field %s in Req struct %s has both ignore:\"true\" and nonzero:\"true\": "+
+					"ignore hides it from the schema while nonzero keeps it required at runtime, "+
+					"so the generated contract cannot match runtime; keep only one of the two tags",
+				fm.field.Name, t.String(),
+			))
+		}
 	}
 }
 
