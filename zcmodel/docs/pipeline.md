@@ -23,7 +23,7 @@
 2. 表名：非空、合法 UTF-8、不是 `.`/`..`、不含路径分隔符与 Windows 非法字符、首字符为 ASCII 字母或下划线；
 3. 表名推导的结构体名前缀：`ToPascalCase(TableName)` 必须是合法且**导出**的 Go 标识符（拒绝 `public.users`、`user$x`、`_2fa`、`_用户`）；
 4. 文件名：显式 `FileName` 或回退表名；拒绝非法 UTF-8、`.`/`..`、非法字符、`.go` 后缀，以及会触发 Go 文件名构建规则的名字（`_` 开头、`_test` 后缀、`_GOOS`/`_GOARCH`/`_GOOS_GOARCH` 后缀）；
-5. `ColumnTagName`：非空时须能作为 struct tag 的 key（不得含空格/控制字符、`:`、`"`、反引号、DEL）；
+5. `ColumnTagName`：非空时须能作为 struct tag 的 key（不得含空格/控制字符、`:`、`"`、反引号、DEL）；若为 `json`/`primary_key`/`ddl`/`description` 且对应固定元数据在任一列非空，生成前报冲突。
 6. 列切片：任一元素为 nil 报错（下标从 0 起）。
 
 > 复制列之后还会校验 `JsonTagValueCase`（见阶段 1）。
@@ -73,7 +73,7 @@
 ### 落盘安全三重防线
 
 1. **落盘前语法自校验**：`writeGeneratedFile` 在写出前对完整文件内容执行 `go/format.Source`（内部含 `go/parser` 解析），任何语法非法的产物都直接报错、不落盘；
-2. **原子写入**：`writeFileAtomic` 在同目录创建临时文件写入后 rename 覆盖目标（Windows 上 rename 可直接覆盖已存在文件），进程中断/磁盘满不留下截断的目标文件，且保留目标文件原权限位（不存在时用 `0644`）；
+2. **原子写入**：`writeFileAtomic` 在同目录创建临时文件写入后 rename 覆盖目标（Windows 上 rename 可直接覆盖已存在文件），进程中断/磁盘满不留下截断的目标文件，且保留目标文件原权限位（不存在时用 `0644`）；Write/Chmod/Close/Rename 任一失败都保持目标原字节并清理临时文件。内部 `writeFileAtomicWithOps` seam 允许测试注入 Write/Chmod/Close 故障；
 3. **存量文件解析失败不覆盖**：已有文件无法被 `go/parser` 解析时直接报错返回，绝不覆盖用户代码。
 
 ### 失败矩阵

@@ -110,15 +110,17 @@ func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
 
 | 场景 | 处理 |
 |---|---|
-| 需要的路径已在文件中以**无别名**导入 | 视为已存在，不追加 |
+| 需要的路径已在文件中以**无别名**导入，且所需本地名等于可推导默认包名 | 视为已满足，不追加 |
+| 版本化路径（`/vN`、`name.vN`） | 默认包名按去掉版本段推导；若所需本地名不同（如无别名 v2 上使用 `r.Source`），追加显式别名 |
 | 同路径且所需本地名已由默认导入或别名绑定（如 `time "time"`、`rand "math/rand/v2"`） | 已满足生成代码，不重复追加 |
 | 以**不同名具名别名**（或 `_`、`.` 导入）导入所需包 | 不满足所需本地名，追加导入；需要时显式写别名（如 `t "time"`、`rand "math/rand/v2"`） |
 | 同一本地名已绑定到**其他路径** | 返回 `生成结构体失败: import 别名冲突: ...`，不写文件 |
-| 旧生成代码引用过、新生成代码与用户代码都不再引用，且不在 `neededImports` | 移除该 spec；块内全部移除时整条 import 声明移除（前置注释 `pending` 顺延） |
-| `_`、`.` 导入、`"C"`、路径末段无法确定包名（如 `gopkg.in/yaml.v3`、主版本后缀 `/v2`） | 不做移除（包名不可知，无法安全判断）；新增时按生成代码 selector 显式写别名 |
+| 待补 import 之间同本地名、不同路径 | 在写文件前返回 `待补本地名 ... 冲突`；新建文件也不落盘 |
+| 旧生成代码引用过，且新生成代码已不再需要该「路径 + 本地名」绑定 | 移除该 spec；用户代码仍引用同名绑定时保留。旧绑定与用户代码都未使用时才可删除 |
+| `_`、`.` 导入、`"C"`、路径段无法推导包名 | 不做移除（包名不可知，无法安全判断）；新增时按生成代码 selector 显式写别名 |
 | 缺失 import | 合并进**第一个保留的 import 块**；没有 import 声明时新建一条 |
 
-> 实现：`generate.go` `neededImportsOf`、`importLocalNameOfType`；`build.go` `importPathLocalName`、`importLocalName`、`collectSelectorRefs`、`formatNeededImport`、`writeOrReplaceStruct` 的 import 段、`renderImport`；测试：`TestNeededImportsOf`、`TestImportLocalName`、`TestWriteOrReplaceStruct_RemoveUnusedImports`、`TestWriteOrReplaceStruct_ExistingFile_AliasImport`、`TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport`、`TestWriteOrReplaceStruct_VersionedImportLocalName`、`TestWriteOrReplaceStruct_VersionedImportLocalNameConflict`、`TestWriteOrReplaceStruct_ImportLocalNameConflict`、`TestGenerate_VersionedPackageImport`。
+> 实现：`generate.go` `neededImportsOf`、`importLocalNameOfType`；`build.go` `importPathLocalName`、`importPathNeedsExplicitAlias`、`importLocalName`、`collectSelectorRefs`、`formatNeededImport`、`validateNeededImportLocals`、`writeOrReplaceStruct` 的 import 段、`renderImport`；测试：`TestNeededImportsOf`、`TestImportLocalName`、`TestWriteOrReplaceStruct_RemoveUnusedImports`、`TestWriteOrReplaceStruct_ExistingFile_AliasImport`、`TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport`、`TestWriteOrReplaceStruct_VersionedImportLocalName`、`TestWriteOrReplaceStruct_VersionedImportCustomSelector`、`TestWriteOrReplaceStruct_PendingImportLocalConflict`、`TestWriteOrReplaceStruct_VersionedImportLocalNameConflict`、`TestWriteOrReplaceStruct_ImportLocalNameConflict`、`TestGenerate_VersionedPackageImport`。
 
 ## 7. 阶段 E：缺失声明的落点与顺序
 
@@ -160,13 +162,13 @@ fileHeader + pkgClause + "\n"
 
 槽位之间统一一个空行；随后 `writeGeneratedFile` 执行 `go/format.Source` 自校验与格式化，`writeFileAtomic` 临时文件 + rename。完整产物必须能通过 `go/format`，否则报 `生成代码存在语法错误` 且不落盘。
 
-> 实现：`build.go` `writeOrReplaceStruct` 尾部、`writeGeneratedFile`、`writeFileAtomic`；测试：`TestWriteOrReplaceStruct_NewFile`、`TestWriteOrReplaceStruct_EmptyFile`、`TestWriteGeneratedFile_SyntaxError`、`TestWriteFileAtomic_*`。
+> 实现：`build.go` `writeOrReplaceStruct` 尾部、`renderTypeBlock`、`droppedBlockOrphanComments`、`writeGeneratedFile`、`writeFileAtomic`；测试：`TestWriteOrReplaceStruct_NewFile`、`TestWriteOrReplaceStruct_EmptyFile`、`TestWriteOrReplaceStruct_DroppedTypeBlockKeepsOrphanComments`、`TestWriteGeneratedFile_SyntaxError`、`TestWriteFileAtomic_*`。
 
 ## 9. 失败与不变量
 
 - 存量文件解析失败、生成代码拆分失败、最终 gofmt 失败、临时文件/rename 失败：一律返回错误，**目标文件逐字节不变**（临时文件由 defer 清理）。
 - 生成声明按名字识别：同名的用户类型会被当作生成声明替换；同名的用户方法（值/指针接收者、含括号包裹的接收者）会被当作生成方法替换。
-- 生成声明的自身 Doc/尾注释丢弃；声明之间的游离注释、用户声明 Doc/尾注释、文件尾注释保留（重复/移除声明的游离注释顺延）。
+- 生成声明的自身 Doc/尾注释丢弃；声明之间的游离注释、用户声明 Doc/尾注释、文件尾注释保留（重复/移除声明的游离注释顺延）。整块删除纯生成 `type (...)` 时，块级 Doc、`(`/`)` 同行注释与 Spec 之间的游离注释同样顺延，只丢生成 Spec 自身 Doc/尾注释。
 - 同一 `genKind` 最多一个槽位；同一落点的插入按标准顺序。
 - 所有 tag/注释净化、import 增删、落盘自校验规则不因合并而改变。
 

@@ -16,6 +16,10 @@
 | 声明之间的游离注释、`//go:generate` 等指令 | 原位保留 |
 | 用户声明的同行尾注释、文件尾注释 | 保留 |
 | package 之前的 build tags / 文件级注释、原 package 行 | 原样前置保留（包名不被目录名覆盖） |
+
+### 泛型生成骨架
+
+生成器只输出非泛型 `UserEntity` / `UserDO`。若目标文件中的同名生成类型声明带类型参数（如 `type UserEntity[T any] ...`），`Generate` 直接返回错误且不修改文件，要求先移除类型参数或改用新文件。原因是无法安全合并：新类型不再是泛型，而旧泛型方法与 `UserDO[any]` 等引用会残留并导致不可编译。
 | 被替换的生成声明**自身**的旧 Doc / 尾注释 | 随声明一起丢弃 |
 | 重复的生成声明（同名同种类） | 首个保留，其余移除；其前置游离注释顺延给下一个保留声明 |
 | 缺失的生成声明 | 按配对规则补入（结构体补在方法前、方法补在结构体后） |
@@ -70,7 +74,7 @@ import "fmt"                     import (
                                  )
 ```
 
-`time` 会被合并进**第一个保留的 import 块**，不会形成两个 import 块；如果文件里已有 `time "time"`（同名别名），则不再重复追加。若同一本地名已绑定到其他路径（如 `time "other/time"`），直接报 `import 别名冲突` 且不写文件——绝不产出重复绑定的不可编译文件。
+`time` 会被合并进**第一个保留的 import 块**，不会形成两个 import 块；如果文件里已有 `time "time"`（同名别名），则不再重复追加。版本化路径（如 `math/rand/v2`）的默认包名按去版本段推导；若生成代码使用不同本地名（如 `r.Source`），会追加 `r "math/rand/v2"`，旧绑定不再被任何代码使用时同步移除。若同一本地名已绑定到其他路径，或待补 import 之间争用同一本地名，直接报 `import 别名冲突` 且不写文件——绝不产出重复绑定的不可编译文件。
 
 > 测试：`TestWriteOrReplaceStruct_ExistingFile_AutoAddTimeImport`、`TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport`、`TestWriteOrReplaceStruct_ImportLocalNameConflict`。
 

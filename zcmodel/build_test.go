@@ -2,6 +2,7 @@ package zcmodel
 
 import (
 	"bytes"
+	"errors"
 	"go/ast"
 	"go/format"
 	"go/parser"
@@ -93,10 +94,11 @@ func TestBuildStruct_EmptyComment(t *testing.T) {
 
 // TestBuildToDOMethod 验证 ToDO 方法生成：复用参数、直接赋值不取指针
 func TestBuildToDOMethod(t *testing.T) {
-	got := buildToDOMethod("UserInfoEntity", "UserInfoDO", testColumns())
+	got := buildToDOMethod("UserInfoEntity", "UserInfoDO", testColumns(), nil)
 	want := []string{
 		"func (e *UserInfoEntity) ToDO(userInfoDO ...*UserInfoDO) *UserInfoDO {",
 		"if len(userInfoDO) > 0 && userInfoDO[0] != nil {",
+		"d = userInfoDO[0]",
 		"d = &UserInfoDO{}",
 		"d.ID = e.ID",
 		"d.UserName = e.UserName",
@@ -115,10 +117,11 @@ func TestBuildToDOMethod(t *testing.T) {
 
 // TestBuildToEntityMethod 验证 ToEntity 方法生成：值类型断言还原
 func TestBuildToEntityMethod(t *testing.T) {
-	got := buildToEntityMethod("UserInfoEntity", "UserInfoDO", testColumns())
+	got := buildToEntityMethod("UserInfoEntity", "UserInfoDO", testColumns(), nil)
 	want := []string{
 		"func (d *UserInfoDO) ToEntity(userInfoEntity ...*UserInfoEntity) *UserInfoEntity {",
 		"if len(userInfoEntity) > 0 && userInfoEntity[0] != nil {",
+		"e = userInfoEntity[0]",
 		"e = &UserInfoEntity{}",
 		"if v, ok := d.ID.(int64); ok {",
 		"e.ID = v",
@@ -603,6 +606,102 @@ type UserEntity struct {
 		t.Errorf("time 导入路径应只出现一次，实际 %d 次:\n%s", n, got)
 	}
 	requireGoBuildSource(t, got)
+}
+
+// TestWriteOrReplaceStruct_VersionedImportCustomSelector 验证无别名版本化 import 不能掩盖
+// 自定义 selector 本地名未绑定：新代码使用 r.Source 时必须补 r 别名；旧无别名绑定
+// 若不再被任何代码使用应被移除，仍被用户代码使用时则保留。每个产物真实 build。
+func TestWriteOrReplaceStruct_VersionedImportCustomSelector(t *testing.T) {
+	entityCode := "type UserEntity struct {\n\tSource r.Source\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
+	doCode := "type UserDO struct {\n\tSource any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	needed := []neededImport{{path: "math/rand/v2", local: "r"}}
+
+	tests := []struct {
+		name          string
+		orig          string
+		wantPathCount int
+		wantDefault   bool
+	}{
+		{
+			name: "旧生成绑定改为新别名并移除无别名",
+			orig: "package model\n\nimport \"math/rand/v2\"\n\n" +
+				"type UserEntity struct{ Source rand.Source }\n\ntype UserDO struct{ Source any }\n",
+			wantPathCount: 1,
+			wantDefault:   false,
+		},
+		{
+			name: "用户仍使用默认包名时保留两份绑定",
+			orig: "package model\n\nimport \"math/rand/v2\"\n\nvar _ = rand.Int\n\n" +
+				"type UserEntity struct{ Source rand.Source }\n\ntype UserDO struct{ Source any }\n",
+			wantPathCount: 2,
+			wantDefault:   true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			requireGoBuildSource(t, tc.orig)
+			got := writeAndVerify(t, tc.orig, entityCode, doCode, needed)
+			if n := strings.Count(got, `"math/rand/v2"`); n != tc.wantPathCount {
+				t.Fatalf("import 路径出现次数 = %d, want %d:\n%s", n, tc.wantPathCount, got)
+			}
+			assertContains(t, got, `r "math/rand/v2"`, "自定义 selector 必须显式绑定 r")
+			if tc.wantDefault {
+				assertContains(t, got, `"math/rand/v2"`, "用户仍使用默认绑定时应保留无别名导入")
+			} else {
+				assertNotContains(t, got, "\t\"math/rand/v2\"\n", "旧生成绑定不再使用时应移除")
+			}
+			requireGoBuildSource(t, got)
+		})
+	}
+}
+
+// TestWriteOrReplaceStruct_PendingImportLocalConflict 验证待补 import 之间同本地名不同路径
+// 在写文件前报错：新建文件不产生文件，存量文件逐字节不变。
+func TestWriteOrReplaceStruct_PendingImportLocalConflict(t *testing.T) {
+	entityCode := "type UserEntity struct{ ID int64 }"
+	doCode := "type UserDO struct{ ID any }"
+	needed := []neededImport{
+		{path: "time", local: "x"},
+		{path: "strings", local: "x"},
+	}
+
+	t.Run("new_file", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "model")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("创建目录失败: %v", err)
+		}
+		filePath := filepath.Join(dir, "user.go")
+		err := writeOrReplaceStruct(filePath, "UserEntity", entityCode, "UserDO", doCode, needed)
+		if err == nil || !strings.Contains(err.Error(), "待补本地名") {
+			t.Fatalf("应返回待补本地名冲突错误，实际: %v", err)
+		}
+		if _, statErr := os.Stat(filePath); !os.IsNotExist(statErr) {
+			t.Fatalf("冲突时不应创建文件，stat err=%v", statErr)
+		}
+	})
+
+	t.Run("existing_file", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "model")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("创建目录失败: %v", err)
+		}
+		filePath := filepath.Join(dir, "user.go")
+		orig := "package model\n\ntype UserEntity struct{ ID int64 }\n"
+		if err := os.WriteFile(filePath, []byte(orig), 0644); err != nil {
+			t.Fatalf("写入初始文件失败: %v", err)
+		}
+		err := writeOrReplaceStruct(filePath, "UserEntity", entityCode, "UserDO", doCode, needed)
+		if err == nil || !strings.Contains(err.Error(), "待补本地名") {
+			t.Fatalf("应返回待补本地名冲突错误，实际: %v", err)
+		}
+		content, readErr := os.ReadFile(filePath)
+		if readErr != nil {
+			t.Fatalf("读取原文件失败: %v", readErr)
+		}
+		if string(content) != orig {
+			t.Fatalf("冲突时不得修改原文件\nwant:\n%s\ngot:\n%s", orig, content)
+		}
+	})
 }
 
 // TestWriteOrReplaceStruct_VersionedImportLocalName 覆盖包名无法由路径末段推导的版本化路径
@@ -1342,7 +1441,7 @@ func (d *UserDO) ToEntity() {
 }
 
 // TestImportLocalName 验证 import spec 绑定包名的判定：具名别名取别名、无别名取路径末段；
-// _ 与 . 导入、"C"、末段非合法标识符（yaml.v3）与主版本后缀（/v2）返回空串——
+// 版本化路径按去掉版本段推导（/v2 取前一段，yaml.v3 去 .v3）；_ 与 . 导入、"C" 返回空串。
 // 空串意味着包名不可知，再生成时这些 import 不会被当作未引用而移除。
 func TestImportLocalName(t *testing.T) {
 	tests := []struct {
@@ -1355,8 +1454,8 @@ func TestImportLocalName(t *testing.T) {
 		{"空白导入", `_ "time"`, ""},
 		{"点导入", `. "time"`, ""},
 		{"cgo", `"C"`, ""},
-		{"末段非合法标识符", `"gopkg.in/yaml.v3"`, ""},
-		{"主版本后缀", `"github.com/a/b/v2"`, ""},
+		{"点版本后缀", `"gopkg.in/yaml.v3"`, "yaml"},
+		{"主版本后缀", `"github.com/a/b/v2"`, "b"},
 		{"以 v 开头的普通包名", `"example.com/vendorx"`, "vendorx"},
 		{"单字母 v", `"example.com/v"`, "v"},
 	}
@@ -1478,6 +1577,165 @@ type (
 	assertContainsAll(t, got, []string{"UserType", "// user type doc"}, "用户类型及其注释应保留")
 	assertNotContains(t, got, "generated trailing", "旧生成类型的尾注释应随 Spec 一并剔除")
 	assertContains(t, got, "int64", "新生成的 Entity 代码应写入")
+}
+
+// TestWriteOrReplaceStruct_DroppedTypeBlockKeepsOrphanComments 验证整块删除纯生成 type 块时，
+// Spec 自身 Doc/尾注释随 Spec 删除，块级 Doc、括号同行与 Spec 之间的游离注释按顺序顺延。
+func TestWriteOrReplaceStruct_DroppedTypeBlockKeepsOrphanComments(t *testing.T) {
+	t.Run("duplicate_specs", func(t *testing.T) {
+		orig := `package model
+
+type UserEntity struct {
+	ID int
+}
+
+//go:generate echo keep
+// block doc
+type ( // OPEN_PAREN
+
+	// generated doc removed
+	UserEntity struct{ ID string } // generated trailing
+
+	// KEEP_BETWEEN
+
+	UserEntity struct{ ID bool }
+
+	// KEEP_TAIL
+) // KEEP_CLOSE
+
+var After = 1
+`
+		entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() *UserDO { return nil }"
+		doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() *UserEntity { return nil }"
+		got := writeAndVerify(t, orig, entityCode, doCode, nil)
+
+		assertNotContains(t, got, "type (", "纯重复生成 type 块应整块移除")
+		if n := strings.Count(got, "type UserEntity struct"); n != 1 {
+			t.Fatalf("UserEntity 应只剩一份，实际 %d:\n%s", n, got)
+		}
+		assertNotContains(t, got, "generated doc removed", "生成 Spec 自身 Doc 应随 Spec 删除")
+		assertNotContains(t, got, "generated trailing", "生成 Spec 尾注释应随 Spec 删除")
+
+		kept := []string{"//go:generate echo keep", "// block doc", "// OPEN_PAREN", "// KEEP_BETWEEN", "// KEEP_TAIL", "// KEEP_CLOSE"}
+		last := -1
+		for _, marker := range kept {
+			pos := strings.Index(got, marker)
+			if pos < 0 {
+				t.Fatalf("游离注释丢失 %q:\n%s", marker, got)
+			}
+			if pos < last {
+				t.Fatalf("游离注释顺序错误，%q 出现在前一项之前:\n%s", marker, got)
+			}
+			last = pos
+		}
+		if after := strings.Index(got, "var After = 1"); after < last {
+			t.Fatalf("顺延注释应位于后续用户声明之前:\n%s", got)
+		}
+		requireGoBuildSource(t, got)
+	})
+
+	t.Run("no_longer_generated", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "model")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("创建目录失败: %v", err)
+		}
+		filePath := filepath.Join(dir, "user.go")
+		orig := `package model
+
+// block doc
+type ( // OPEN_PAREN
+
+	// generated doc removed
+	UserEntity struct{ ID int }
+
+	// KEEP_INNER
+) // KEEP_CLOSE
+
+var After = 1
+`
+		if err := os.WriteFile(filePath, []byte(orig), 0644); err != nil {
+			t.Fatalf("写入初始文件失败: %v", err)
+		}
+		if err := writeOrReplaceStruct(filePath, "UserEntity", "", "UserDO", "", nil); err != nil {
+			t.Fatalf("writeOrReplaceStruct error: %v", err)
+		}
+		content, err := os.ReadFile(filePath)
+		if err != nil {
+			t.Fatalf("读取生成文件失败: %v", err)
+		}
+		got := string(content)
+		assertNotContains(t, got, "type (", "不再生成的纯 type 块应整块移除")
+		assertNotContains(t, got, "generated doc removed", "生成 Spec 自身 Doc 应删除")
+		for _, marker := range []string{"// block doc", "// OPEN_PAREN", "// KEEP_INNER", "// KEEP_CLOSE"} {
+			assertContains(t, got, marker, "块内游离注释应保留")
+		}
+		requireGoBuildSource(t, got)
+	})
+}
+
+// TestWriteOrReplaceStruct_RejectGenericGeneratedSkeleton 锁定生成器只支持非泛型骨架：
+// 存量 Entity/DO 带类型参数时返回明确错误，原文件逐字节不变，且不产生临时文件。
+func TestWriteOrReplaceStruct_RejectGenericGeneratedSkeleton(t *testing.T) {
+	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() *UserDO { return nil }"
+	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() *UserEntity { return nil }"
+
+	cases := []struct {
+		name     string
+		orig     string
+		wantType string
+	}{
+		{
+			name: "entity_single_param",
+			orig: "package model\n\n" +
+				"type UserEntity[T any] struct{ ID T }\n\n" +
+				"type UserDO struct{ ID any }\n",
+			wantType: "UserEntity",
+		},
+		{
+			name: "do_multi_param",
+			orig: "package model\n\n" +
+				"type UserEntity struct{ ID int64 }\n\n" +
+				"type UserDO[T, U any] struct{ ID T; Other U }\n",
+			wantType: "UserDO",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireGoBuildSource(t, tc.orig)
+
+			dir := filepath.Join(t.TempDir(), "model")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatalf("创建目录失败: %v", err)
+			}
+			filePath := filepath.Join(dir, "user.go")
+			if err := os.WriteFile(filePath, []byte(tc.orig), 0644); err != nil {
+				t.Fatalf("写入初始文件失败: %v", err)
+			}
+
+			err := writeOrReplaceStruct(filePath, "UserEntity", entityCode, "UserDO", doCode, nil)
+			if err == nil {
+				t.Fatal("泛型生成骨架应返回错误")
+			}
+			if !strings.Contains(err.Error(), "泛型生成骨架") || !strings.Contains(err.Error(), tc.wantType) {
+				t.Fatalf("错误信息应同时包含泛型生成骨架与类型名 %s，实际: %v", tc.wantType, err)
+			}
+
+			content, readErr := os.ReadFile(filePath)
+			if readErr != nil {
+				t.Fatalf("读取原文件失败: %v", readErr)
+			}
+			if string(content) != tc.orig {
+				t.Fatalf("拒绝泛型骨架时不得修改原文件\nwant:\n%s\ngot:\n%s", tc.orig, content)
+			}
+			entries, readDirErr := os.ReadDir(dir)
+			if readDirErr != nil {
+				t.Fatalf("读取目录失败: %v", readDirErr)
+			}
+			if len(entries) != 1 || entries[0].Name() != "user.go" {
+				t.Fatalf("失败后不应残留临时文件，目录内容: %v", entries)
+			}
+		})
+	}
 }
 
 // TestWriteOrReplaceStruct_NonIdentReceiverKept 覆盖 receiverTypeName 对
@@ -2346,6 +2604,69 @@ func TestWriteFileAtomic_RenameFails(t *testing.T) {
 	}
 }
 
+// TestWriteFileAtomic_WriteChmodCloseFailures 通过内部 seam 注入临时文件 Write/Chmod/Close 失败：
+// 每个阶段都必须返回对应错误，目标文件保持原字节，且不残留临时文件。
+func TestWriteFileAtomic_WriteChmodCloseFailures(t *testing.T) {
+	injected := errors.New("injected atomic failure")
+	cases := []struct {
+		name    string
+		mutate  func(*atomicFileOps)
+		wantErr string
+	}{
+		{
+			name: "write",
+			mutate: func(ops *atomicFileOps) {
+				ops.write = func(*os.File, []byte) (int, error) { return 0, injected }
+			},
+			wantErr: "写入临时文件失败",
+		},
+		{
+			name: "chmod",
+			mutate: func(ops *atomicFileOps) {
+				ops.chmod = func(*os.File, os.FileMode) error { return injected }
+			},
+			wantErr: "设置文件权限失败",
+		},
+		{
+			name: "close",
+			mutate: func(ops *atomicFileOps) {
+				ops.close = func(*os.File) error { return injected }
+			},
+			wantErr: "关闭临时文件失败",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "target.go")
+			orig := []byte("package model\n\nconst Keep = 1\n")
+			if err := os.WriteFile(target, orig, 0644); err != nil {
+				t.Fatalf("写入目标文件失败: %v", err)
+			}
+			ops := defaultAtomicFileOps
+			tc.mutate(&ops)
+			err := writeFileAtomicWithOps(target, []byte("package model\n\nconst Changed = 2\n"), ops)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), injected.Error()) {
+				t.Fatalf("期望 %s 且携带注入错误，实际: %v", tc.wantErr, err)
+			}
+			content, readErr := os.ReadFile(target)
+			if readErr != nil {
+				t.Fatalf("读取目标文件失败: %v", readErr)
+			}
+			if !bytes.Equal(content, orig) {
+				t.Fatalf("失败后目标文件不得改变\nwant:\n%s\ngot:\n%s", orig, content)
+			}
+			entries, readDirErr := os.ReadDir(dir)
+			if readDirErr != nil {
+				t.Fatalf("读取目录失败: %v", readDirErr)
+			}
+			if len(entries) != 1 || entries[0].Name() != "target.go" {
+				t.Fatalf("失败后不应残留临时文件，目录内容: %v", entries)
+			}
+		})
+	}
+}
+
 // TestBuildStruct_CompositePrimaryKey 验证联合主键：多列均生成 primary_key:"true"
 // （主键在 DDL 中是表级约束而非列内联属性，故不并入 ddl 片段，仅由该 tag 与索引块呈现）。
 func TestBuildStruct_CompositePrimaryKey(t *testing.T) {
@@ -3081,14 +3402,11 @@ func (u UserType) String() string { return fmt.Sprint(u.X) }
 				}
 			}
 		}
-		// 旧生成代码使用别名 t "time"：新代码仍需要 time 时别名保留；不再需要时别名移除。
+		// 旧生成代码使用的别名 t "time" 不再是新生成代码所需的本地名：
+		// 新代码需要 time 时使用默认绑定并移除 t；不再需要时也移除 t。
 		if !rawMode && variant&1 != 0 && variant&2 != 0 {
-			hasAlias := fuzzHasImport(outImports, "time", "t")
-			if timeNeeded && !hasAlias {
-				t.Fatalf("alias time import was removed while generated code still needs time")
-			}
-			if !timeNeeded && hasAlias {
-				t.Fatalf("old generated alias time import was not removed")
+			if fuzzHasImport(outImports, "time", "t") {
+				t.Fatalf("旧生成别名 t \"time\" 应被移除，实际仍存在")
 			}
 		}
 		for _, imp := range initialImports {

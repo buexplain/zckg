@@ -14,7 +14,7 @@
 | 文件 | 职责 | 关键符号 |
 |---|---|---|
 | `input.go` | 对外数据结构与枚举 | `Input`、`Column`、`StructFieldInfo`、`IndexInfo`、`NameCase`、`Dialect` |
-| `generate.go` | 入口、输入校验、列补全、字段名校验、输出路径与写文件调用 | `Generate`、`validateTableName`、`resolveFileName`、`goFileNameConflict`、`validateColumnTagName`、`isPathWithinDir`、`neededImportsOf` |
+| `generate.go` | 入口、输入校验、列补全、字段名校验、输出路径与写文件调用 | `Generate`、`validateTableName`、`resolveFileName`、`goFileNameConflict`、`validateColumnTagName`、`validateColumnTagReservedConflict`、`isPathWithinDir`、`neededImportsOf` |
 | `build.go` | 代码文本组装 + 骨架保持式合并 + 原子写 | `buildStruct`、`assembleDDLFragment`、`buildIndexCommentBlock`、`formatStructTag`、`writeOrReplaceStruct`、`splitGeneratedCode`、`structSpecText`、`writeGeneratedFile`、`writeFileAtomic` |
 | `toCase.go` | 命名风格转换 | `SplitWords`、`ToPascalCase`、`ToLowerCamel` 等六个风格函数、`formatJSONTag`、`lowerFirst` |
 | `columnTypeToGoType.go` | 列类型归一化与方言映射 | `normalizeColumnType`、`makeColumnTypeToGoTypeMap`、`formatStructFieldType` |
@@ -53,7 +53,7 @@ flowchart TD
 - **不写 `// Code generated ... DO NOT EDIT.`**：官方标记会让 staticcheck、golangci-lint 等**整体跳过**该文件，而产物中含有用户手写代码；生成区/用户区的契约由合并算法保证，不靠文件头声明。
 - **骨架保持式合并，而不是把 AST 整体重印**：`go/printer` 重印会丢声明间的游离注释、`//go:generate` 指令与原始排列；本实现按源码偏移切片、只替换生成声明区间，用户代码文本与位置不动（最终统一 gofmt）。
 - **生成声明按名字识别**：Entity/DO 类型名与 `ToDO`/`ToEntity` 方法名是唯一标识；同名的用户类型会被当作生成声明替换（文档明确警告），换来实现简单、可预测。
-- **冲突与非法输入直接报错**：字段名冲突、import 本地名冲突、表名/文件名非法、存量文件解析失败都返回错误且不落盘，而不是“尽力生成一个可能不可编译的文件”。
+- **冲突与非法输入直接报错**：字段名冲突、import 本地名冲突、表名/文件名非法、存量文件解析失败、存量生成类型带类型参数都返回错误且不落盘，而不是“尽力生成一个可能不可编译的文件”。泛型 `UserEntity` / `UserDO` 骨架必须先用非泛型骨架迁移。
 - **tag 值统一转义**：所有 tag 值先 `strconv.Quote`；任一键/值含反引号时整个 tag 改用解释型字符串字面量，从而完整保留真实列名（含反引号），避免列映射失配。
 - **`ddl` 是重组的类 DDL 文本**：目标是让人/AI 读懂列定义，不承诺可直接执行；因此保留方言原样的类型/默认值形态，并明确列出已知歧义。
 - **包名由输出目录推导（仅新建）**：零配置得到可编译包；存量文件尊重原 `package` 声明，避免把用户文件改包名。

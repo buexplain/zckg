@@ -32,6 +32,8 @@ func Generate(input Input) error
 | `文件名不应包含 .go 扩展名: xxx` | 显式 `FileName` 以 `.go` 结尾（扩展名由生成器追加） |
 | `文件名 xxx.go 会触发 Go 文件名规则（原因）` | 显式 `FileName` 触发上述 Go 文件名构建规则 |
 | `列映射 tag 名非法: xxx` | `ColumnTagName` 非空且含空格/控制字符、`:`、`"`、反引号或 DEL，不能作为 struct tag 的 key |
+| `列 xxx 的 ColumnTagName "json" 与生成的 json tag 冲突` | `ColumnTagName` 为 `json`/`primary_key`/`ddl`/`description`，且对应固定元数据（JSON 名、主键、DDL 类型、注释）在某列非空；会生成两个同名 key，直接拒绝且不写文件 |
+| `已有生成类型 xxx 带类型参数，zcmodel 不支持泛型生成骨架；请先移除类型参数后再生成` | 目标文件中已有同名 `UserEntity` / `UserDO` 类型且声明带类型参数；返回错误且不覆盖原文件 |
 | `列[n] 为 nil` | `Columns` 的第 n 个元素（下标从 0 起）为 nil |
 | `不支持的 json tag 命名风格: xxx` | `JsonTagValueCase` 非空但不是合法的 `NameCase` 枚举值 |
 | `列 xxx 转换后的字段名为空` | 列名经 `ToPascalCase` 转换后为空（如纯分隔符列名） |
@@ -57,7 +59,7 @@ func Generate(input Input) error
 | `TableName` | `string` | 表名。`FileName` 为空时原样用作输出文件名（`{TableName}.go`），转 PascalCase 后推导结构体名 |
 | `FileName` | `string` | 输出文件名（不含 `.go` 扩展名）；为空时取 `TableName`。表名会触发 Go 文件名构建规则（如 `order_linux`、`user_test`、`_tmp`）时用它改名；结构体名仍由表名推导 |
 | `TableComment` | `string` | 表注释，生成到结构体注释中；为空时使用“表” |
-| `ColumnTagName` | `string` | 列映射 tag 的名称（如 `"column"`、`"db"`），与 zcdb 的列映射标签对应；为空时不生成列映射 tag，非空时须为合法 struct tag key |
+| `ColumnTagName` | `string` | 列映射 tag 的名称（如 `"column"`、`"db"`），与 zcdb 的列映射标签对应；为空时不生成列映射 tag，非空时须为合法 struct tag key。`json`/`primary_key`/`ddl`/`description` 仅可在对应固定元数据全为空时复用，否则生成前报冲突 |
 | `JsonTagValueCase` | `NameCase` | JSON tag 的命名风格；**空值表示不自动生成 json tag**（单列显式 `JsonTagValue` 仍会生成） |
 | `Columns` | `[]*Column` | 表的所有字段；为空时生成仅含空结构体与互转方法的文件；元素不得为 nil |
 | `Indexes` | `[]IndexInfo` | 表索引；为空时不生成结构体 doc 注释中的索引块 |

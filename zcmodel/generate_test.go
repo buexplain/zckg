@@ -81,6 +81,96 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
+// TestGenerate_ColumnTagReservedConflict 验证列映射 tag 与生成器固定 tag 键冲突时直接报错：
+// json/primary_key/ddl/description 在对应元数据非空时不得复用；冲突不写文件，原文件不变。
+func TestGenerate_ColumnTagReservedConflict(t *testing.T) {
+	for _, tagName := range []string{"json", "primary_key", "ddl", "description"} {
+		t.Run(tagName, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "model")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatalf("创建目录失败: %v", err)
+			}
+			filePath := filepath.Join(dir, "tag_conflict.go")
+			sentinel := []byte("package model\n\nconst Keep = 1\n")
+			if err := os.WriteFile(filePath, sentinel, 0644); err != nil {
+				t.Fatalf("写入初始文件失败: %v", err)
+			}
+			input := Input{
+				OutputDir:        dir,
+				Dialect:          DialectMysql,
+				TableName:        "tag_conflict",
+				ColumnTagName:    tagName,
+				JsonTagValueCase: NameCaseLowerCamel,
+				Columns: []*Column{{
+					Name:       "user_id",
+					Type:       "bigint",
+					Comment:    "主键",
+					PrimaryKey: true,
+				}},
+			}
+			err := Generate(input)
+			if err == nil || !strings.Contains(err.Error(), "ColumnTagName") || !strings.Contains(err.Error(), tagName) {
+				t.Fatalf("应返回 ColumnTagName 保留键冲突错误，实际: %v", err)
+			}
+			content, readErr := os.ReadFile(filePath)
+			if readErr != nil {
+				t.Fatalf("读取原文件失败: %v", readErr)
+			}
+			if string(content) != string(sentinel) {
+				t.Fatalf("冲突时不得修改原文件\nwant:\n%s\ngot:\n%s", sentinel, content)
+			}
+		})
+	}
+}
+
+// TestGenerate_ColumnTagReservedAllowedWhenMetadataEmpty 验证对应固定元数据为空时
+// 允许复用 json/primary_key/ddl/description 作为列映射键，且最终 tag 只有一份该 key。
+func TestGenerate_ColumnTagReservedAllowedWhenMetadataEmpty(t *testing.T) {
+	cases := []struct {
+		name     string
+		tagName  string
+		jsonCase NameCase
+		column   *Column
+	}{
+		{"json", "json", "", &Column{Name: "user_id", Type: "bigint", Comment: "主键", PrimaryKey: true}},
+		{"primary_key", "primary_key", NameCaseLowerCamel, &Column{Name: "user_id", Type: "bigint", Comment: "主键"}},
+		{"ddl", "ddl", NameCaseLowerCamel, &Column{Name: "user_id", Comment: "主键", PrimaryKey: true}},
+		{"description", "description", NameCaseLowerCamel, &Column{Name: "user_id", Type: "bigint", PrimaryKey: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "model")
+			input := Input{
+				OutputDir:        dir,
+				Dialect:          DialectMysql,
+				TableName:        "tag_allowed",
+				ColumnTagName:    tc.tagName,
+				JsonTagValueCase: tc.jsonCase,
+				Columns:          []*Column{tc.column},
+			}
+			if err := Generate(input); err != nil {
+				t.Fatalf("对应元数据为空时应允许生成: %v", err)
+			}
+			content, err := os.ReadFile(filepath.Join(dir, "tag_allowed.go"))
+			if err != nil {
+				t.Fatalf("读取生成文件失败: %v", err)
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), "tag_allowed.go", content, parser.AllErrors)
+			if err != nil {
+				t.Fatalf("生成文件语法错误: %v\n%s", err, content)
+			}
+			tag := fieldTagOf(file, "UserID")
+			if got := reflect.StructTag(tag).Get(tc.tagName); got != "user_id" {
+				t.Fatalf("%s tag 值 = %q, want user_id；完整 tag=%q", tc.tagName, got, tag)
+			}
+			if n := strings.Count(tag, tc.tagName+":"); n != 1 {
+				t.Fatalf("%s tag 应只出现一次，实际 %d 次：%q", tc.tagName, n, tag)
+			}
+			requireGoBuildSource(t, string(content))
+		})
+	}
+}
+
 // TestGenerate_JsonTagValueWithSpecialChars 验证 formatJSONTag 入口（列名含双引号、显式指定合法字段名）
 // 产出的 json tag 经净化后生成文件可解析、反射可完整还原。
 func TestGenerate_JsonTagValueWithSpecialChars(t *testing.T) {
@@ -136,7 +226,7 @@ func TestGenerate_BacktickColumnNamePreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取生成文件失败: %v", err)
 	}
-	typeCheckSingleFile(t, string(content))
+	requireGoBuildSource(t, string(content))
 	file, err := parser.ParseFile(token.NewFileSet(), "weird_column.go", content, parser.AllErrors)
 	if err != nil {
 		t.Fatalf("生成文件存在语法错误: %v\n%s", err, content)
@@ -450,6 +540,49 @@ func TestGenerate_CustomTypeImport(t *testing.T) {
 	}) {
 		t.Errorf("调用方显式指定的 StructFieldInfo 被修改，实际为 %+v", got)
 	}
+}
+
+// TestGenerate_MethodLocalsAvoidImportAliases 验证字段类型使用 d/e 包别名时，
+// 生成的 ToDO/ToEntity 方法接收者与局部变量自动避让（d2/e2），产物真实 build 通过。
+func TestGenerate_MethodLocalsAvoidImportAliases(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "model")
+	input := Input{
+		OutputDir:     dir,
+		Dialect:       DialectMysql,
+		TableName:     "event",
+		ColumnTagName: "db",
+		Columns: []*Column{
+			{Name: "created_at", Type: "datetime", StructFieldInfo: StructFieldInfo{
+				Name:   "CreatedAt",
+				Type:   "d.Time",
+				Import: "time",
+			}},
+			{Name: "payload", Type: "text", StructFieldInfo: StructFieldInfo{
+				Name:   "Payload",
+				Type:   "e.Reader",
+				Import: "strings",
+			}},
+		},
+	}
+	if err := Generate(input); err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "event.go"))
+	if err != nil {
+		t.Fatalf("读取生成文件失败: %v", err)
+	}
+	got := string(content)
+	assertContainsAll(t, got, []string{
+		`d "time"`,
+		`e "strings"`,
+		"func (e2 *EventEntity) ToDO(eventDO ...*EventDO) *EventDO {",
+		"func (d2 *EventDO) ToEntity(eventEntity ...*EventEntity) *EventEntity {",
+		"d2.CreatedAt.(d.Time)",
+		"d2.Payload.(e.Reader)",
+		"e2.CreatedAt = v",
+		"e2.Payload = v",
+	}, "生成方法局部名应避开 import 别名 d/e")
+	requireGoBuildSource(t, got)
 }
 
 // TestGenerate_VersionedPackageImport 验证调用方为字段指定版本化 import 路径

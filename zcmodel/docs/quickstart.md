@@ -160,7 +160,7 @@ func main() {
 
 ## 5. 显式指定字段信息（覆盖自动推导）
 
-`StructFieldInfo` 的每个字段都允许调用方预先指定，`Generate` 只对留空字段做自动推导。`Import` 应填写 `Type` 中 selector 对应的包路径；如 `Type: "rand.Source"` 配 `Import: "math/rand/v2"`，路径末段无法推导包名时，生成器会按 selector 显式写入 `rand "math/rand/v2"`：
+`StructFieldInfo` 的每个字段都允许调用方预先指定，`Generate` 只对留空字段做自动推导。`Import` 应填写 `Type` 中 selector 对应的包路径；如 `Type: "rand.Source"` 配 `Import: "math/rand/v2"`，版本化路径会按 selector 显式写入 `rand "math/rand/v2"`：
 
 ```go
 // JSON 列映射为自定义类型、特殊命名等场景，预先填好 StructFieldInfo 即可

@@ -6,6 +6,8 @@
 
 `buildStruct` 按固定顺序组装每个字段的 tag：**json → {ColumnTagName} → primary_key → ddl → description**（见 [生成代码契约](generated-code.md)），值由 `formatStructTag` 统一处理：
 
+- `ColumnTagName` 不能与本次实际生成的固定 key 冲突；具体保留键在对应元数据非空时直接拒绝生成，避免 struct tag 出现重复 key。
+
 - 全部 tag 值（`json`、列映射 tag 的列名、`ddl`、`description`）写入前均经 `strconv.Quote` 转义；
 - 常规 tag 使用反引号原始字符串；**任一 tag 键或值含反引号**时，整个 tag 改用双引号解释型字符串字面量，反引号与列名原值完整保留，不会提前终止 tag；
 - 换行、回车等控制字符转为 `\n`、`\r` 转义序列，双引号转义为 `\"`，`reflect.StructTag.Lookup` 可完整还原原值；

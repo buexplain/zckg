@@ -25,45 +25,71 @@ const (
 	genToEntity                // DO 上的 ToEntity 方法
 )
 
+// generatedLocalNames 为生成方法分配确定性且互不冲突的局部标识符。
+// reserved 是生成代码字段类型中实际使用的 import 本地名；基础名冲突时追加 2、3…，
+// 避免 d/e 等包别名被方法接收者或局部变量遮蔽。
+func generatedLocalNames(reserved map[string]bool, bases ...string) []string {
+	used := make(map[string]bool, len(reserved)+len(bases))
+	for name := range reserved {
+		used[name] = true
+	}
+	out := make([]string, len(bases))
+	for i, base := range bases {
+		name := base
+		for suffix := 2; used[name]; suffix++ {
+			name = fmt.Sprintf("%s%d", base, suffix)
+		}
+		used[name] = true
+		out[i] = name
+	}
+	return out
+}
+
 // buildToDOMethod 生成 Entity 的 ToDO 转换方法。
 // 支持传入已有 DO 实例进行复用；Entity 字段为值类型，直接赋给 DO 的 any 字段，无需 nil 判断。
-func buildToDOMethod(entityName, doName string, columns []Column) string {
+// reserved 为字段类型引用到的 import 本地名，生成方法必须避开这些标识符。
+func buildToDOMethod(entityName, doName string, columns []Column, reserved map[string]bool) string {
 	var buf bytes.Buffer
 	// 首字符按 rune 小写（lowerFirst），避免多字节字符被按字节截断产生非法参数名
 	lowerDO := lowerFirst(doName)
-	buf.WriteString(fmt.Sprintf("func (e *%s) ToDO(%s ...*%s) *%s {\n", entityName, lowerDO, doName, doName))
-	buf.WriteString("\tvar d *" + doName + "\n")
-	buf.WriteString(fmt.Sprintf("\tif len(%s) > 0 && %s[0] != nil {\n", lowerDO, lowerDO))
-	buf.WriteString("\t\td = " + lowerDO + "[0]\n")
+	locals := generatedLocalNames(reserved, "e", "d", lowerDO)
+	recv, doVar, param := locals[0], locals[1], locals[2]
+	buf.WriteString(fmt.Sprintf("func (%s *%s) ToDO(%s ...*%s) *%s {\n", recv, entityName, param, doName, doName))
+	buf.WriteString("\tvar " + doVar + " *" + doName + "\n")
+	buf.WriteString(fmt.Sprintf("\tif len(%s) > 0 && %s[0] != nil {\n", param, param))
+	buf.WriteString("\t\t" + doVar + " = " + param + "[0]\n")
 	buf.WriteString("\t} else {\n")
-	buf.WriteString("\t\td = &" + doName + "{}\n")
+	buf.WriteString("\t\t" + doVar + " = &" + doName + "{}\n")
 	buf.WriteString("\t}\n")
 	for _, col := range columns {
-		buf.WriteString(fmt.Sprintf("\td.%s = e.%s\n", col.StructFieldInfo.Name, col.StructFieldInfo.Name))
+		buf.WriteString(fmt.Sprintf("\t%s.%s = %s.%s\n", doVar, col.StructFieldInfo.Name, recv, col.StructFieldInfo.Name))
 	}
-	buf.WriteString("\treturn d\n")
+	buf.WriteString("\treturn " + doVar + "\n")
 	buf.WriteString("}")
 	return buf.String()
 }
 
 // buildToEntityMethod 生成 DO 的 ToEntity 转换方法。
 // 支持传入已有 Entity 实例进行复用；DO 字段为 any 类型，通过类型断言还原为具体类型并赋值，断言失败则跳过该字段。
-func buildToEntityMethod(entityName, doName string, columns []Column) string {
+// reserved 为字段类型引用到的 import 本地名，生成方法必须避开这些标识符。
+func buildToEntityMethod(entityName, doName string, columns []Column, reserved map[string]bool) string {
 	var buf bytes.Buffer
 	lowerEnt := lowerFirst(entityName)
-	buf.WriteString(fmt.Sprintf("func (d *%s) ToEntity(%s ...*%s) *%s {\n", doName, lowerEnt, entityName, entityName))
-	buf.WriteString("\tvar e *" + entityName + "\n")
-	buf.WriteString(fmt.Sprintf("\tif len(%s) > 0 && %s[0] != nil {\n", lowerEnt, lowerEnt))
-	buf.WriteString("\t\te = " + lowerEnt + "[0]\n")
+	locals := generatedLocalNames(reserved, "d", "e", lowerEnt)
+	recv, entVar, param := locals[0], locals[1], locals[2]
+	buf.WriteString(fmt.Sprintf("func (%s *%s) ToEntity(%s ...*%s) *%s {\n", recv, doName, param, entityName, entityName))
+	buf.WriteString("\tvar " + entVar + " *" + entityName + "\n")
+	buf.WriteString(fmt.Sprintf("\tif len(%s) > 0 && %s[0] != nil {\n", param, param))
+	buf.WriteString("\t\t" + entVar + " = " + param + "[0]\n")
 	buf.WriteString("\t} else {\n")
-	buf.WriteString("\t\te = &" + entityName + "{}\n")
+	buf.WriteString("\t\t" + entVar + " = &" + entityName + "{}\n")
 	buf.WriteString("\t}\n")
 	for _, col := range columns {
-		buf.WriteString(fmt.Sprintf("\tif v, ok := d.%s.(%s); ok {\n", col.StructFieldInfo.Name, col.StructFieldInfo.Type))
-		buf.WriteString(fmt.Sprintf("\t\te.%s = v\n", col.StructFieldInfo.Name))
+		buf.WriteString(fmt.Sprintf("\tif v, ok := %s.%s.(%s); ok {\n", recv, col.StructFieldInfo.Name, col.StructFieldInfo.Type))
+		buf.WriteString(fmt.Sprintf("\t\t%s.%s = v\n", entVar, col.StructFieldInfo.Name))
 		buf.WriteString("\t}\n")
 	}
-	buf.WriteString("\treturn e\n")
+	buf.WriteString("\treturn " + entVar + "\n")
 	buf.WriteString("}")
 	return buf.String()
 }
@@ -351,11 +377,11 @@ func buildStruct(name string, columns []Column, useAny bool, comment string, col
 	return buf.String()
 }
 
-// formatNeededImport 输出一条 import spec：本地名与路径可推导的默认包名一致时省略别名，
+// formatNeededImport 输出一条 import spec：本地名与路径默认包名一致且路径非版本化时省略别名，
 // 否则显式写出生成代码需要的本地名（如 rand "math/rand/v2"），确保 selector 必然可解析。
 func formatNeededImport(req neededImport) string {
 	spec := strconv.Quote(req.path)
-	if req.local != "" && req.local != importPathLocalName(req.path) {
+	if req.local != "" && (req.local != importPathLocalName(req.path) || importPathNeedsExplicitAlias(req.path)) {
 		return req.local + " " + spec
 	}
 	return spec
@@ -406,9 +432,31 @@ func buildFileContent(pkgName, entityCode, doCode string, neededImports []needed
 	return buf.String()
 }
 
+// atomicFileOps 是 writeFileAtomic 的窄内部文件操作 seam，仅用于单元测试注入
+// Write/Chmod/Close 等标准库无法稳定模拟的故障；生产路径始终使用 defaultAtomicFileOps。
+type atomicFileOps struct {
+	createTemp func(dir, pattern string) (*os.File, error)
+	write      func(f *os.File, b []byte) (int, error)
+	chmod      func(f *os.File, mode os.FileMode) error
+	close      func(f *os.File) error
+	rename     func(oldPath, newPath string) error
+}
+
+var defaultAtomicFileOps = atomicFileOps{
+	createTemp: os.CreateTemp,
+	write:      func(f *os.File, b []byte) (int, error) { return f.Write(b) },
+	chmod:      func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) },
+	close:      func(f *os.File) error { return f.Close() },
+	rename:     os.Rename,
+}
+
 // writeFileAtomic 原子写入：同目录创建临时文件，写入并应用权限位后 rename 覆盖目标，
 // 避免进程中断/磁盘满时留下截断的半文件；目标文件已存在时保留其原权限位，不存在时使用 0644。
 func writeFileAtomic(filePath string, content []byte) error {
+	return writeFileAtomicWithOps(filePath, content, defaultAtomicFileOps)
+}
+
+func writeFileAtomicWithOps(filePath string, content []byte, ops atomicFileOps) error {
 	dir := filepath.Dir(filePath)
 	mode := os.FileMode(0644)
 	if info, err := os.Stat(filePath); err == nil {
@@ -416,7 +464,7 @@ func writeFileAtomic(filePath string, content []byte) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(filePath)+".tmp*")
+	tmp, err := ops.createTemp(dir, filepath.Base(filePath)+".tmp*")
 	if err != nil {
 		return fmt.Errorf("创建临时文件失败: %v", err)
 	}
@@ -425,17 +473,17 @@ func writeFileAtomic(filePath string, content []byte) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 	}()
-	if _, err := tmp.Write(content); err != nil {
+	if _, err := ops.write(tmp, content); err != nil {
 		return fmt.Errorf("写入临时文件失败: %v", err)
 	}
-	if err := tmp.Chmod(mode); err != nil {
+	if err := ops.chmod(tmp, mode); err != nil {
 		return fmt.Errorf("设置文件权限失败: %v", err)
 	}
-	if err := tmp.Close(); err != nil {
+	if err := ops.close(tmp); err != nil {
 		return fmt.Errorf("关闭临时文件失败: %v", err)
 	}
 	// Go 在 Windows 上使用 MOVEFILE_REPLACE_EXISTING，rename 可直接覆盖已存在的目标文件
-	if err := os.Rename(tmpName, filePath); err != nil {
+	if err := ops.rename(tmpName, filePath); err != nil {
 		return fmt.Errorf("替换目标文件失败: %v", err)
 	}
 	return nil
@@ -467,20 +515,39 @@ func packageNameOf(filePath string) string {
 }
 
 // importPathLocalName 返回导入路径在未指定别名时绑定的默认包名，无法确定时返回空串：
-// 按 goimports 惯例取路径末段；"C" 不是可引用的包名；末段不是合法标识符（如 yaml.v3）
-// 或为主版本后缀（如 v2）时实际包名不可知，返回空串。
+// 路径末段为主版本后缀（vN）时取前一段，形如 yaml.vN 时去除版本后缀；
+// "C" 不是可引用的包名；其余末段不是合法标识符时返回空串。
 func importPathLocalName(path string) string {
 	if path == "C" {
 		return ""
 	}
-	name := path[strings.LastIndex(path, "/")+1:]
-	if !token.IsIdentifier(name) {
+	parts := strings.Split(path, "/")
+	last := parts[len(parts)-1]
+	if len(last) > 1 && last[0] == 'v' && strings.Trim(last[1:], "0123456789") == "" {
+		if len(parts) < 2 {
+			return ""
+		}
+		last = parts[len(parts)-2]
+	} else if base, suffix, ok := strings.Cut(last, ".v"); ok && strings.Trim(suffix, "0123456789") == "" && suffix != "" {
+		last = base
+	}
+	if !token.IsIdentifier(last) {
 		return ""
 	}
-	if len(name) > 1 && name[0] == 'v' && strings.Trim(name[1:], "0123456789") == "" {
-		return ""
+	return last
+}
+
+// importPathNeedsExplicitAlias 报告版本化路径是否应显式写别名。
+// 版本化路径的真实包名不能仅由路径末段可靠推断，即使推导值与 selector 本地名一致，
+// 也显式写别名以确保生成代码必然可解析。
+func importPathNeedsExplicitAlias(path string) bool {
+	parts := strings.Split(path, "/")
+	last := parts[len(parts)-1]
+	if len(last) > 1 && last[0] == 'v' && strings.Trim(last[1:], "0123456789") == "" {
+		return true
 	}
-	return name
+	_, suffix, ok := strings.Cut(last, ".v")
+	return ok && suffix != "" && strings.Trim(suffix, "0123456789") == ""
 }
 
 // importLocalName 返回 import spec 在文件内绑定的包名，无法确定时返回空串：
@@ -640,8 +707,27 @@ func structSpecText(declText, name string) string {
 // doName: DO 结构体名
 // doCode: DO 结构体及 ToEntity 方法的生成代码
 // neededImports: 生成代码需要导入的包及实际 selector 本地名
+// validateNeededImportLocals 预检生成代码的 import 需求：不同路径不得占用同一本地名。
+// 新建文件没有既有 import 可对照，必须在写文件前完成这项检查，避免输出重复声明的 import。
+func validateNeededImportLocals(needed []neededImport) error {
+	planned := make(map[string]string, len(needed))
+	for _, req := range needed {
+		if req.local == "" {
+			continue
+		}
+		if boundPath, ok := planned[req.local]; ok && boundPath != req.path {
+			return fmt.Errorf("import 别名冲突: 待补本地名 %q 同时需要 %q 与 %q", req.local, boundPath, req.path)
+		}
+		planned[req.local] = req.path
+	}
+	return nil
+}
+
 func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode string, neededImports []neededImport) error {
 	pkgName := packageNameOf(filePath)
+	if err := validateNeededImportLocals(neededImports); err != nil {
+		return err
+	}
 
 	// 文件不存在时直接创建，自动引入生成代码需要的 import
 	if _, err := os.Stat(filePath); os.IsNotExist(err) {
@@ -774,6 +860,24 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 		return ok
 	}
 
+	// 生成器只支持非泛型骨架：存量 Entity/DO 若带类型参数，无法安全合并为新的非泛型声明，
+	// 直接报错并保持原文件不变，避免写出“类型不再泛型但旧泛型方法仍引用类型参数”的不可编译文件。
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			typeSpec, ok := spec.(*ast.TypeSpec)
+			if !ok || typeSpec.TypeParams == nil || len(typeSpec.TypeParams.List) == 0 {
+				continue
+			}
+			if _, generated := generatedTypeKind(spec); generated {
+				return fmt.Errorf("已有生成类型 %s 带类型参数，zcmodel 不支持泛型生成骨架；请先移除类型参数后再生成", typeSpec.Name.Name)
+			}
+		}
+	}
+
 	// specSpan 返回单个 Spec 的源码区间 [from, to)，包含其前置 Doc 注释与尾注释；
 	// 无注释时退化为 Spec 自身的源码区间。
 	specSpan := func(spec ast.Spec) (from, to int) {
@@ -796,6 +900,42 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 			}
 		}
 		return from, to
+	}
+
+	// droppedBlockOrphanComments 返回整个 type 括号块被删除时应顺延的游离注释：
+	// 仅处理真正的括号块；排除所有 Spec 自身的 Doc/尾注释区间，其余块内注释按源码顺序输出。
+	// 空括号壳不保留；块级 Doc、`(`/`)` 同行注释与 Spec 之间的独立注释都视为游离内容。
+	droppedBlockOrphanComments := func(d *ast.GenDecl, start, end int) string {
+		if !d.Lparen.IsValid() {
+			return ""
+		}
+		type commentSpan struct{ from, to int }
+		var spans []commentSpan
+		for _, cg := range file.Comments {
+			from, to := off(cg.Pos()), off(cg.End())
+			if from < start || to > end {
+				continue
+			}
+			overlapsSpec := false
+			for _, spec := range d.Specs {
+				specFrom, specTo := specSpan(spec)
+				if from < specTo && to > specFrom {
+					overlapsSpec = true
+					break
+				}
+			}
+			if overlapsSpec {
+				continue
+			}
+			spans = append(spans, commentSpan{from: from, to: to})
+		}
+		sort.Slice(spans, func(i, j int) bool { return spans[i].from < spans[j].from })
+		var sb strings.Builder
+		for _, span := range spans {
+			sb.WriteString(strings.TrimSpace(string(origContent[span.from:span.to])))
+			sb.WriteByte('\n')
+		}
+		return sb.String()
 	}
 
 	// lineSpan 把 [from, to) 扩展为整行区间（含行首缩进与行尾换行），仅当该区间独占若干整行时生效；
@@ -932,9 +1072,15 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 	}
 	collectSelectorRefs(genFile, usedRefs)
 
-	neededSet := make(map[string]bool, len(neededImports))
+	// neededBindings 记录新生成代码实际需要的「路径 + 本地名」绑定。
+	// 旧 import 只有在同名本地名不再被需要时才可移除；同一路径改用其他别名时，旧绑定仍应删除，
+	// 否则会留下 imported and not used。
+	neededBindings := make(map[string]map[string]bool, len(neededImports))
 	for _, req := range neededImports {
-		neededSet[req.path] = true
+		if neededBindings[req.path] == nil {
+			neededBindings[req.path] = make(map[string]bool)
+		}
+		neededBindings[req.path][req.local] = true
 	}
 	removedSpecs := make(map[ast.Spec]bool)
 	droppedImportDecls := make(map[*ast.GenDecl]bool)
@@ -951,7 +1097,8 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 			}
 			name := importLocalName(impSpec)
 			path, _ := strconv.Unquote(impSpec.Path.Value)
-			if name != "" && oldGenRefs[name] && !usedRefs[name] && !neededSet[path] {
+			keepForGeneration := neededBindings[path][name]
+			if name != "" && oldGenRefs[name] && !usedRefs[name] && !keepForGeneration {
 				removedSpecs[spec] = true
 				removed++
 			}
@@ -1051,8 +1198,8 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 					// 纯用户 type 声明块：整块原位保留
 					slots = append(slots, slot{text: takeLead(lead) + body})
 				case genCount == 0 && userCount == 0:
-					// 块内仅含不再生成的生成类型：整块移除，前置游离注释顺延
-					pending += lead
+					// 块内仅含不再生成的生成类型：整块移除，块前与块内游离注释顺延
+					pending += lead + droppedBlockOrphanComments(d, start, end)
 				case genCount == 0:
 					// 块内含用户类型，仅剔除不再生成的生成 Spec
 					rendered, _ := renderTypeBlock(d, start, end, seenGen)
@@ -1064,7 +1211,7 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 					// 存在时保留括号块，否则展开会静默丢弃这些注释。
 					k, _ := generatedTypeKind(d.Specs[0])
 					if seenGen[k] {
-						pending += lead
+						pending += lead + droppedBlockOrphanComments(d, start, end)
 						continue
 					}
 					specFrom, specTo := specSpan(d.Specs[0])
@@ -1103,8 +1250,8 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 					// 用户 Spec 与游离注释原样保留
 					rendered, emitted := renderTypeBlock(d, start, end, seenGen)
 					if len(emitted) == 0 && userCount == 0 {
-						// 块内生成 Spec 均为前序重复：整块移除，前置游离注释顺延
-						pending += lead
+						// 块内生成 Spec 均为前序重复：整块移除，块前与块内游离注释顺延
+						pending += lead + droppedBlockOrphanComments(d, start, end)
 						continue
 					}
 					slots = append(slots, slot{hasGen: len(emitted) > 0, text: takeLead(lead) + rendered})
@@ -1147,25 +1294,35 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 	// 生成代码需要的 import 缺失时自动补充：若文件仍有保留的 import 声明则合并进第一个
 	// （避免形成两个 import 块），否则新建一个 import 声明。
 	var missingImports []neededImport
+	plannedImportNames := make(map[string]string)
 	for _, req := range neededImports {
-		if existingImports[req.path] {
-			// 无别名导入已绑定该路径：包名可推导且与生成代码所需本地名一致时满足；
-			// 包名不可推导时沿用保守策略视为满足，避免再追加别名造成同一本地名重复绑定。
-			defaultLocal := importPathLocalName(req.path)
-			if req.local == "" || defaultLocal == "" || req.local == defaultLocal {
+		if req.local == "" {
+			if existingImports[req.path] {
 				continue
 			}
+			missingImports = append(missingImports, req)
+			continue
 		}
-		// 生成代码实际 selector 使用的本地名若已由同路径导入绑定（默认或别名），已经满足；
-		// 若被其他路径占用，则追加任何导入都会形成重复绑定，返回明确错误而不是写出坏文件。
-		if req.local != "" {
-			if boundPath, ok := existingImportNames[req.local]; ok {
-				if boundPath == req.path {
-					continue
-				}
-				return fmt.Errorf("import 别名冲突: 本地名 %q 已绑定到 %q，生成代码需要 %q", req.local, boundPath, req.path)
+		// 已由实际导入绑定为所需本地名（默认或别名）时满足。
+		if existingImportNames[req.local] == req.path {
+			continue
+		}
+		// 无别名导入已绑定该路径且推导出的默认包名正是所需本地名时满足。
+		if existingImports[req.path] && req.local == importPathLocalName(req.path) {
+			continue
+		}
+		// 所需本地名已被其他保留 import 占用：无法再追加绑定。
+		if boundPath, ok := existingImportNames[req.local]; ok && boundPath != req.path {
+			return fmt.Errorf("import 别名冲突: 本地名 %q 已绑定到 %q，生成代码需要 %q", req.local, boundPath, req.path)
+		}
+		// 待补 import 之间同样必须保持本地名唯一。
+		if boundPath, ok := plannedImportNames[req.local]; ok {
+			if boundPath == req.path {
+				continue
 			}
+			return fmt.Errorf("import 别名冲突: 待补本地名 %q 同时需要 %q 与 %q", req.local, boundPath, req.path)
 		}
+		plannedImportNames[req.local] = req.path
 		missingImports = append(missingImports, req)
 	}
 	// renderImport 输出保留的 import 声明：按源码偏移剔除 removedSpecs（连同所在整行），

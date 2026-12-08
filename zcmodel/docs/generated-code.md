@@ -29,7 +29,7 @@ imports
 
 - tag 顺序固定为：**json → {ColumnTagName} → primary_key → ddl → description**，各 tag 数据为空时跳过：
   - `json` tag 仅在 `JsonTagValue` 非空时生成；
-  - `{ColumnTagName}` tag 仅在 `ColumnTagName` 非空时生成（避免产生空 tag 名 `:"colname"`）；tag 值为列名，经 `formatStructTag` 转义（见 [字段、tag 与 ddl](tags-ddl-index.md)）；
+  - `{ColumnTagName}` tag 仅在 `ColumnTagName` 非空时生成（避免产生空 tag 名 `:"colname"`）；tag 值为列名，经 `formatStructTag` 转义（见 [字段、tag 与 ddl](tags-ddl-index.md)）。`ColumnTagName` 不得与本次实际生成的固定 tag 键重复；`json`/`primary_key`/`ddl`/`description` 仅可在对应元数据全为空时复用，否则 `Generate` 直接报错；
   - `primary_key:"true"` 仅在 `Column.PrimaryKey` 为 true 时生成（联合主键多列均标记）；主键在 DDL 中是表级约束，不并入 `ddl` 片段，另由 doc 注释的索引块呈现；
   - `ddl` tag 仅在 `Column.Type` 非空时生成（规则见 [ddl 片段](tags-ddl-index.md)）；
   - `description` tag 仅在列注释非空时生成；
@@ -91,6 +91,8 @@ func (d *UserOrderDO) ToEntity(userOrderEntity ...*UserOrderEntity) *UserOrderEn
 ```
 
 > `ToEntity` 的跳过语义意味着：DO 中值为 nil 的字段不会覆盖 Entity 的已有值，天然适配“只写入了部分列”的场景。
+>
+> 方法接收者与局部变量默认使用 `e`/`d`；若字段类型使用的 import 本地名恰好是 `d`/`e`（如 `d.Time`），生成器会改用 `d2`/`e2` 等无冲突名称，签名以实际产物为准，避免包别名被方法作用域遮蔽。
 
 ## 包名
 

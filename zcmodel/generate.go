@@ -90,6 +90,9 @@ func Generate(input Input) error {
 			columns[i].StructFieldInfo.Import = "time"
 		}
 	}
+	if err := validateColumnTagReservedConflict(input.ColumnTagName, columns); err != nil {
+		return err
+	}
 
 	// 字段名合法性检测：空字段名、非法标识符（如数字开头）、未导出标识符、与生成方法同名、转换后重名
 	// 都会产出无法编译或无法使用的代码，直接报错
@@ -137,8 +140,19 @@ func Generate(input Input) error {
 
 	entityStruct := buildStruct(entityName, columns, false, entityComment, input.ColumnTagName, input.Indexes, input.Dialect)
 	doStruct := buildStruct(doName, columns, true, doComment, input.ColumnTagName, input.Indexes, input.Dialect)
-	toDOMethod := buildToDOMethod(entityName, doName, columns)
-	toEntityMethod := buildToEntityMethod(entityName, doName, columns)
+	colPtrs := make([]*Column, len(columns))
+	for i := range columns {
+		colPtrs[i] = &columns[i]
+	}
+	neededImports := neededImportsOf(colPtrs)
+	reservedLocals := make(map[string]bool, len(neededImports))
+	for _, req := range neededImports {
+		if req.local != "" {
+			reservedLocals[req.local] = true
+		}
+	}
+	toDOMethod := buildToDOMethod(entityName, doName, columns, reservedLocals)
+	toEntityMethod := buildToEntityMethod(entityName, doName, columns, reservedLocals)
 
 	entityCode := entityStruct + "\n\n" + toDOMethod
 	doCode := doStruct + "\n\n" + toEntityMethod
@@ -156,11 +170,7 @@ func Generate(input Input) error {
 		return fmt.Errorf("输出文件路径逃逸输出目录: %s", filePath)
 	}
 
-	colPtrs := make([]*Column, len(columns))
-	for i := range columns {
-		colPtrs[i] = &columns[i]
-	}
-	if err := writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode, neededImportsOf(colPtrs)); err != nil {
+	if err := writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode, neededImports); err != nil {
 		return fmt.Errorf("生成结构体失败: %v", err)
 	}
 	return nil
@@ -252,6 +262,40 @@ func validateColumnTagName(name string) error {
 		b := name[i]
 		if b <= ' ' || b == ':' || b == '"' || b == 0x7f || b == '`' {
 			return fmt.Errorf("列映射 tag 名非法: %q", name)
+		}
+	}
+	return nil
+}
+
+// validateColumnTagReservedConflict 拒绝列映射 tag 与生成器固定 tag 键冲突：
+// json、primary_key、ddl、description 在同一字段同时出现时会生成两个同名 key，
+// reflect.StructTag 只保留首个值，造成列映射或元数据静默丢失。
+// 只有对应元数据实际存在时才冲突；元数据为空时允许复用该 key。
+func validateColumnTagReservedConflict(tagName string, columns []Column) error {
+	switch tagName {
+	case "json":
+		for _, c := range columns {
+			if c.StructFieldInfo.JsonTagValue != "" {
+				return fmt.Errorf("列 %q 的 ColumnTagName %q 与生成的 json tag 冲突", c.Name, tagName)
+			}
+		}
+	case "primary_key":
+		for _, c := range columns {
+			if c.PrimaryKey {
+				return fmt.Errorf("列 %q 的 ColumnTagName %q 与生成的 primary_key tag 冲突", c.Name, tagName)
+			}
+		}
+	case "ddl":
+		for _, c := range columns {
+			if c.Type != "" {
+				return fmt.Errorf("列 %q 的 ColumnTagName %q 与生成的 ddl tag 冲突", c.Name, tagName)
+			}
+		}
+	case "description":
+		for _, c := range columns {
+			if c.Comment != "" {
+				return fmt.Errorf("列 %q 的 ColumnTagName %q 与生成的 description tag 冲突", c.Name, tagName)
+			}
 		}
 	}
 	return nil
