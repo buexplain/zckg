@@ -3,13 +3,15 @@
 // 核心机制：
 //   - 通过 [GetCtx] 获取全局可取消上下文（context.WithCancel 创建）。任意协程可监听其 Done() 来感知退出信号。
 //   - [AddSigHandler] 注册分级信号处理函数（handler），按 level 升序分批执行：同级别并发、级别间串行。
-//   - [Listen] 是阻塞调用，用于在主协程中等待操作系统信号并触发退出流程。
+//   - [Start] 只启动信号监听（非阻塞），供进程入口提前接管信号；[Listen] 在其基础上阻塞等待清理完成。
 //   - [Shutdown] 用于在代码中主动触发相同的分级清理流程（如健康检查失败），信号取消订阅时点与信号触发不同。
+//   - [TriggeredSignal] 返回取得退出执行权的信号，供 ctx 消费者确认"被哪个信号中断"；主动 [Shutdown] 路径为 nil。
 //
 // 退出流程：
-//  1. 取消全局上下文，通知所有监听 [GetCtx] 返回上下文 Done() 的协程退出。
-//  2. 按 level 升序分批执行 handler（同级别内并发、各级别间串行等待，每个 handler 带 panic 恢复）。
-//  3. 等待所有 handler 执行完毕后，[Listen] 返回。
+//  1. 记录取得执行权的信号（早于取消上下文），供 [TriggeredSignal] 查询。
+//  2. 取消全局上下文，通知所有监听 [GetCtx] 返回上下文 Done() 的协程退出。
+//  3. 按 level 升序分批执行 handler（同级别内并发、各级别间串行等待，每个 handler 带 panic 恢复）。
+//  4. 等待所有 handler 执行完毕后，[Listen] 返回。
 //
 // 典型用法：
 //
@@ -48,8 +50,24 @@ var ctx context.Context
 
 // GetCtx 返回全局可取消上下文；仅通知退出，不等待业务协程收尾，也不启动信号监听。
 // 退出流程开始时上下文取消；需要等待的协程应由 handler 或 main 显式同步。
+// 需要在进程入口提前接管信号时调用 [Start]，本函数不产生任何副作用。
 func GetCtx() context.Context {
 	return ctx
+}
+
+// TriggeredSignal 返回取得退出执行权的路径携带的信号，与本轮传给所有 [SigHandler] 的 sig 恒等。
+//
+// 未开始退出、或 [Shutdown] 主动路径取得执行权时返回 nil；信号路径取得执行权时返回该信号。
+// 写入早于全局上下文取消：观察到 [GetCtx] 返回上下文的 Done() 后再读取，一定能拿到最终值。
+//
+// 返回 nil 不代表没有信号到达——与 [SigHandler] 的 sig 契约一致，并发触发不保证先到先得，
+// 不要用非 nil 作为"发生过信号"的证据。读取的是包级状态，不经过 context，
+// 不会被下游的 context.WithCancel 覆盖。
+func TriggeredSignal() os.Signal {
+	if p := triggeredSignal.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // cancel 是 ctx 的取消函数，与 context.WithCancel 配对。
@@ -67,6 +85,12 @@ var waitChan = make(chan struct{})
 // listen goroutine 收到通知后退出，避免退出流程完成后其永久阻塞造成泄漏。
 // 通道在包初始化时创建一次、此后只读（关闭与接收均为 channel 操作，天然同步），无需并发保护。
 var stopListenCh = make(chan struct{})
+
+// triggeredSignal 记录取得退出执行权的信号，由 [TriggeredSignal] 读取。
+// 未开始退出或主动路径取得执行权时为 nil；在 [executeShutdown] 开头、cancel() 之前写入，
+// 因此观察到 [GetCtx] 返回上下文 Done() 的协程读到的都是最终值。
+// 采用 atomic.Pointer 而非 atomic.Value：主动路径与测试重置都需要写入 nil，atomic.Value 会 panic。
+var triggeredSignal atomic.Pointer[os.Signal]
 
 // signalHandlerMux 保护 signalHandlerMap 的并发读写安全。
 var signalHandlerMux sync.RWMutex
@@ -91,9 +115,23 @@ func init() {
 	ctx, cancel = context.WithCancel(context.Background())
 }
 
+// Start 只启动信号监听，不注册 handler、不触发退出、不取消 [GetCtx] 返回的上下文。
+//
+// 首次调用同步完成 signal.Notify 并启动后台监听，返回时订阅已生效；多次或并发调用幂等
+// （内部 sync.Once，并发调用均阻塞到初始化完成）。用于命令式程序在进程入口提前接管信号：
+// 此后任何命令拿到的 [GetCtx] 派生上下文都能被终止信号取消。
+//
+// 被接管的信号与 [AddSigHandler] 首次注册完全相同（SIGHUP 忽略，SIGTERM/SIGINT/SIGQUIT 触发退出），
+// 只是接管时点更早。首个信号到达时只执行当时已注册的 handler，需要 handler 参与清理的调用方
+// 应在放行业务前完成注册（先注册再 Start 可消除 Start 与注册之间的空表窗口）。
+// 退出流程完成后调用为 no-op：不会重启监听，也不会重新接管信号。
+func Start() {
+	doListen()
+}
+
 // Listen 阻塞等待信号或主动 Shutdown 触发的全部清理 handler 完成；此前已完成则立即返回。
 //
-// 该函数通过内部的 sync.Once 保证信号监听只启动一次，多次调用安全。
+// 等价于 [Start] 之后等待清理完成。该函数通过内部的 sync.Once 保证信号监听只启动一次，多次调用安全。
 // 首次初始化时同步完成信号注册并启动后台监听，随后等待全部 handler 完成。
 // 不自动等待普通业务协程或监听 goroutine 退出；handler 内不能调用 Listen 等待自身完成。
 //
@@ -156,10 +194,14 @@ func doShutdown(sig os.Signal) {
 // executeShutdown 是退出流程的实际执行逻辑，不依赖幂等标记，可被测试直接调用。
 // 参数 sig 为触发退出的信号：OS 信号到达时传入具体信号值，[Shutdown] 调用时传入 nil。
 func executeShutdown(sig os.Signal) {
-	// 步骤 1：先取消全局上下文，通知所有业务协程准备退出
+	// 步骤 1：记录取得执行权的信号，供 TriggeredSignal 查询。
+	// 必须早于 cancel()：等待 GetCtx().Done() 的协程醒来后读到的一定是最终值。
+	triggeredSignal.Store(&sig)
+
+	// 步骤 2：取消全局上下文，通知所有业务协程准备退出
 	cancel()
 
-	// 步骤 2：按 level 升序分批执行 handler
+	// 步骤 3：按 level 升序分批执行 handler
 	// 先快照 handler 映射（持读锁），释放锁后再执行，避免长时间持锁
 	signalHandlerMux.RLock()
 	snapshot := make(map[int][]SigHandler, len(signalHandlerMap))
@@ -198,16 +240,16 @@ func executeShutdown(sig os.Signal) {
 		slog.Default().Info("退出处理函数执行完成", "zckg", "zcquit", "shutdownLevel", level)
 	}
 
-	// 步骤 3：通知 listen goroutine 退出，避免退出流程完成后其永久阻塞造成泄漏。
+	// 步骤 4：通知 listen goroutine 退出，避免退出流程完成后其永久阻塞造成泄漏。
 	// stopListenCh 由包初始化创建一次、不重建，故用 select 守卫防止重复关闭导致 double close panic。
-	// 该守卫仅覆盖 stopListenCh 自身的重复关闭、非并发安全；本函数整体不支持重复调用（见步骤 4）。
+	// 该守卫仅覆盖 stopListenCh 自身的重复关闭、非并发安全；本函数整体不支持重复调用（见步骤 5）。
 	select {
 	case <-stopListenCh:
 	default:
 		close(stopListenCh)
 	}
 
-	// 步骤 4：关闭 waitChan，解除 Listen 的阻塞。
+	// 步骤 5：关闭 waitChan，解除 Listen 的阻塞。
 	// waitChan 无防二次关闭守卫：本函数不支持重复调用（重复调用会 double close panic）。
 	// 生产路径经 shutdownStarted CAS 保证本函数仅执行一次；测试路径由 resetState 重建 waitChan 规避。
 	close(waitChan)

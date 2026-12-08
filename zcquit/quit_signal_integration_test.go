@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,9 +96,44 @@ func TestSignalHelperProcess(t *testing.T) {
 		t.Skip("仅作为信号测试的子进程运行")
 	}
 	switch mode {
-	case "single", "signal-block", "notify-block", "shutdown-block", "handler-listen", "signal-shutdown-block":
+	case "single", "signal-block", "notify-block", "shutdown-block", "handler-listen", "signal-shutdown-block", "start-no-handlers", "start-second-signal":
 	default:
 		t.Fatalf("未知信号测试场景: %q", mode)
+	}
+
+	// Start 起步的场景：监听在注册 handler 之前已由 Start 启动，单独处理。
+	switch mode {
+	case "start-no-handlers":
+		Start()
+		signalHelperLine(t, "READY")
+		listenDone := make(chan struct{})
+		go func() {
+			Listen()
+			close(listenDone)
+		}()
+		select {
+		case <-GetCtx().Done():
+		case <-time.After(30 * time.Second):
+			t.Fatal("等待信号取消上下文超时")
+		}
+		signalHelperLine(t, "TRIGGERED=%v", TriggeredSignal())
+		select {
+		case <-listenDone:
+		case <-time.After(10 * time.Second):
+			t.Fatal("等待 Listen 返回超时")
+		}
+		signalHelperLine(t, "LISTEN_RETURNED")
+		return
+	case "start-second-signal":
+		Start()
+		AddSigHandler(0, func(sig os.Signal) {
+			signalHelperLine(t, "HANDLER_STARTED sig=%v", sig)
+			select {} // 保持阻塞，等待第二个信号按平台默认处置终止进程
+		})
+		signalHelperLine(t, "READY")
+		Listen()
+		signalHelperLine(t, "LISTEN_RETURNED")
+		return
 	}
 
 	// 独立订阅仅用于 notify-block 场景，不能影响默认终止/主动退出场景的信号行为。
@@ -431,6 +467,21 @@ func TestShutdown_FirstSignalDuringBlockedHandler(t *testing.T) {
 	child.requireLine(t, "SHUTDOWN_RETURNED")
 }
 
+// TestShutdown_SecondSignalAfterFirstDuringBlockedHandler 验证主动 Shutdown 已获执行权、
+// handler 阻塞时，首个真实信号被监听协程消费并退订；无其它订阅者时，第二个信号按平台默认
+// 处置终止进程，清理不完成。锁死「主动清理期间首信号后退订早于清理完成」的时点契约。
+func TestShutdown_SecondSignalAfterFirstDuringBlockedHandler(t *testing.T) {
+	child := startSignalHelper(t, "shutdown-block")
+	child.awaitLine(t, "HANDLER_STARTED sig=<nil>")
+	child.send(t)
+	child.assertAlive(t, 800*time.Millisecond)
+	child.send(t)
+	assertDefaultSignalExit(t, child.waitExit(t))
+	if strings.Contains(child.output.String(), "LISTEN_RETURNED") {
+		t.Fatalf("第二个信号默认终止前不应完成清理，输出: %s", child.output.String())
+	}
+}
+
 // TestShutdown_RealSignalFirstThenShutdown 验证真实信号先赢得 CAS、handler 仍阻塞时，
 // 后续主动 Shutdown 立即返回且不改变信号值；放行后 handler、Shutdown 与 Listen 均完成。
 func TestShutdown_RealSignalFirstThenShutdown(t *testing.T) {
@@ -441,4 +492,83 @@ func TestShutdown_RealSignalFirstThenShutdown(t *testing.T) {
 	child.assertAlive(t, 500*time.Millisecond)
 	child.finish(t, helperTermSignal)
 	child.requireLine(t, "SHUTDOWN_RETURNED")
+}
+
+// TestStart_ListenerReady 在新进程中验证 Start 返回时 signal.Notify 已生效。
+func TestStart_ListenerReady(t *testing.T) {
+	if !isolatedQuitTest(t) {
+		return
+	}
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	signal.Ignore(syscall.SIGINT)
+	defer signal.Reset(syscall.SIGINT)
+	if !signal.Ignored(syscall.SIGINT) {
+		t.Fatal("前置条件失败：SIGINT 应处于忽略状态")
+	}
+	Start()
+	if signal.Ignored(syscall.SIGINT) {
+		t.Fatal("Start 返回时 signal.Notify 尚未生效")
+	}
+	Shutdown()
+	Listen()
+}
+
+// TestStart_ConcurrentFirstCalls 验证并发首次调用 Start 全部返回时订阅已就绪。
+func TestStart_ConcurrentFirstCalls(t *testing.T) {
+	if !isolatedQuitTest(t) {
+		return
+	}
+	signal.Ignore(syscall.SIGINT)
+	defer signal.Reset(syscall.SIGINT)
+	var starters sync.WaitGroup
+	var notReady atomic.Int32
+	start := make(chan struct{})
+	for i := 0; i < 16; i++ {
+		starters.Add(1)
+		go func() {
+			defer starters.Done()
+			<-start
+			Start()
+			if signal.Ignored(syscall.SIGINT) {
+				notReady.Add(1)
+			}
+		}()
+	}
+	close(start)
+	starters.Wait()
+	if notReady.Load() != 0 {
+		t.Fatalf("%d 次 Start 返回时监听尚未就绪", notReady.Load())
+	}
+	Shutdown()
+	Listen()
+}
+
+// TestStart_SignalCancelsCtxWithoutHandlers 验证 Start 后不注册任何 handler，
+// 真实信号仍能取消 GetCtx、完成空清理、Listen 正常返回，且 TriggeredSignal 返回该信号。
+func TestStart_SignalCancelsCtxWithoutHandlers(t *testing.T) {
+	child := startSignalHelper(t, "start-no-handlers")
+	child.send(t)
+	if err := child.waitExit(t); err != nil {
+		t.Fatalf("子进程应正常退出（退出码 0），实际: %v，输出: %s", err, child.output.String())
+	}
+	child.requireLine(t, "TRIGGERED="+helperTermSignal.String())
+	child.requireLine(t, "LISTEN_RETURNED")
+	if count := strings.Count(child.output.String(), "TRIGGERED="); count != 1 {
+		t.Fatalf("TriggeredSignal 应只输出一次，实际 %d，输出: %s", count, child.output.String())
+	}
+}
+
+// TestStart_SecondSignalStillDefaultTerminates 验证由 Start 启动的监听，首信号后仍退订：
+// handler 阻塞期间第二个真实信号按平台默认处置终止进程，逃生阀未被新入口破坏。
+func TestStart_SecondSignalStillDefaultTerminates(t *testing.T) {
+	child := startSignalHelper(t, "start-second-signal")
+	child.send(t)
+	child.awaitLine(t, "HANDLER_STARTED sig="+helperTermSignal.String())
+	child.send(t)
+	assertDefaultSignalExit(t, child.waitExit(t))
+	out := child.output.String()
+	if strings.Contains(out, "LISTEN_RETURNED") {
+		t.Fatalf("第二个信号应默认终止，不应完成清理或返回 Listen，输出: %s", out)
+	}
 }

@@ -170,6 +170,37 @@ func TestDocExamples_BasicWaitsForWorker(t *testing.T) {
 	}
 }
 
+// TestDocExamples_CommandEntry 锁死命令式入口示例的结构：
+// 清理 handler 先于 Start 注册（消除空 handler 表窗口）、Start 先于命令放行、命令结束后读取 TriggeredSignal。
+func TestDocExamples_CommandEntry(t *testing.T) {
+	example := findDocExample(t, quitDocExamples(t), "命令式程序入口", func(ex docExample) bool {
+		return strings.Contains(ex.source, "zcquit.TriggeredSignal()")
+	})
+	source, err := format.Source([]byte("package main\n\n" + example.source))
+	if err != nil {
+		t.Fatalf("格式化命令式入口示例: %v", err)
+	}
+	got := string(source)
+	if strings.Contains(got, "signal.Notify(") {
+		t.Fatalf("命令式入口示例不得自订阅 signal.Notify\n%.4096s", got)
+	}
+	previous := -1
+	for _, want := range []string{
+		"zcquit.AddSigHandler(1,",
+		"zcquit.Start()",
+		"runCommand(zcquit.GetCtx())",
+		"zcquit.TriggeredSignal()",
+		"zcquit.Shutdown()",
+		"zcquit.Listen()",
+	} {
+		position := strings.Index(got, want)
+		if strings.Count(got, want) != 1 || position <= previous {
+			t.Fatalf("命令式入口示例缺少唯一且顺序正确的 %q\n%.4096s", want, got)
+		}
+		previous = position
+	}
+}
+
 // TestDocExamples_HTTPPortConflict 用随机本机占用端口运行真实示例，验证启动失败后全部级别恰好清理一次并正常返回。
 func TestDocExamples_HTTPPortConflict(t *testing.T) {
 	example := findDocExample(t, quitDocExamples(t), "HTTP 多级清理", func(ex docExample) bool {

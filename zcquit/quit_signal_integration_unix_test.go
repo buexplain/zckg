@@ -72,3 +72,20 @@ func TestListen_SIGHUPIgnored(t *testing.T) {
 		t.Fatalf("SIGHUP 不应触发 handler，仅 SIGTERM 应触发一次，输出: %s", child.output.String())
 	}
 }
+
+// TestStart_SIGHUPStillIgnored 验证由 Start 启动的监听同样忽略 SIGHUP：
+// 观察窗口内进程存活，随后 SIGTERM 触发一次性清理并正常退出。
+func TestStart_SIGHUPStillIgnored(t *testing.T) {
+	child := startSignalHelper(t, "start-no-handlers")
+	child.sendSignal(t, syscall.SIGHUP)
+	child.assertAlive(t, 800*time.Millisecond)
+	child.send(t)
+	if err := child.waitExit(t); err != nil {
+		t.Fatalf("SIGTERM 应触发正常退出流程（退出码 0），实际: %v，输出: %s", err, child.output.String())
+	}
+	child.requireLine(t, "TRIGGERED="+helperTermSignal.String())
+	child.requireLine(t, "LISTEN_RETURNED")
+	if strings.Count(child.output.String(), "TRIGGERED=") != 1 {
+		t.Fatalf("SIGHUP 不应触发退出，仅 SIGTERM 应触发一次，输出: %s", child.output.String())
+	}
+}

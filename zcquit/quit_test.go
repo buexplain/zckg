@@ -20,9 +20,8 @@ import (
 // 测试直接调用 executeShutdown（不依赖幂等标记）以绕过全局状态；shutdownStarted 同步重置。
 // stopListenCh 不重建：变量不重新赋值（包初始化创建一次），通道可被 executeShutdown 关闭和接收
 // （close 属写操作语义，executeShutdown 以幂等守卫关闭）。
-// listenOnce 不重置：listen goroutine 全局仅启动一次，依赖完整退出路径（Shutdown/Listen）的用例
-// 统一放在文件末尾的 TestShutdown_FullFlow 和 TestListen_AfterShutdownReturnsImmediately 中
-// （后者必须位于前者之后，依赖 go test 按声明顺序执行同文件测试的当前实现）。
+// listenOnce 不重置：listen goroutine 全局仅启动一次。白盒用例经 Shutdown/Listen 自身消耗
+// listenOnce，或改用 isolatedQuitTest 子进程隔离，均不依赖测试声明顺序。
 // 警告：本函数并非完整重置（listenOnce、stopListenCh 不可重建），不得在白盒测试中使用 t.Parallel()。
 func resetState() {
 	ctx, cancel = context.WithCancel(context.Background())
@@ -30,6 +29,7 @@ func resetState() {
 	signalHandlerMux = sync.RWMutex{}
 	waitChan = make(chan struct{})
 	shutdownStarted.Store(false)
+	triggeredSignal.Store(nil)
 }
 
 // TestAddSigHandler 测试 AddSigHandler 注册 handler 到正确的级别
@@ -157,28 +157,63 @@ func TestExecuteShutdown_ConcurrentWithinLevel(t *testing.T) {
 	}
 }
 
-// TestExecuteShutdown_LevelSequential 测试不同级别间严格串行
+// TestExecuteShutdown_LevelSequential 测试不同级别间严格串行：
+// level 0 阻塞在测试门闩上时 level 1 不得启动；放行后 level 1 观察到的 level 0 完成状态必须为 true。
+// 若实现删除跨级等待，level 1 会在 level 0 仍阻塞时启动并送出 false，断言确定性失败，
+// 不依赖睡眠时长或调度先后。
 func TestExecuteShutdown_LevelSequential(t *testing.T) {
 	resetState()
 
+	level0Started := make(chan struct{})
+	allowLevel0Done := make(chan struct{})
+	releaseLevel0 := sync.OnceFunc(func() { close(allowLevel0Done) })
+	t.Cleanup(releaseLevel0)
+	level1Observed := make(chan bool, 1)
 	var level0Done atomic.Bool
-	var level1Overlap atomic.Bool
 
 	AddSigHandler(0, func(sig os.Signal) {
-		time.Sleep(50 * time.Millisecond)
+		close(level0Started)
+		<-allowLevel0Done
 		level0Done.Store(true)
 	})
 	AddSigHandler(1, func(sig os.Signal) {
-		// 如果 level 0 还没完成，说明存在重叠（不应该发生）
-		if !level0Done.Load() {
-			level1Overlap.Store(true)
-		}
+		level1Observed <- level0Done.Load()
 	})
 
-	executeShutdown(nil)
+	shutdownDone := make(chan struct{})
+	go func() {
+		executeShutdown(nil)
+		close(shutdownDone)
+	}()
 
-	if level1Overlap.Load() {
-		t.Fatal("level 1 的 handler 在 level 0 完成前就开始执行，级别间未串行等待")
+	select {
+	case <-level0Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 level 0 handler 启动超时")
+	}
+
+	// 负向窗口：level 0 仍阻塞时 level 1 不应启动。
+	select {
+	case sawLevel0Done := <-level1Observed:
+		t.Fatalf("level 1 在 level 0 完成前启动（观察到 level0Done=%v），级别间未串行等待", sawLevel0Done)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	releaseLevel0()
+
+	select {
+	case sawLevel0Done := <-level1Observed:
+		if !sawLevel0Done {
+			t.Fatal("level 1 启动时 level 0 尚未完成，级别间未串行等待")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("放行后等待 level 1 启动超时")
+	}
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待退出流程完成超时")
 	}
 }
 
@@ -346,6 +381,177 @@ func TestExecuteShutdown_NoHandlers(t *testing.T) {
 	}
 }
 
+// TestTriggeredSignal_BeforeShutdownIsNil 验证退出流程开始前 TriggeredSignal 为 nil。
+func TestTriggeredSignal_BeforeShutdownIsNil(t *testing.T) {
+	resetState()
+
+	if sig := TriggeredSignal(); sig != nil {
+		t.Fatalf("退出前 TriggeredSignal 应为 nil，实际 %v", sig)
+	}
+}
+
+// TestTriggeredSignal_ShutdownPathIsNil 锁死主动路径显式写入 nil：
+// 先写入哨兵信号，再走主动退出路径，必须被覆盖为 nil，而非保留旧值或从未写入。
+func TestTriggeredSignal_ShutdownPathIsNil(t *testing.T) {
+	resetState()
+	sentinel := os.Signal(syscall.SIGTERM)
+	triggeredSignal.Store(&sentinel)
+
+	executeShutdown(nil)
+
+	if sig := TriggeredSignal(); sig != nil {
+		t.Fatalf("主动路径应把 TriggeredSignal 覆盖为 nil，实际 %v", sig)
+	}
+}
+
+// TestTriggeredSignal_SignalPathReturnsSignal 验证信号路径写入并返回取得执行权的信号。
+func TestTriggeredSignal_SignalPathReturnsSignal(t *testing.T) {
+	resetState()
+
+	executeShutdown(syscall.SIGTERM)
+
+	if sig := TriggeredSignal(); sig != syscall.SIGTERM {
+		t.Fatalf("信号路径 TriggeredSignal 应为 %v，实际 %v", syscall.SIGTERM, sig)
+	}
+}
+
+// TestTriggeredSignal_MatchesHandlerSig 验证 TriggeredSignal 与本轮 handler 收到的 sig 恒等，
+// 覆盖 nil（主动路径）与具体信号（信号路径）两条路径。
+func TestTriggeredSignal_MatchesHandlerSig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sig  os.Signal
+	}{
+		{name: "主动路径", sig: nil},
+		{name: "信号路径", sig: syscall.SIGTERM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetState()
+
+			var received os.Signal
+			AddSigHandler(0, func(sig os.Signal) {
+				received = sig
+			})
+
+			executeShutdown(tc.sig)
+
+			if received != tc.sig {
+				t.Fatalf("handler 应收到 %v，实际 %v", tc.sig, received)
+			}
+			if got := TriggeredSignal(); got != received {
+				t.Fatalf("TriggeredSignal 应与 handler 的 sig 恒等，实际 %v，handler 收到 %v", got, received)
+			}
+		})
+	}
+}
+
+// TestTriggeredSignal_VisibleWhenCtxCancelled 锁死「写入早于 cancel()」：
+// 通过替换包级 cancel seam，让观察协程在 Done 关闭后、cancel() 返回前完成读取。
+// 若实现把 triggeredSignal 写入推迟到 cancel 之后，观察协程必然读到 nil，断言确定性失败，
+// 不依赖调度概率。
+func TestTriggeredSignal_VisibleWhenCtxCancelled(t *testing.T) {
+	resetState()
+
+	origCancel := cancel
+	observed := make(chan os.Signal, 1)
+	observerRead := make(chan struct{})
+	cancel = func() {
+		origCancel()
+		<-observerRead // 等观察协程读取后才返回，制造确定性的观察窗口
+	}
+	t.Cleanup(func() { cancel = origCancel })
+
+	go func() {
+		<-GetCtx().Done()
+		observed <- TriggeredSignal()
+		close(observerRead)
+	}()
+
+	executeShutdown(syscall.SIGTERM)
+
+	select {
+	case sig := <-observed:
+		if sig != syscall.SIGTERM {
+			t.Fatalf("Done 后应立即读到 %v，实际 %v", syscall.SIGTERM, sig)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待协程观察 Done 超时")
+	}
+}
+
+// TestTriggeredSignal_ConcurrentReadDuringShutdown 验证退出流程进行中并发读取稳定返回最终值，
+// 配合 -race 检测数据竞争。
+func TestTriggeredSignal_ConcurrentReadDuringShutdown(t *testing.T) {
+	resetState()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	AddSigHandler(0, func(os.Signal) {
+		close(started)
+		<-release
+	})
+
+	done := make(chan struct{})
+	go func() {
+		executeShutdown(syscall.SIGTERM)
+		close(done)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待退出流程开始超时")
+	}
+
+	var readers sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for j := 0; j < 100; j++ {
+				if sig := TriggeredSignal(); sig != syscall.SIGTERM {
+					t.Errorf("退出流程进行中 TriggeredSignal 应稳定为 %v，实际 %v", syscall.SIGTERM, sig)
+					return
+				}
+			}
+		}()
+	}
+	readers.Wait()
+	close(release)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待退出流程完成超时")
+	}
+}
+
+// TestStart_DoesNotRegisterOrShutdown 验证 Start 只启动监听：不写 handler 表、不取消 ctx、不关闭 waitChan。
+// 该用例不依赖监听是否已被首次启动（同进程内 listenOnce 可能已用尽），断言的是 Start 无副作用。
+func TestStart_DoesNotRegisterOrShutdown(t *testing.T) {
+	resetState()
+
+	Start()
+
+	signalHandlerMux.RLock()
+	total := 0
+	for _, handlers := range signalHandlerMap {
+		total += len(handlers)
+	}
+	signalHandlerMux.RUnlock()
+	if total != 0 {
+		t.Fatalf("Start 不应注册 handler，实际 %d 个", total)
+	}
+	if err := GetCtx().Err(); err != nil {
+		t.Fatalf("Start 不应取消上下文，实际 %v", err)
+	}
+	select {
+	case <-waitChan:
+		t.Fatal("Start 不应关闭 waitChan")
+	default:
+	}
+}
+
 // TestCtx_InitialState 测试初始状态下 Ctx 未被取消
 func TestCtx_InitialState(t *testing.T) {
 	resetState()
@@ -499,7 +705,9 @@ func TestListen_DeadlocksInsideHandler(t *testing.T) {
 }
 
 // TestShutdown_FullFlow 依赖幂等标记与 listenOnce 的完整退出路径测试（声明在文件末尾）。
-// 覆盖：Shutdown 幂等、信号路径与 Shutdown 并发收敛、handler 内调用 Shutdown/AddSigHandler（无死锁）、多协程并发 Listen 解除阻塞。
+// 覆盖：Shutdown 幂等、doShutdown(SIGTERM) 模拟的信号触发与 Shutdown 在 CAS 处并发收敛、
+// handler 内调用 Shutdown/AddSigHandler（无死锁）、多协程并发 Listen 解除阻塞。
+// 信号接收与 signal.Stop 退订时点由 quit_signal_integration_test.go 中的真实信号用例覆盖。
 func TestShutdown_FullFlow(t *testing.T) {
 	resetState()
 
@@ -578,7 +786,8 @@ func TestShutdown_FullFlow(t *testing.T) {
 
 // TestListen_AfterShutdownReturnsImmediately 锁死「Shutdown 先于 Listen 调用时，Listen 立即返回」不变量：
 // 先同步完成整个退出流程，再调用 Listen，应因 waitChan 已关闭而立即返回（不阻塞等待信号）。
-// 依赖 listenOnce 全局仅启动一次，声明在 TestShutdown_FullFlow 之后（与现有布局约定一致）。
+// resetState 重建 ctx/waitChan/shutdownStarted，Shutdown 自身消耗 listenOnce，故本用例可独立运行
+// （已用 -run 单独运行与 -shuffle=on 验证，不依赖测试声明顺序）。
 func TestListen_AfterShutdownReturnsImmediately(t *testing.T) {
 	resetState()
 
