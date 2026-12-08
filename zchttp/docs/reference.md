@@ -62,6 +62,7 @@
 - 校验使用 `reflect.Value.IsZero`：nil 指针/切片、空字符串、0、false 都是零值。
 - 与 `default` 独立解析：校验阶段看的是默认值填充后的值；OpenAPI 只有“能解析且本身非零”的 default 才能取消 required。
 - 递归：嵌套 struct/指针、单层容器（`[]Struct`、`[]*Struct`、`[N]Struct`、`[N]*Struct`、`map[K]Struct`、`map[K]*Struct`）及其任意层非 nil 指针包裹；固定数组即使整体为零也逐元素；nil/空切片、nil map 无元素；多层容器不穿透。
+- OpenAPI required 遵循同一深度：仅运行时 nonzero 可到达的 struct 输出 required；仅经多层容器到达的类型使用 `<Type>Unvalidated` schema 且不输出 required。
 - 错误路径使用 Form 链绑定名；切片/数组不附加索引；map 追加 `fmt.Sprint(key)`，key 中的点号不转义。
 - 例外：`form:"-" json:"-"` 双排除字段整体跳过标签解析，`nonzero` 不生效（见“`json` 与 `form`”）。
 

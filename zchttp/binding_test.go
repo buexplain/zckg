@@ -154,7 +154,9 @@ func TestBindMultipartWithFile(t *testing.T) {
 
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("title", "my-doc")
+	if err := mw.WriteField("title", "my-doc"); err != nil {
+		t.Fatalf("write field: %v", err)
+	}
 	fw, err := mw.CreateFormFile("file", "hello.txt")
 	if err != nil {
 		t.Fatalf("create form file: %v", err)
@@ -163,7 +165,9 @@ func TestBindMultipartWithFile(t *testing.T) {
 	if _, err := fw.Write(content); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
-	_ = mw.Close()
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/upload", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
@@ -753,15 +757,21 @@ func TestBindMultiFileUpload(t *testing.T) {
 
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("title", "docs")
+	if err := mw.WriteField("title", "docs"); err != nil {
+		t.Fatalf("write field: %v", err)
+	}
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
 		fw, err := mw.CreateFormFile("files", name)
 		if err != nil {
 			t.Fatalf("create form file: %v", err)
 		}
-		_, _ = fw.Write([]byte("content of " + name))
+		if _, err := fw.Write([]byte("content of " + name)); err != nil {
+			t.Fatalf("write file %s: %v", name, err)
+		}
 	}
-	_ = mw.Close()
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/upload", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
@@ -2504,10 +2514,13 @@ func TestBindMultipartMaxMemoryTempFile(t *testing.T) {
 		if err != nil {
 			return tmpFileRes{OK: false}, fmt.Errorf("open uploaded file: %w", err)
 		}
-		defer f.Close()
-		data, err := io.ReadAll(f)
-		if err != nil {
-			return tmpFileRes{OK: false}, fmt.Errorf("read uploaded file: %w", err)
+		data, readErr := io.ReadAll(f)
+		closeErr := f.Close()
+		if readErr != nil {
+			return tmpFileRes{OK: false}, fmt.Errorf("read uploaded file: %w", readErr)
+		}
+		if closeErr != nil {
+			return tmpFileRes{OK: false}, fmt.Errorf("close uploaded file: %w", closeErr)
 		}
 		return tmpFileRes{OK: true, Size: len(data)}, nil
 	})

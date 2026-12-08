@@ -2022,12 +2022,15 @@ func TestGenerateOpenAPI_MultiLayerContainerDefault(t *testing.T) {
 
 	doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "MultiLayer Test", Version: "1.0.0"})
 
-	// 获取 MultiLayerItem 的 schema
+	// 获取多层容器中的 MultiLayerItem 的 Unvalidated 变体
 	comps := doc["components"].(map[string]any)
 	schemas := comps["schemas"].(map[string]any)
-	itemSchema, ok := schemas["MultiLayerItem"]
+	if _, ok := schemas["MultiLayerItem"]; ok {
+		t.Fatalf("仅经多层容器到达的类型不应生成普通 required schema")
+	}
+	itemSchema, ok := schemas["MultiLayerItemUnvalidated"]
 	if !ok {
-		t.Fatalf("MultiLayerItem schema missing from components/schemas")
+		t.Fatalf("MultiLayerItemUnvalidated schema missing from components/schemas")
 	}
 	itemObj := itemSchema.(map[string]any)
 	props := itemObj["properties"].(map[string]any)
@@ -2045,26 +2048,71 @@ func TestGenerateOpenAPI_MultiLayerContainerDefault(t *testing.T) {
 		t.Errorf("isActive should NOT have default in multi-layer container, but got: %v", isActiveField["default"])
 	}
 
-	// 验证 required 计算：Name 有 nonzero 且无 default，应为 required
-	required, ok := itemObj["required"].([]any)
-	if !ok {
-		t.Fatalf("MultiLayerItem.required missing")
+	// 多层容器运行时不做 nonzero 校验，schema 也不得输出 required
+	if _, hasRequired := itemObj["required"]; hasRequired {
+		t.Fatalf("MultiLayerItemUnvalidated 不应输出 required，实际 %v", itemObj["required"])
 	}
-	foundName := false
-	for _, r := range required {
-		if r == "name" {
-			foundName = true
-		}
+}
+
+// TestGenerateOpenAPI_RequiredMatchesRuntimeContainerDepth 锁定 CR-21 方案 B：
+// 单层容器元素使用带 required 的普通 schema；仅多层容器可达的同一类型使用
+// Unvalidated 变体且不输出 required；同一类型同时出现在两类路径时两份 schema 并存。
+func TestGenerateOpenAPI_RequiredMatchesRuntimeContainerDepth(t *testing.T) {
+	type DepthItem struct {
+		Name  string  `json:"name" nonzero:"true"`
+		Label *string `json:"label"`
 	}
-	if !foundName {
-		t.Errorf("name should be in required array, got: %v", required)
+	type DepthReq struct {
+		Items    []DepthItem            `json:"items"`
+		ByID     map[string]DepthItem   `json:"byID"`
+		DeepMap  map[string][]DepthItem `json:"deepMap"`
+		DeepList [][]DepthItem          `json:"deepList"`
+	}
+	type DepthRes struct {
+		OK bool `json:"ok"`
 	}
 
-	// isActive 没有 nonzero 标签，所以不会在 required 中
-	for _, r := range required {
-		if r == "isActive" {
-			t.Errorf("isActive should NOT be in required array")
+	router := NewRouter()
+	router.POST("/depth", func(_ context.Context, _ DepthReq) (DepthRes, error) {
+		return DepthRes{OK: true}, nil
+	})
+	doc := GenerateOpenAPI(router, OpenAPIInfo{Title: "Depth Required", Version: "1.0.0"})
+	loadGeneratedOpenAPI(t, doc)
+
+	schemas := oaMapAt(t, doc, "components", "schemas")
+	normal := oaMapAt(t, schemas, "DepthItem")
+	if required, ok := normal["required"].([]any); !ok || len(required) != 1 || required[0] != "name" {
+		t.Fatalf("DepthItem.required = %v, want [name]", normal["required"])
+	}
+	unvalidated := oaMapAt(t, schemas, "DepthItemUnvalidated")
+	if _, has := unvalidated["required"]; has {
+		t.Fatalf("DepthItemUnvalidated 不应输出 required，实际 %v", unvalidated["required"])
+	}
+
+	refName := func(schema map[string]any) string {
+		t.Helper()
+		ref, ok := schema["$ref"].(string)
+		if !ok {
+			t.Fatalf("expected $ref, got %v", schema)
 		}
+		return strings.TrimPrefix(ref, "#/components/schemas/")
+	}
+
+	singleSlice := oaMapAt(t, schemas, "DepthReq", "properties", "items", "items")
+	if got := refName(singleSlice); got != "DepthItem" {
+		t.Fatalf("单层切片元素 ref = %q, want DepthItem", got)
+	}
+	singleMap := oaMapAt(t, schemas, "DepthReq", "properties", "byID", "additionalProperties")
+	if got := refName(singleMap); got != "DepthItem" {
+		t.Fatalf("单层 map value ref = %q, want DepthItem", got)
+	}
+	deepMap := oaMapAt(t, schemas, "DepthReq", "properties", "deepMap", "additionalProperties", "items")
+	if got := refName(deepMap); got != "DepthItemUnvalidated" {
+		t.Fatalf("map→slice 元素 ref = %q, want DepthItemUnvalidated", got)
+	}
+	deepList := oaMapAt(t, schemas, "DepthReq", "properties", "deepList", "items", "items")
+	if got := refName(deepList); got != "DepthItemUnvalidated" {
+		t.Fatalf("slice→slice 元素 ref = %q, want DepthItemUnvalidated", got)
 	}
 }
 
@@ -2360,7 +2408,7 @@ func TestUniqueNameCollision(t *testing.T) {
 	g := &openAPIGenerator{nameToType: map[string]schemaKey{}}
 	t1 := reflect.TypeOf(struct{ A int }{})
 	t2 := reflect.TypeOf(struct{ B string }{})
-	anon := schemaBaseName(t1, roleRequest)
+	anon := schemaBaseName(t1, roleRequest, true)
 
 	if n := g.uniqueName(schemaKey{t: t1}, anon); n != "AnonymousStruct" {
 		t.Fatalf("first anonymous name = %q, want AnonymousStruct", n)
@@ -2375,7 +2423,7 @@ func TestUniqueNameCollision(t *testing.T) {
 		t.Fatalf("form schema of same type should get a distinct name, got %q", n)
 	}
 	// 响应角色带固定后缀：与同类型的请求 schema 名字天然不同，可直接从名字分辨用途
-	resAnon := schemaBaseName(t1, roleResponse)
+	resAnon := schemaBaseName(t1, roleResponse, false)
 	if resAnon != "AnonymousStructResponse" {
 		t.Fatalf("response base name = %q, want AnonymousStructResponse", resAnon)
 	}
@@ -2405,7 +2453,7 @@ func TestOpenAPIBuilderNonStructBranches(t *testing.T) {
 	if got := g.buildRequestBody(reflect.TypeOf(0), structMeta{}, false); got != nil {
 		t.Fatalf("buildRequestBody(non-struct) = %v, want nil", got)
 	}
-	if got := g.registerRequestSchema(reflect.TypeOf(0), structMeta{}, false); got["type"] != "object" {
+	if got := g.registerRequestSchema(reflect.TypeOf(0), structMeta{}, false, true); got["type"] != "object" {
 		t.Fatalf("registerRequestSchema(non-struct) = %v, want generic object", got)
 	}
 	if got := g.registerResponseSchema(reflect.TypeOf(0)); got["type"] != "object" {

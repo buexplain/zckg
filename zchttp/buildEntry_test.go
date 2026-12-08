@@ -716,31 +716,45 @@ func TestBuildEntry_ReqMeta_NoDefault(t *testing.T) {
 	}
 }
 
-func TestBuildEntry_ReqMeta_ImplementsValidator(t *testing.T) {
-	type reqWithValidator struct {
-		Name string `json:"name"`
-	}
-	// reqWithValidator 实现 Validator 接口（指针接收者）
-	// 注意：go 中 struct 定义不能直接带方法，这里通过 var _ Validator = (*reqWithValidator)(nil) 编译时验证
+// buildEntryReqWithValidator 以指针接收者实现 Validator，用于注册期接口识别测试；
+// 方法必须定义在包级类型上，函数内局部类型无法声明方法。
+type buildEntryReqWithValidator struct {
+	Name string `json:"name"`
+}
 
-	fn := func(ctx context.Context, req *reqWithValidator) (testRes, error) {
+func (*buildEntryReqWithValidator) Validate() error { return nil }
+
+// buildEntryReqWithoutValidator 作为未实现 Validator 的对照类型。
+type buildEntryReqWithoutValidator struct {
+	Name string `json:"name"`
+}
+
+// TestBuildEntry_ReqMeta_ImplementsValidator 验证 buildEntry 保存的 structMeta
+// 正确识别指针接收者实现的 Validator，并排除未实现接口的对照类型。
+func TestBuildEntry_ReqMeta_ImplementsValidator(t *testing.T) {
+	fn := func(ctx context.Context, req *buildEntryReqWithValidator) (testRes, error) {
 		return testRes{}, nil
 	}
-
-	// 注册时 buildStructMeta 判断 *reqWithValidator 是否实现 Validator
-	// reqElemType 是 reqWithValidator（去指针后），所以 implementsValidator 基于 reqWithValidator 判断
-	_ = fn
-
-	// 由于 go 限制不能在函数内定义带方法的类型，这里只验证 fields 不为空
-	// 完整的 implementsValidator 测试通过已有集成测试覆盖
-
 	entry, err := buildEntry(fn, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-
+	if !entry.reqMeta.implementsValidator {
+		t.Fatal("buildEntry 应识别 *buildEntryReqWithValidator 实现 Validator")
+	}
 	if len(entry.reqMeta.fields) != 1 {
 		t.Fatalf("expected 1 field, got %d", len(entry.reqMeta.fields))
+	}
+
+	plainFn := func(ctx context.Context, req *buildEntryReqWithoutValidator) (testRes, error) {
+		return testRes{}, nil
+	}
+	plainEntry, err := buildEntry(plainFn, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plainEntry.reqMeta.implementsValidator {
+		t.Fatal("未实现 Validator 的对照类型不应被标记")
 	}
 }
 
@@ -863,9 +877,11 @@ func TestBuildEntry_NeedsDeepCopy_True(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_NeedsDeepCopy_SliceDefault 验证 slice default 写入模板后需要深拷贝，
+// 且模板中保存完整的逐元素默认值。
 func TestBuildEntry_NeedsDeepCopy_SliceDefault(t *testing.T) {
 	type reqSliceDefault struct {
-		Tags *string `json:"tags" default:"a"`
+		Tags []string `json:"tags" default:"a,b"`
 	}
 
 	fn := func(ctx context.Context, req reqSliceDefault) (testRes, error) {
@@ -878,7 +894,11 @@ func TestBuildEntry_NeedsDeepCopy_SliceDefault(t *testing.T) {
 	}
 
 	if !entry.needsDeepCopy {
-		t.Fatal("needsDeepCopy should be true for pointer default")
+		t.Fatal("needsDeepCopy should be true for slice default")
+	}
+	tags := entry.defaultReq.FieldByName("Tags")
+	if tags.Len() != 2 || tags.Index(0).String() != "a" || tags.Index(1).String() != "b" {
+		t.Fatalf("defaultReq.Tags = %v, want [a b]", tags.Interface())
 	}
 }
 

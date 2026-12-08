@@ -296,13 +296,14 @@ JSON 编码使用池化 `json.Encoder`，关闭 HTML 转义；先编码到缓冲
 
 ### 2. schema 角色与 key
 
-`schemaKey{t, form, role}` 区分：
+`schemaKey{t, form, role, requireNonzero}` 区分：
 
-- 请求变体：裸名 `<Type>`；
+- 请求变体：运行时 nonzero 可到达（顶层/值嵌套/单层容器）→ 裸名 `<Type>`；
+- 请求变体：仅多层容器到达、运行时不会校验 → `<Type>Unvalidated`，不输出 `required`；
 - 响应变体：`<Type>Response`；
 - 同类型同角色但 form 不同（multipart 顶层 vs JSON 结构）：`uniqueName` 按**排序后的 method/path 遍历顺序**分配裸名与序号（`Type2` 等），注册顺序不决定名称。
 
-`registerStructSchema` 先占位再填充，支持递归 struct 循环引用。
+`registerStructSchema` 先占位再填充，支持递归 struct 循环引用。容器深度按“struct 字段直连的单层容器”计数；进入新 struct 后重新计数。多层容器中的 struct 使用 `Unvalidated` key，避免与单层路径共享 required；若该类型在运行时可校验路径上没有任何 required，两份 schema 相同，可复用基础名称。
 
 ### 3. 字段命名
 
@@ -335,7 +336,7 @@ JSON 编码使用池化 `json.Encoder`，关闭 HTML 转义；先编码到缓冲
 ### 6. 展示规则
 
 - 请求 schema 才展示 default；响应不展示。
-- 请求 schema 的 required 由 `nonzero` + 有效非零 default 推断；响应不输出 required。
+- 请求 schema 的 required 由 `nonzero` + 有效非零 default 推断；仅对运行时 nonzero 可到达的 struct 输出。仅经多层容器到达的 struct 使用 `<Type>Unvalidated` 且不输出 required；响应不输出 required。
 - `ignore` 影响 schema/query，不影响 path 声明。
 - 嵌套 struct 的装饰（description/example/deprecated）一律挂在 allOf 外层：`decorateRef` 有装饰时包 `{allOf:[$ref]}`、无装饰时保持裸 `$ref`；指针链上的内层副本由 `stripFieldDecorations` 摘除。`$ref` 兄弟键会让整份文档通不过 OpenAPI 3.0 校验，不是「工具忽略」。
 - 多层容器中的 struct 不可达时不展示 default；同一类型在单层/值嵌套路径可达时按类型并集展示。

@@ -87,11 +87,17 @@ const (
 // 使同一类型同时用作 Req 与 Res 时，文档中两份 schema 可以被明确区分。
 const responseSchemaSuffix = "Response"
 
-// schemaKey 区分同一类型的四类 schema：请求/响应角色 × JSON 命名（encoding/json 规则）/ form 绑定名
+// unvalidatedSchemaSuffix 标记仅通过多层容器到达、运行时不会执行 nonzero 校验的请求 schema。
+// 该类变体不输出 required，避免文档比运行时更严；单层/值嵌套路径仍使用无后缀 schema。
+const unvalidatedSchemaSuffix = "Unvalidated"
+
+// schemaKey 区分同一类型的请求/响应角色、JSON 命名（encoding/json 规则）/ form 绑定名，
+// 以及请求侧是否会被运行时 nonzero 校验到达（仅影响 required 推断）。
 type schemaKey struct {
-	t    reflect.Type
-	form bool
-	role schemaRole
+	t              reflect.Type
+	form           bool
+	role           schemaRole
+	requireNonzero bool
 }
 
 // GenerateOpenAPI 遍历路由表，通过反射生成 OpenAPI 3.0 文档（map 形式，可序列化为 JSON）。
@@ -487,7 +493,7 @@ func (g *openAPIGenerator) buildQueryParams(reqType reflect.Type, meta structMet
 			"name":     fm.name,
 			"in":       "query",
 			"required": fm.requiredByNonzero(),
-			"schema":   g.typeToSchema(f.Type, f, 0, roleRequest),
+			"schema":   g.typeToSchema(f.Type, f, 0, roleRequest, true, 0),
 		}
 		if isDeprecated(f) {
 			param["deprecated"] = true
@@ -527,7 +533,7 @@ func (g *openAPIGenerator) buildPathParams(reqType reflect.Type, meta structMeta
 		f := fm.field
 		prevSuppress := g.suppressDefault
 		g.suppressDefault = !pathParamDefaultable[fm.name]
-		schema := g.typeToSchema(f.Type, f, 0, roleRequest)
+		schema := g.typeToSchema(f.Type, f, 0, roleRequest, true, 0)
 		g.suppressDefault = prevSuppress
 		param := map[string]any{
 			"name":     fm.name,
@@ -588,7 +594,7 @@ func (g *openAPIGenerator) buildRequestBody(reqType reflect.Type, meta structMet
 		"required": required,
 		"content": map[string]any{
 			contentType: map[string]any{
-				"schema": g.registerRequestSchema(reqType, meta, form),
+				"schema": g.registerRequestSchema(reqType, meta, form, true),
 			},
 		},
 	}
@@ -707,7 +713,7 @@ func (g *openAPIGenerator) buildWrapperProperties(dataSchema map[string]any) map
 		if f.Type.Kind() == reflect.Interface {
 			props[jsonName] = dataSchema
 		} else {
-			props[jsonName] = g.typeToSchema(f.Type, f, 0, roleResponse)
+			props[jsonName] = g.typeToSchema(f.Type, f, 0, roleResponse, false, 0)
 		}
 	}
 	return map[string]any{
@@ -736,27 +742,65 @@ func parseJSONName(tag string) string {
 // registerRequestSchema 以请求角色注册结构体 schema：属性名按 form（multipart 顶层请求体）
 // 或 encoding/json 规则生成。form=true 时 default/nonzero/time_format 等表单约束标签生效；
 // form=false（JSON 请求体）只读 default/nonzero，time_format 不参与；[]byte 在请求侧仍为字节数组。
-// meta 为注册阶段预计算的 structMeta（routeEntry 或 buildStructMeta 现算），提供 nonzero+default 判定。
-func (g *openAPIGenerator) registerRequestSchema(t reflect.Type, meta structMeta, form bool) map[string]any {
-	return g.registerStructSchema(t, meta, form, roleRequest)
+// requireNonzero 表示该 struct 是否能被运行时 nonzero 校验到达；false 时生成 Unvalidated 变体且不输出 required。
+func (g *openAPIGenerator) registerRequestSchema(t reflect.Type, meta structMeta, form bool, requireNonzero bool) map[string]any {
+	return g.registerStructSchema(t, meta, form, roleRequest, requireNonzero)
 }
 
 // registerResponseSchema 以响应角色注册结构体 schema：只描述实际序列化产物，
 // 键名按 encoding/json 规则，不读取 default/nonzero/time_format（响应无默认值填充、无校验、
 // 时间恒由 encoding/json 按 RFC3339 输出），故不需要 structMeta。
 func (g *openAPIGenerator) registerResponseSchema(t reflect.Type) map[string]any {
-	return g.registerStructSchema(t, structMeta{}, false, roleResponse)
+	return g.registerStructSchema(t, structMeta{}, false, roleResponse, false)
+}
+
+// hasRuntimeNonzero 判断 struct 在“运行时可校验路径”上是否存在会产生 required 的 nonzero 字段。
+// 递归规则与 validateNonzeroWalk 一致：struct 字段可继续下探；容器只允许一层，
+// 进入 struct 后容器层数清零；containerDepth>1 的容器子树不再计入。
+// 用于判断 Unvalidated schema 是否真的与普通 schema 不同：没有运行时可达的 required 时可复用基础名称。
+func hasRuntimeNonzero(t reflect.Type, containerDepth int, visiting map[reflect.Type]bool) bool {
+	t = derefType(t)
+	if visiting == nil {
+		visiting = make(map[reflect.Type]bool)
+	}
+	if visiting[t] {
+		return false
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		if containerDepth >= 1 {
+			return false
+		}
+		return hasRuntimeNonzero(t.Elem(), containerDepth+1, visiting)
+	case reflect.Struct:
+		for _, fm := range buildStructMeta(t).fields {
+			if fm.requiredByNonzero() {
+				return true
+			}
+			// 进入新 struct 字段后容器层数从 0 重新计算。
+			if hasRuntimeNonzero(fm.field.Type, 0, visiting) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // schemaBaseName 返回类型在指定角色下的 schema 基础名：请求角色用类型名，
-// 响应角色固定追加 "Response" 后缀，使同一类型的两份 schema 在文档中可区分。
-func schemaBaseName(t reflect.Type, role schemaRole) string {
+// 响应角色固定追加 "Response" 后缀；请求侧的 Unvalidated 变体追加对应后缀，
+// 使单层/值嵌套路径与仅多层容器路径的两份 schema 可区分。
+func schemaBaseName(t reflect.Type, role schemaRole, requireNonzero bool) string {
 	base := t.Name()
 	if base == "" {
 		base = "AnonymousStruct"
 	}
 	if role == roleResponse {
 		base += responseSchemaSuffix
+	} else if !requireNonzero {
+		base += unvalidatedSchemaSuffix
 	}
 	return base
 }
@@ -766,16 +810,23 @@ func schemaBaseName(t reflect.Type, role schemaRole) string {
 // 响应与嵌套结构体；form=true 时按 meta 的 form 优先绑定名生成，仅用于 multipart/form-data 顶层请求体
 // （form 与 roleResponse 不会同时出现）。
 // meta 仅在请求角色下被读取（用于推断 required）：响应角色的调用方传空 structMeta。
-func (g *openAPIGenerator) registerStructSchema(t reflect.Type, meta structMeta, form bool, role schemaRole) map[string]any {
+// requireNonzero=false 表示该 struct 仅经多层容器到达，运行时不会校验其 nonzero 字段；
+// 此时不输出 required，并使用 Unvalidated schema 名，避免文档严于运行时。
+func (g *openAPIGenerator) registerStructSchema(t reflect.Type, meta structMeta, form bool, role schemaRole, requireNonzero bool) map[string]any {
 	t = derefType(t)
 	if t.Kind() != reflect.Struct {
 		return map[string]any{"type": "object"}
 	}
-	key := schemaKey{t: t, form: form, role: role}
+	// 没有任何运行时可达 nonzero 时，两份上下文生成的 schema 完全相同，可复用基础名称。
+	keyRequireNonzero := requireNonzero
+	if role == roleRequest && !requireNonzero && !hasRuntimeNonzero(t, 0, nil) {
+		keyRequireNonzero = true
+	}
+	key := schemaKey{t: t, form: form, role: role, requireNonzero: keyRequireNonzero}
 	if name, ok := g.typeNames[key]; ok {
 		return refSchema(name)
 	}
-	name := g.uniqueName(key, schemaBaseName(t, role))
+	name := g.uniqueName(key, schemaBaseName(t, role, keyRequireNonzero))
 	g.typeNames[key] = name
 
 	obj := map[string]any{"type": "object"}
@@ -786,8 +837,8 @@ func (g *openAPIGenerator) registerStructSchema(t reflect.Type, meta structMeta,
 	g.currentType = t
 	defer func() { g.currentType = prevType }()
 
-	// required 仅请求角色输出：nonzero 是请求侧的运行时校验约束，响应无对应语义。
-	// 以 nonzero 校验实际覆盖的字段（按索引路径对齐）为准。
+	// required 仅请求角色、且该 struct 确实会被运行时 nonzero 校验到达时输出。
+	// 仅经多层容器到达的类型使用 Unvalidated 变体，不输出 required。
 	//
 	// requiredEmbedPrefixes 记录“扁平化路径上存在无法由默认值满足的 nonzero 字段”的匿名嵌入
 	// 索引前缀。带 json 名的匿名嵌入在 JSON schema 中是嵌套对象：客户端省略整个对象时，
@@ -795,7 +846,7 @@ func (g *openAPIGenerator) registerStructSchema(t reflect.Type, meta structMeta,
 	// 该嵌入属性声明为 required，否则生成的文档允许省略、运行期却返回 400。
 	requiredAt := map[string]bool{}
 	requiredEmbedPrefixes := map[string]bool{}
-	if role == roleRequest {
+	if role == roleRequest && requireNonzero {
 		for _, fm := range meta.fields {
 			if !fm.requiredByNonzero() {
 				continue
@@ -823,7 +874,7 @@ func (g *openAPIGenerator) registerStructSchema(t reflect.Type, meta structMeta,
 			if !isQueryBindableType(f.Type) && !fm.isFile && !fm.isFileSlice {
 				continue
 			}
-			props[fm.name] = g.typeToSchema(f.Type, f, 0, role)
+			props[fm.name] = g.typeToSchema(f.Type, f, 0, role, requireNonzero, 0)
 			if requiredAt[fmt.Sprint(fm.indices)] {
 				required = append(required, fm.name)
 			}
@@ -838,7 +889,7 @@ func (g *openAPIGenerator) registerStructSchema(t reflect.Type, meta structMeta,
 			if role == roleRequest && isFileType(jf.field.Type) {
 				continue
 			}
-			props[jf.name] = g.typeToSchema(jf.field.Type, jf.field, 0, role)
+			props[jf.name] = g.typeToSchema(jf.field.Type, jf.field, 0, role, requireNonzero, 0)
 			if requiredAt[fmt.Sprint(jf.index)] {
 				required = append(required, jf.name)
 			} else if jf.field.Anonymous && isStructLike(jf.field.Type) && requiredEmbedPrefixes[fmt.Sprint(jf.index)] {
@@ -1021,7 +1072,10 @@ func isValidJSONTag(s string) bool {
 // default 分支一致）；上限复用 maxPtrDerefDepth，与 derefType/isDefaultSupportedDepth/
 // setScalar 的防环哲学一致（修复 REC-04）。Struct 分支经 registerStructSchema
 // 占位机制防环，不消耗 depth。
-func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructField, depth int, role schemaRole) map[string]any {
+// parentValidated 表示当前路径上游 struct 是否会被运行时 nonzero 校验到达；
+// containerDepth 表示当前类型之前连续经过的容器层数。运行时只校验 struct 字段直连的
+// 单层容器元素；containerDepth>1 的 struct 使用不输出 required 的 Unvalidated schema。
+func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructField, depth int, role schemaRole, parentValidated bool, containerDepth int) map[string]any {
 	if depth > maxPtrDerefDepth {
 		return map[string]any{}
 	}
@@ -1031,7 +1085,7 @@ func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructFiel
 			// 与普通指针不同，不附加 nullable（见 openapi.md 类型映射表）。
 			return g.decorate(map[string]any{"type": "string", "format": "binary"}, field, role)
 		}
-		inner := stripFieldDecorations(g.typeToSchema(t.Elem(), field, depth+1, role))
+		inner := stripFieldDecorations(g.typeToSchema(t.Elem(), field, depth+1, role, parentValidated, containerDepth))
 		if _, isRef := inner["$ref"]; isRef {
 			return g.decorate(map[string]any{"nullable": true, "allOf": []any{inner}}, field, role)
 		}
@@ -1089,7 +1143,7 @@ func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructFiel
 		}
 		schema := map[string]any{
 			"type":  "array",
-			"items": g.containerElementSchema(t.Elem(), field, depth, role),
+			"items": g.containerElementSchema(t.Elem(), field, depth, role, parentValidated, containerDepth),
 		}
 		// nil slice 经 encoding/json 序列化为 null；固定数组没有 nil 形态，不加 nullable
 		if t.Kind() == reflect.Slice {
@@ -1100,9 +1154,11 @@ func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructFiel
 		if role == roleResponse {
 			return g.decorateRef(g.registerResponseSchema(t), field, role)
 		}
-		return g.decorateRef(g.registerRequestSchema(t, buildStructMeta(t), false), field, role)
+		// 运行时 nonzero 仅穿透 struct 字段直连的单层容器；进入新 struct 后容器层数清零。
+		requireNonzero := parentValidated && containerDepth <= 1
+		return g.decorateRef(g.registerRequestSchema(t, buildStructMeta(t), false, requireNonzero), field, role)
 	case reflect.Map:
-		valueSchema := g.containerElementSchema(t.Elem(), field, depth, role)
+		valueSchema := g.containerElementSchema(t.Elem(), field, depth, role, parentValidated, containerDepth)
 		schema := map[string]any{
 			"type":                 "object",
 			"additionalProperties": valueSchema,
@@ -1130,7 +1186,7 @@ func (g *openAPIGenerator) typeToSchema(t reflect.Type, field reflect.StructFiel
 // schema 必须与运行时一致；JSON 请求体/响应则恒为 date-time。
 // 元素不带字段级装饰（description/example/default 等只作用于容器字段自身），
 // 其余元素类型走常规递归。
-func (g *openAPIGenerator) containerElementSchema(elem reflect.Type, field reflect.StructField, depth int, role schemaRole) map[string]any {
+func (g *openAPIGenerator) containerElementSchema(elem reflect.Type, field reflect.StructField, depth int, role schemaRole, parentValidated bool, containerDepth int) map[string]any {
 	base := derefType(elem)
 	if base == timeType {
 		items := g.timeSchemaForTag(field.Tag.Get("time_format"), role)
@@ -1139,7 +1195,7 @@ func (g *openAPIGenerator) containerElementSchema(elem reflect.Type, field refle
 		}
 		return items
 	}
-	return g.typeToSchema(elem, emptyField, depth+1, role)
+	return g.typeToSchema(elem, emptyField, depth+1, role, parentValidated, containerDepth+1)
 }
 
 // timeSchema 依据 time_format 标签决定 time.Time 在表单绑定形态中的 schema 表现

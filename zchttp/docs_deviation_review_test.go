@@ -198,9 +198,15 @@ func TestDocReview_ContainerMatrixAndOpenAPIDisplay(t *testing.T) {
 		t.Errorf("响应 schema 不应输出 required: got %v", singleResSchema["required"])
 	}
 
-	multi := schemas["drMultiItem"].(map[string]any)["properties"].(map[string]any)
+	// 多层容器中的 struct 使用 Unvalidated 变体：default 与 required 都不输出，
+	// 与运行时“多层容器不穿透”一致
+	multiSchema := schemas["drMultiItemUnvalidated"].(map[string]any)
+	multi := multiSchema["properties"].(map[string]any)
 	if _, has := multi["isActive"].(map[string]any)["default"]; has {
-		t.Errorf("drMultiItem.isActive.default 不应展示: got %v", multi["isActive"])
+		t.Errorf("drMultiItemUnvalidated.isActive.default 不应展示: got %v", multi["isActive"])
+	}
+	if _, has := multiSchema["required"]; has {
+		t.Errorf("drMultiItemUnvalidated 不应输出 required: got %v", multiSchema["required"])
 	}
 
 	// drResWithTags 只作 Res：default 与 nonzero 都不进入文档

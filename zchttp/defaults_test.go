@@ -1507,9 +1507,11 @@ type orderDefaultSliceReq struct {
 }
 
 type orderDefaultSliceRes struct {
-	OrderNo string         `json:"orderNo"`
-	First   itemDefaultRes `json:"first"`
-	Count   int            `json:"count"`
+	OrderNo  string         `json:"orderNo"`
+	First    itemDefaultRes `json:"first"`
+	Count    int            `json:"count"`
+	Extra    itemDefaultRes `json:"extra"`
+	ExtraSet bool           `json:"extraSet"`
 }
 
 func orderDefaultSliceHandler(_ context.Context, req orderDefaultSliceReq) (orderDefaultSliceRes, error) {
@@ -1528,6 +1530,21 @@ func orderDefaultSliceHandler(_ context.Context, req orderDefaultSliceReq) (orde
 			Status: status,
 			Note:   req.Items[0].Note,
 		}
+	}
+	for _, extra := range req.Extras {
+		if extra == nil {
+			continue
+		}
+		qty, status := 0, ""
+		if extra.Qty != nil {
+			qty = *extra.Qty
+		}
+		if extra.Status != nil {
+			status = *extra.Status
+		}
+		res.Extra = itemDefaultRes{Name: extra.Name, Qty: qty, Status: status, Note: extra.Note}
+		res.ExtraSet = true
+		break
 	}
 	return res, nil
 }
@@ -1606,8 +1623,35 @@ func TestBindDefaultsSliceElemPtr(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
 	}
-	if rec.Code == http.StatusOK {
-		t.Log("slice elem ptr default test passed")
+	var res orderDefaultSliceRes
+	decodeData(t, rec, &res)
+	if !res.ExtraSet || res.Extra.Name != "e1" || res.Extra.Qty != 1 || res.Extra.Status != "active" {
+		t.Fatalf("指针切片元素默认值未生效: %+v", res.Extra)
+	}
+}
+
+// TestBindDefaultsSliceElemPtrNilAndExplicit 验证指针切片中的 nil 元素被跳过，
+// 后续显式值不被默认值覆盖。
+func TestBindDefaultsSliceElemPtrNilAndExplicit(t *testing.T) {
+	router := NewRouter()
+	router.POST("/orderDefaultSlice", orderDefaultSliceHandler)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	body := `{"orderNo":"ORD-001","items":[{"name":"i1"}],"extras":[null,{"name":"e2","qty":9,"status":"done"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/orderDefaultSlice", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
+	}
+	var res orderDefaultSliceRes
+	decodeData(t, rec, &res)
+	if !res.ExtraSet || res.Extra.Name != "e2" || res.Extra.Qty != 9 || res.Extra.Status != "done" {
+		t.Fatalf("nil 元素应跳过、显式值应保留，实际 %+v", res.Extra)
 	}
 }
 
@@ -1624,6 +1668,10 @@ type orderDefaultMapRes struct {
 	Aqty    int    `json:"aqty"`
 	Astatus string `json:"astatus"`
 	Count   int    `json:"count"`
+	Xname   string `json:"xname"`
+	Xqty    int    `json:"xqty"`
+	Xstatus string `json:"xstatus"`
+	XSet    bool   `json:"xset"`
 }
 
 func orderDefaultMapHandler(_ context.Context, req orderDefaultMapReq) (orderDefaultMapRes, error) {
@@ -1635,6 +1683,16 @@ func orderDefaultMapHandler(_ context.Context, req orderDefaultMapReq) (orderDef
 		if v.Status != nil {
 			res.Astatus = *v.Status
 		}
+	}
+	if v, ok := req.Extras["x"]; ok && v != nil {
+		res.Xname = v.Name
+		if v.Qty != nil {
+			res.Xqty = *v.Qty
+		}
+		if v.Status != nil {
+			res.Xstatus = *v.Status
+		}
+		res.XSet = true
 	}
 	return res, nil
 }
@@ -1713,8 +1771,47 @@ func TestBindDefaultsMapValuePtr(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
 	}
-	if rec.Code == http.StatusOK {
-		t.Log("map value ptr default test passed")
+	var res orderDefaultMapRes
+	decodeData(t, rec, &res)
+	if !res.XSet || res.Xname != "eX" || res.Xqty != 1 || res.Xstatus != "active" {
+		t.Fatalf("指针 map value 默认值未生效: %+v", res)
+	}
+}
+
+// TestBindDefaultsMapValuePtrNilAndExplicit 验证 map 指针 value 为 nil 时不填充，
+// 显式值不被默认值覆盖。
+func TestBindDefaultsMapValuePtrNilAndExplicit(t *testing.T) {
+	router := NewRouter()
+	router.POST("/orderDefaultMap", orderDefaultMapHandler)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	for _, tc := range []struct {
+		name     string
+		extras   string
+		wantSet  bool
+		wantQty  int
+		wantStat string
+	}{
+		{"nil_value", `null`, false, 0, ""},
+		{"explicit", `{"name":"eX","qty":7,"status":"done"}`, true, 7, "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"orderNo":"ORD-001","items":{"a":{"name":"iA"}},"extras":{"x":` + tc.extras + `}}`
+			req := httptest.NewRequest(http.MethodPost, "/orderDefaultMap", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
+			}
+			var res orderDefaultMapRes
+			decodeData(t, rec, &res)
+			if res.XSet != tc.wantSet || res.Xqty != tc.wantQty || res.Xstatus != tc.wantStat {
+				t.Fatalf("map 指针 value 结果异常: %+v", res)
+			}
+		})
 	}
 }
 

@@ -298,7 +298,7 @@ func TestRecFix_TypeToSchemaDepthTruncation(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			g := newRecGenerator()
-			schema := g.typeToSchema(c.typ, emptyField, 0, roleRequest) // 修复前：栈溢出
+			schema := g.typeToSchema(c.typ, emptyField, 0, roleRequest, true, 0) // 修复前：栈溢出
 			if schema == nil {
 				t.Fatalf("typeToSchema 返回 nil")
 			}
@@ -307,11 +307,11 @@ func TestRecFix_TypeToSchemaDepthTruncation(t *testing.T) {
 
 	// 对照：正常标量/切片 schema 不因深度参数退化
 	g := newRecGenerator()
-	strSchema := g.typeToSchema(reflect.TypeOf(""), emptyField, 0, roleRequest)
+	strSchema := g.typeToSchema(reflect.TypeOf(""), emptyField, 0, roleRequest, true, 0)
 	if strSchema["type"] != "string" {
 		t.Errorf("string schema = %v, want type=string", strSchema)
 	}
-	sliceSchema := g.typeToSchema(reflect.TypeOf([]int{}), emptyField, 0, roleRequest)
+	sliceSchema := g.typeToSchema(reflect.TypeOf([]int{}), emptyField, 0, roleRequest, true, 0)
 	if sliceSchema["type"] != "array" {
 		t.Errorf("[]int schema = %v, want type=array", sliceSchema)
 	}

@@ -196,6 +196,7 @@ Go 原始字符串不能转义反引号；`\x60` 由 `reflect.StructTag.Get` 还
 - 值类型字段：所属 struct 被值嵌套可达时展示（`reachedViaValue`）；指针嵌套/多层容器中的值字段不展示。
 - 同一类型多处使用时按类型取并集；多层容器路径不改变单层/值嵌套路径的展示。
 - 单层容器及外包一层指针的 struct 可被 `applyDefaults` 到达；多层容器不穿透。
+- 请求 `required` 同样只覆盖运行时 nonzero 可到达的 struct：顶层、嵌套 struct、单层容器元素/值。仅经多层容器到达的类型使用 `<Type>Unvalidated` schema 且不输出 required；同一类型同时出现在单层与多层路径时两份 schema 并存，避免文档严于运行时。
 - 切片 default 按逗号拆分；Trim 后为空视为 `[]`；`[]byte` 请求 default 展示为字节数组。
 
 ## 十、代码与测试
