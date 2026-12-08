@@ -7,7 +7,8 @@ zcconfig 把「配置缺失」与「配置错误」严格二分：缺失是正�
 | 情况 | 行为 | 载体 |
 |---|---|---|
 | key 不存在（`.env` 与 OS 都没有；Config 任一层级缺失） | 返回调用方默认值 `def` | 正常返回 |
-| key 存在但值为 nil 或类型化 nil map（仅 Config；Env 存储值恒为 string） | 返回 `def` | 正常返回 |
+| key 存在但值为 nil（含类型化 nil pointer/slice/map 等，仅 Config；Env 存储值恒为 string）且目标可空 | 返回该类型的 nil | 正常返回 |
+| key 存在但值为 nil 且目标不可空 | **panic** `*TypeMismatchError`（`Actual` 为 nil 或存储值的类型化 nil 类型） | `Config[T]` |
 | key 存在、值可转换 | 返回转换结果 | 正常返回 |
 | key 存在、值无法转换为 `T` | **panic** `*TypeMismatchError` | `Env[T]` / `Config[T]` |
 | Config 路径中间层存在但不是 `map[string]any` | **panic** `*TypeMismatchError`，`Expected=map[string]any` | `Config[T]` |

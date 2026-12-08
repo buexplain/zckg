@@ -162,23 +162,22 @@ STR_VAL=hello
 	})
 }
 
+// TestEnv_OsEnvFallback 验证 .env 无对应 key 时回退 OS 环境变量；
+// 通过嵌套 t.Setenv 同时锁定子测试结束后父测试环境值自动恢复。
 func TestEnv_OsEnvFallback(t *testing.T) {
-	resetForTest(t)
 	const key = "MY_TEST_OS_ENV"
-	// 设置前保存原值，结束后恢复而非直接删除，避免污染开发机同名环境变量
-	orig, had := os.LookupEnv(key)
-	_ = os.Setenv(key, "os_value")
-	defer func() {
-		if had {
-			_ = os.Setenv(key, orig)
-		} else {
-			_ = os.Unsetenv(key)
-		}
-	}()
+	t.Setenv(key, "parent_value")
 
-	// .env 中没有此 key，回退到 OS 环境变量
-	if v := Env(key, "default"); v != "os_value" {
-		t.Errorf("期望 'os_value'，实际 %s", v)
+	t.Run("fallback", func(t *testing.T) {
+		resetForTest(t)
+		t.Setenv(key, "os_value")
+		if v := Env(key, "default"); v != "os_value" {
+			t.Errorf("期望 'os_value'，实际 %s", v)
+		}
+	})
+
+	if got, ok := os.LookupEnv(key); !ok || got != "parent_value" {
+		t.Fatalf("子测试结束后父测试环境值应自动恢复为 parent_value，实际存在=%v 值=%q", ok, got)
 	}
 }
 
@@ -231,6 +230,13 @@ func TestEnvAll(t *testing.T) {
 	}
 	if v, ok := all["B"]; !ok || v != "hello" {
 		t.Errorf("期望 B=\"hello\"，实际 %v", v)
+	}
+
+	// 零拷贝契约：通过 EnvAll 返回的 map 写入后，Env 必须立即读到新值。
+	const probeKey = "ZCCONFIG_TEST_ENVALL_WRITE_THROUGH"
+	all[probeKey] = "changed"
+	if got := Env(probeKey, "default"); got != "changed" {
+		t.Errorf("EnvAll 返回副本而非内部存储：写入后 Env 读到 %q", got)
 	}
 }
 

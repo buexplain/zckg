@@ -27,11 +27,11 @@ func (e *TypeMismatchError) Error() string {
 }
 
 // cast 尝试把任意类型的值 v 转换为 T 类型，返回转换结果与是否转换成功。
-// 源值 v 为 nil 时不参与转换，返回 (def, false)，由调用方（Env / Config）视为“无值”返回默认值，
-// 因此 nil 不会触发 TypeMismatchError。
+// 源值 v 为 nil 时不参与转换，返回 (def, false)；公开读取路径由 castOrPanic 先按
+// “可空目标返回 nil、不可空目标 panic”处理，不会把 nil 当作 key 缺失。
 //
 // 转换优先级（编号与 docs/cast.md 的「判定树（10 步）」一致）：
-//  1. v == nil → 未命中（由调用方视为“无值”返回 def）；
+//  1. v == nil → 未命中（castOrPanic 另行处理 nil 语义）；
 //  2. 直接类型断言 v.(T)；
 //  3. 接口目标只接受第 2 步的直接断言，值未实现该接口即未命中，不参与后续任何转换；
 //  4. 源是 string：按目标 kind 解析，time.Duration 优先于整数解析，
@@ -151,15 +151,20 @@ func cast[T any](v any, def T) (T, bool) {
 }
 
 // castOrPanic 是 Env / Config 共用的取值策略：仅在 key 存在时调用。
-// nil 与类型化 nil map 源值视为“无值”，返回默认值 def；转换失败 panic(*TypeMismatchError)，
-// 携带 key、目标类型 T 与实际类型，便于启动阶段立即暴露配置错误。
-// 类型化 nil slice、指针等仍按既有转换规则处理，不扩大未配置语义。
+// key 存在而值为 nil（含类型化 nil pointer/slice/map/chan/func/interface）时，
+// 可空目标返回该类型的 nil，不可空目标 panic(*TypeMismatchError)；
+// 只有 key 缺失才由调用方返回默认值。转换失败同样 panic，携带 key、目标类型与实际类型。
 func castOrPanic[T any](key string, v any, def T) T {
-	if v == nil {
-		return def
-	}
-	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Map && rv.IsNil() {
-		return def
+	if isNilStoredValue(v) {
+		if isNilableType(reflect.TypeFor[T]()) {
+			var zero T
+			return zero
+		}
+		panic(&TypeMismatchError{
+			Key:      key,
+			Expected: reflect.TypeFor[T](),
+			Actual:   reflect.TypeOf(v),
+		})
 	}
 	val, ok := cast(v, def)
 	if !ok {
@@ -170,6 +175,30 @@ func castOrPanic[T any](key string, v any, def T) T {
 		})
 	}
 	return val
+}
+
+// isNilStoredValue 报告存储值是否为 nil，包括类型化 nil 的引用类型。
+func isNilStoredValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice, reflect.UnsafePointer:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+// isNilableType 报告目标类型能否表示 nil。
+func isNilableType(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice, reflect.UnsafePointer:
+		return true
+	default:
+		return false
+	}
 }
 
 // isNumericKind 识别整数（含 uintptr）与浮点类型，不含 complex。

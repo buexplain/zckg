@@ -94,7 +94,11 @@ func assertTypeMismatchPanic(t *testing.T, key string, expected, actual reflect.
 			t.Errorf("Actual 期望 %v，实际 %v", actual, mismatch.Actual)
 		}
 		msg := mismatch.Error()
-		for _, want := range []string{"zcconfig: key", fmt.Sprintf("%q", key), expected.String(), actual.String()} {
+		actualName := "<nil>"
+		if actual != nil {
+			actualName = actual.String()
+		}
+		for _, want := range []string{"zcconfig: key", fmt.Sprintf("%q", key), expected.String(), actualName} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("错误消息 %q 期望包含 %q", msg, want)
 			}
@@ -105,8 +109,8 @@ func assertTypeMismatchPanic(t *testing.T, key string, expected, actual reflect.
 
 // --- nil 源值 ---
 
-// TestCast_NilNotConvertible 验证 nil 源值不参与转换：返回 (def, false)，
-// 由 Env/Config 的取值策略把 nil 视为“无值”返回默认值，而不是类型不符。
+// TestCast_NilNotConvertible 验证底层 cast 对 nil 返回未命中；
+// 公开读取路径由 castOrPanic 决定 nil 的可空/不可空语义。
 func TestCast_NilNotConvertible(t *testing.T) {
 	if got, ok := cast[string](nil, "fallback"); ok || got != "fallback" {
 		t.Errorf("nil -> string 期望 (fallback,false)，实际 (%q,%v)", got, ok)
@@ -122,24 +126,53 @@ func TestCast_NilNotConvertible(t *testing.T) {
 	}
 }
 
-// TestCastOrPanic_NilReturnsDefault 验证 key 存在但值为 nil 或类型化 nil map 时按缺省处理：
-// map 与非 map 目标均返回 def，不 panic，也不把 nil map 当作已配置值直接返回。
-func TestCastOrPanic_NilReturnsDefault(t *testing.T) {
-	if got := castOrPanic("NIL_STRING", nil, "fallback"); got != "fallback" {
-		t.Errorf("nil -> string 期望 fallback，实际 %q", got)
+// TestCastOrPanic_NilSemantics 验证 key 存在时 nil 的统一矩阵：
+// 可空目标返回 nil，不可空目标 panic *TypeMismatchError；不返回默认值。
+func TestCastOrPanic_NilSemantics(t *testing.T) {
+	var nilMap map[string]any
+	var nilPtr *int
+	var nilSlice []int
+
+	if got := castOrPanic("NIL_PTR", nil, &[]int{}); got != nil {
+		t.Errorf("nil -> *[]int 期望 nil，实际 %v", got)
 	}
-	if got := castOrPanic("NIL_INT", nil, 42); got != 42 {
-		t.Errorf("nil -> int 期望 42，实际 %d", got)
+	if got := castOrPanic("NIL_MAP", nilMap, map[string]any{"fallback": true}); got != nil {
+		t.Errorf("类型化 nil map -> map 期望 nil，实际 %#v", got)
 	}
 
-	var nilMap map[string]any
-	defMap := map[string]any{"fallback": true}
-	if got := castOrPanic("NIL_MAP", nilMap, defMap); !reflect.DeepEqual(got, defMap) || got == nil {
-		t.Errorf("类型化 nil map -> map 期望非 nil 默认值 %#v，实际 %#v", defMap, got)
+	assertTypeMismatchPanic(t, "NIL_STRING", reflect.TypeFor[string](), nil, func() {
+		castOrPanic("NIL_STRING", nil, "fallback")
+	})
+	assertTypeMismatchPanic(t, "NIL_MAP_STRING", reflect.TypeFor[string](), reflect.TypeFor[map[string]any](), func() {
+		castOrPanic("NIL_MAP_STRING", nilMap, "fallback")
+	})
+	assertTypeMismatchPanic(t, "NIL_PTR_INT", reflect.TypeFor[int](), reflect.TypeFor[*int](), func() {
+		castOrPanic("NIL_PTR_INT", nilPtr, 0)
+	})
+	assertTypeMismatchPanic(t, "NIL_SLICE_INT", reflect.TypeFor[int](), reflect.TypeFor[[]int](), func() {
+		castOrPanic("NIL_SLICE_INT", nilSlice, 0)
+	})
+}
+
+// TestCastOrPanic_TypedNilPointerAndSlice 验证类型化 nil pointer/slice：
+// 可空目标得到 nil，异类型读取 panic 结构化 *TypeMismatchError。
+func TestCastOrPanic_TypedNilPointerAndSlice(t *testing.T) {
+	var nilPtr *int
+	var nilSlice []int
+	def := 42
+
+	if got := castOrPanic("PTR", nilPtr, &def); got != nil {
+		t.Errorf("typed nil *int 同类型读取期望 nil，实际 %v", got)
 	}
-	if got := castOrPanic("NIL_MAP_STRING", nilMap, "fallback"); got != "fallback" {
-		t.Errorf("类型化 nil map -> string 期望 fallback，实际 %q", got)
+	if got := castOrPanic("SLICE", nilSlice, []int{1}); got != nil {
+		t.Errorf("typed nil []int 同类型读取期望 nil，实际 %v", got)
 	}
+	assertTypeMismatchPanic(t, "PTR", reflect.TypeFor[int](), reflect.TypeFor[*int](), func() {
+		castOrPanic("PTR", nilPtr, 0)
+	})
+	assertTypeMismatchPanic(t, "SLICE", reflect.TypeFor[int](), reflect.TypeFor[[]int](), func() {
+		castOrPanic("SLICE", nilSlice, 0)
+	})
 }
 
 // --- TypeMismatchError 诊断信息 ---

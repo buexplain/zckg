@@ -68,9 +68,9 @@ TIMEOUT=30s
 | 概念 | 实现 | 要点 |
 |---|---|---|
 | `envData` | `map[string]string` + `sync.RWMutex` | 只存**原文**，装载阶段不做类型推断；nil 不可达 |
-| `configData` | `map[string]any` + `sync.RWMutex` | 值可为任意 Go 类型；nil 与类型化 nil map 表示未配置 |
+| `configData` | `map[string]any` + `sync.RWMutex` | 值可为任意 Go 类型；叶子 nil 由读取目标的可空性决定 nil/panic |
 | `cast` | `cast[T any](v any, def T) (T, bool)` | 两条通道共用；`bool=false` 表示未命中 |
-| `castOrPanic` | 读取层包装 | nil / 类型化 nil map → 返回 def；未命中 → panic `*TypeMismatchError` |
+| `castOrPanic` | 读取层包装 | key 存在且值为 nil → 可空目标 nil、不可空目标 panic；未命中 → panic `*TypeMismatchError` |
 | `Env` / `Config` | 泛型读取入口 | 查找 + 转换 + 启动期 fail-fast |
 | `DBConfig` | 纯函数式 DSN 组装 | 不连接数据库、不注册驱动，只按 Driver 选择格式 |
 
@@ -109,7 +109,7 @@ sequenceDiagram
 后续每章都反复引用这五条，它们也是不变量（完整清单见 [conventions.md](conventions.md)）：
 
 1. **类型属于消费点**：值的类型由读取方的 `T` 决定，装载/注册阶段不猜类型（`.env` 因此只存原文）。
-2. **键缺失 ≠ 类型不符**：key 不存在（或 Config 路径缺失、值为 nil 或类型化 nil map）返回调用方默认值；key 存在但无法转换必须 panic，不得静默回退。
+2. **键缺失 ≠ 类型不符**：只有 key 不存在（含完整路径缺失）才返回调用方默认值；key 存在但值为 nil 时，可空目标返回 nil、不可空目标 panic；其他无法转换同样 panic，不得静默回退。
 3. **零拷贝、调用方只读**：`EnvAll` / `ConfigAll` 返回内部 map 的直接引用，只有调试/导出可用。
 4. **装载/注册全有或全无**：`LoadEnv` 先解析到局部 map，整文件成功后才合并；`Register` 的 `fn` 先执行完再合并。
 5. **启动期 fail-fast**：类型不符用 panic 而不是 error，让配置错误在进程启动时立即暴露。

@@ -101,7 +101,7 @@ configMu   sync.RWMutex     // Register 写 Lock；Config / ConfigAll 读 RLock
 3. 任一层不存在 → 返回 `def`；
 4. 到达最后一段 → `castOrPanic(key, 值, def)`；
 5. 中间层存在但**不是** `map[string]any`：
-   - 值为 nil（含类型化 nil map）→ 返回 `def`（视为未配置）；
+   - 值为 nil（含类型化 nil map）→ 视为完整 key 缺失，返回 `def`；
    - 否则 panic `*TypeMismatchError`，`Expected=map[string]any`、`Actual=实际类型`。
 
 **路径边界（重要）**
@@ -116,7 +116,9 @@ configMu   sync.RWMutex     // Register 写 Lock；Config / ConfigAll 读 RLock
 | 情况 | 行为 |
 |---|---|
 | 任一层级缺失 | 返回 `def` |
-| 中间层或叶子值为 nil（含类型化 nil map） | 返回 `def` |
+| 中间层值为 nil（含类型化 nil map） | 视为完整 key 缺失，返回 `def` |
+| 叶子值为 nil（含类型化 nil map/pointer/slice）且目标可空 | 返回 nil |
+| 叶子值为 nil 且目标不可空 | panic（`Actual` 为 nil 或存储值的类型化 nil 类型） |
 | 叶子存在且可转换 | 返回转换结果 |
 | 叶子存在但转换失败 | panic |
 | 中间层存在但不是 map | panic（Expected 记为 `map[string]any`） |
@@ -142,7 +144,7 @@ configMu   sync.RWMutex     // Register 写 Lock；Config / ConfigAll 读 RLock
 |---|---|
 | 基础查找与嵌套注册 | `TestConfig_BasicLookup`、`TestConfig_NestedRegistration` |
 | 默认值、fn 立即执行、多次注册合并 | `TestConfig_DefaultValues`、`TestConfig_ImmediateExecution`、`TestConfig_MergeRegistration` |
-| nil 叶子 / nil 中间节点返回 def | `TestConfig_NilValueReturnsDefault` |
+| nil 叶子按可空性分流、nil 中间节点返回 def | `TestConfig_NilValueSemantics` |
 | 中间层非 map panic | `TestConfig_IntermediateNonMapPanics` |
 | 点分隔不可转义、空路径段 | `TestConfig_DotSeparatorNotEscapable` |
 | fn 返回 nil 无操作 | `TestRegister_NilDataNoop` |

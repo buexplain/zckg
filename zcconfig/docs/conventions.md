@@ -5,7 +5,7 @@
 ## 不变量（改代码前必须确认）
 
 1. **`.env` 只存原文**：`LoadEnv` 只做文本处理（BOM / `export` / 配对引号 / 首尾空白），值按 `string` 存储；不在装载侧推断类型，`Env[T]` 在读取时解析。
-2. **键缺失与类型不符二分**：key 不存在（含 Config 路径缺失、值为 nil 或类型化 nil map）返回默认值；key 存在但无法转换（含 Config 路径中途非 map）panic `*TypeMismatchError`，不得静默回退。
+2. **键缺失与类型不符二分**：只有 key 不存在（含完整路径缺失）才返回默认值；key 存在但值为 nil 时，可空目标返回 nil、不可空目标 panic，类型不符（含中间层非 map）panic `*TypeMismatchError`，不得静默回退。
 3. **数值转换只允许静态无损子集**：同族加宽、无符号→更宽有符号、整型→浮点按尾数位；窄化、有符号→无符号（非加宽）、浮点→整数、数值→`time.Duration` 一律 panic。数值→bool 保持 C 风格。
 4. **零拷贝 + 调用方只读**：`EnvAll` / `ConfigAll` 返回内部 map 引用；写操作会污染全局并与并发读取冲突。
 5. **装载/注册全有或全无**：`LoadEnv` 整文件成功才合并；`Register` 的 `fn` 执行完才合并。

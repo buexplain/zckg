@@ -120,44 +120,81 @@ func TestConfig_TypeMismatchPanics(t *testing.T) {
 	})
 }
 
-// TestConfig_NilValueReturnsDefault 验证存储值为 nil 或类型化 nil map 视为未配置：
-// 叶子节点与路径中途节点均返回 def，不 panic；nil map 叶子对 map 与非 map 目标采用同一规则。
-func TestConfig_NilValueReturnsDefault(t *testing.T) {
+// TestConfig_NilValueSemantics 验证 key 存在但值为 nil 的统一矩阵：
+// 可空目标返回 nil，不可空目标 panic *TypeMismatchError；路径中途 nil 仍视为 key 缺失。
+func TestConfig_NilValueSemantics(t *testing.T) {
 	resetForTest(t)
+	var nilMap map[string]any
+	var nilPtr *int
+	var nilSlice []int
 	Register("app", func() map[string]any {
-		return map[string]any{"leaf": nil, "child": nil}
+		return map[string]any{
+			"leaf":  nil,
+			"ptr":   nilPtr,
+			"slice": nilSlice,
+			"map":   nilMap,
+			"child": nil,
+		}
 	})
-	if got := Config("app.leaf", "def"); got != "def" {
-		t.Errorf("nil 叶子节点期望默认值 def，实际 %q", got)
-	}
-	if got := Config("app.child.sub", "def"); got != "def" {
-		t.Errorf("nil 中间节点期望默认值 def，实际 %q", got)
-	}
 
-	t.Run("typed_nil_map_leaf_map_target", func(t *testing.T) {
-		resetForTest(t)
-		var nilMap map[string]any
-		Register("app", func() map[string]any { return map[string]any{"leaf": nilMap} })
-		def := map[string]any{"fallback": true}
-		if got := Config("app.leaf", def); !reflect.DeepEqual(got, def) || got == nil {
-			t.Errorf("nil map 叶子期望非 nil 默认值 %#v，实际 %#v", def, got)
+	t.Run("nil_leaf_nullable_pointer", func(t *testing.T) {
+		def := 42
+		if got := Config("app.leaf", &def); got != nil {
+			t.Errorf("nil 叶子读取 *int 期望 nil，实际 %v", got)
 		}
 	})
-	t.Run("typed_nil_map_leaf_scalar_target", func(t *testing.T) {
-		resetForTest(t)
-		var nilMap map[string]any
-		Register("app", func() map[string]any { return map[string]any{"leaf": nilMap} })
-		if got := Config("app.leaf", "def"); got != "def" {
-			t.Errorf("nil map 叶子读取 string 期望默认值 def，实际 %q", got)
+	t.Run("nil_leaf_non_nullable", func(t *testing.T) {
+		assertTypeMismatchPanic(t, "app.leaf", reflect.TypeFor[string](), nil, func() {
+			Config("app.leaf", "def")
+		})
+	})
+	t.Run("typed_nil_map_nullable", func(t *testing.T) {
+		if got := Config("app.map", map[string]any{"fallback": true}); got != nil {
+			t.Errorf("类型化 nil map 读取 map 期望 nil，实际 %#v", got)
 		}
 	})
-	t.Run("typed_nil_map_intermediate", func(t *testing.T) {
-		resetForTest(t)
-		var nilMap map[string]any
-		Register("app", func() map[string]any { return map[string]any{"child": nilMap} })
+	t.Run("typed_nil_map_non_nullable", func(t *testing.T) {
+		assertTypeMismatchPanic(t, "app.map", reflect.TypeFor[string](), reflect.TypeFor[map[string]any](), func() {
+			Config("app.map", "def")
+		})
+	})
+	t.Run("nil_intermediate_path", func(t *testing.T) {
 		if got := Config("app.child.sub", "def"); got != "def" {
-			t.Errorf("nil map 中间节点期望默认值 def，实际 %q", got)
+			t.Errorf("nil 中间节点按 key 缺失返回默认值 def，实际 %q", got)
 		}
+	})
+}
+
+// TestConfig_TypedNilPointerAndSlice 锁死类型化 nil pointer/slice 的错误二分：
+// 可空目标返回 nil，不同目标类型 panic *TypeMismatchError。
+func TestConfig_TypedNilPointerAndSlice(t *testing.T) {
+	resetForTest(t)
+	var nilPtr *int
+	var nilSlice []int
+	Register("app", func() map[string]any {
+		return map[string]any{"ptr": nilPtr, "slice": nilSlice}
+	})
+
+	t.Run("pointer_same_type", func(t *testing.T) {
+		def := 42
+		if got := Config("app.ptr", &def); got != nil {
+			t.Errorf("typed nil *int 同类型读取期望 nil，实际 %v", got)
+		}
+	})
+	t.Run("slice_same_type", func(t *testing.T) {
+		if got := Config("app.slice", []int{1}); got != nil {
+			t.Errorf("typed nil []int 同类型读取期望 nil，实际 %v", got)
+		}
+	})
+	t.Run("pointer_mismatch", func(t *testing.T) {
+		assertTypeMismatchPanic(t, "app.ptr", reflect.TypeFor[int](), reflect.TypeFor[*int](), func() {
+			Config("app.ptr", 0)
+		})
+	})
+	t.Run("slice_mismatch", func(t *testing.T) {
+		assertTypeMismatchPanic(t, "app.slice", reflect.TypeFor[int](), reflect.TypeFor[[]int](), func() {
+			Config("app.slice", 0)
+		})
 	})
 }
 
@@ -467,7 +504,7 @@ func TestConfig_NamedStringConversion(t *testing.T) {
 }
 
 // TestConfig_SliceToArrayConversion 验证长度足够的切片转换为数组及数组指针；长度不足时 panic，
-// 期望类型分别是 [2]int 与 *[2]int，实际类型为 []int。
+// 期望类型分别是 [2]int 与 *[2]int，实际类型为 []int；nil 切片读取可空指针目标返回 nil。
 func TestConfig_SliceToArrayConversion(t *testing.T) {
 	for _, target := range []string{"array", "pointer"} {
 		for _, tt := range []struct {
@@ -496,6 +533,12 @@ func TestConfig_SliceToArrayConversion(t *testing.T) {
 					assertTypeMismatchPanic(t, "app.values", reflect.TypeFor[[2]int](), reflect.TypeFor[[]int](), func() {
 						Config("app.values", def)
 					})
+					return
+				}
+				if tt.value == nil {
+					if got := Config("app.values", &def); got != nil {
+						t.Fatalf("nil 切片读取 *[2]int 期望 nil，实际 %#v", got)
+					}
 					return
 				}
 				if tt.valid {

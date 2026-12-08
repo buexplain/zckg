@@ -4,10 +4,10 @@
 
 ```text
 func cast[T any](v any, def T) (T, bool)             // bool=false 表示未命中
-func castOrPanic[T any](key string, v any, def T) T  // nil / 类型化 nil map → def；未命中 → panic(*TypeMismatchError)
+func castOrPanic[T any](key string, v any, def T) T  // key 存在且值为 nil → 可空目标 nil、不可空目标 panic；转换未命中 → panic(*TypeMismatchError)
 ```
 
-`cast` 只做判定与转换，不决定「失败怎么办」；`Env` / `Config` 通过 `castOrPanic` 把未命中升级为 panic（见 [errors.md](errors.md)）。`castOrPanic` 在调用 `cast` 前将 nil 与类型化 nil map 都视为未配置；该例外不扩展到类型化 nil slice、指针等其他类型。
+`cast` 只做判定与转换，不决定「失败怎么办」；`Env` / `Config` 通过 `castOrPanic` 把 key 存在但不可转换或不可空目标收到 nil 的情况升级为 panic（见 [errors.md](errors.md)）。`castOrPanic` 在调用 `cast` 前统一处理 nil：可空目标（pointer/slice/map/interface/chan/func）返回 nil，不可空目标 panic；只有 key 缺失才返回默认值。
 
 ## 判定树（10 步）
 
@@ -143,13 +143,13 @@ flowchart TD
 | 判定树与字符串解析 | `cast.go:cast` |
 | 数值 → bool / string / Duration 防护 | `cast.go:cast` |
 | 数值族判定与位宽规则 | `cast.go:isNumericFamilyKind`、`cast.go:numericFamily`、`cast.go:allowNumericConvert` |
-| 失败升级为 panic、nil / 类型化 nil map → def | `cast.go:castOrPanic` |
+| nil 可空/不可空分流与转换失败升级为 panic | `cast.go:castOrPanic` |
 
 ## 代码与测试锚点
 
 | 能力 | 测试 |
 |---|---|
-| nil 与直接断言 | `TestCast_NilNotConvertible`、`TestCastOrPanic_NilReturnsDefault`、`TestCast_DirectAssertion` |
+| nil 可空/不可空分流与直接断言 | `TestCast_NilNotConvertible`、`TestCastOrPanic_NilSemantics`、`TestCast_DirectAssertion` |
 | 字符串→整数（含溢出/非法） | `TestCast_StringToIntSeries`、`TestCast_StringToIntOverflow`、`TestCast_StringToIntInvalid` |
 | 字符串→无符号（含负数/溢出） | `TestCast_StringToUintSeries`、`TestCast_StringToUintNegative`、`TestCast_StringToUintOverflow`、`TestCast_Uintptr` |
 | 字符串→浮点（含 NaN/Inf） | `TestCast_StringToFloatSeries`、`TestCast_StringToFloatInvalid`、`TestCast_StringToFloatNaNInf` |
