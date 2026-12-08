@@ -37,13 +37,29 @@ func assertDefaultSignalExit(t *testing.T, err error) {
 	}
 }
 
+// TestListen_SIGQUITTriggersShutdown 验证 Unix 真实 SIGQUIT 走正常清理：
+// handler 收到 SIGQUIT、只执行一次、Listen 返回、退出码 0，且不产生 goroutine dump。
+func TestListen_SIGQUITTriggersShutdown(t *testing.T) {
+	child := startSignalHelper(t, "single")
+	child.sendSignal(t, syscall.SIGQUIT)
+	if err := child.waitExit(t); err != nil {
+		t.Fatalf("SIGQUIT 应触发正常退出流程（退出码 0），实际: %v，输出: %s", err, child.output.String())
+	}
+	child.requireLine(t, "SIG="+syscall.SIGQUIT.String())
+	child.requireLine(t, "HANDLER_CALLS=1")
+	child.requireLine(t, "LISTEN_RETURNED")
+	for _, line := range strings.Split(child.output.String(), "\n") {
+		if strings.HasPrefix(line, "goroutine ") {
+			t.Fatalf("SIGQUIT 不应产生 goroutine dump，输出: %s", child.output.String())
+		}
+	}
+}
+
 // TestListen_SIGHUPIgnored 验证 Unix 真实 SIGHUP 被忽略：保留 800ms 独立存活观察窗口，
 // 再投递 SIGTERM 后仅执行一次清理并正常返回；READY 后无需额外就绪延迟。
 func TestListen_SIGHUPIgnored(t *testing.T) {
 	child := startSignalHelper(t, "single")
-	if err := deliverSignal(child.cmd.Process.Pid, syscall.SIGHUP); err != nil {
-		t.Skipf("当前环境无法向独立子进程组投递 SIGHUP，跳过: %v", err)
-	}
+	child.sendSignal(t, syscall.SIGHUP)
 	child.assertAlive(t, 800*time.Millisecond)
 	child.send(t)
 	if err := child.waitExit(t); err != nil {

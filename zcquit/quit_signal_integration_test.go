@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -94,7 +95,7 @@ func TestSignalHelperProcess(t *testing.T) {
 		t.Skip("仅作为信号测试的子进程运行")
 	}
 	switch mode {
-	case "single", "signal-block", "notify-block", "shutdown-block":
+	case "single", "signal-block", "notify-block", "shutdown-block", "handler-listen", "signal-shutdown-block":
 	default:
 		t.Fatalf("未知信号测试场景: %q", mode)
 	}
@@ -117,6 +118,11 @@ func TestSignalHelperProcess(t *testing.T) {
 	AddSigHandler(0, func(sig os.Signal) {
 		handlerCalls.Add(1)
 		started <- sig
+		if mode == "handler-listen" {
+			signalHelperLine(t, "HANDLER_LISTEN_ENTERED")
+			Listen()
+			signalHelperLine(t, "HANDLER_LISTEN_RETURNED")
+		}
 		result := handlerResult{sig: sig}
 		if mode != "single" {
 			select {
@@ -133,6 +139,10 @@ func TestSignalHelperProcess(t *testing.T) {
 
 	// 注册返回即完成 Notify；READY 后立即投递即可，不依赖 Listen goroutine 的调度。
 	signalHelperLine(t, "READY")
+	if mode == "handler-listen" {
+		// 主动触发清理，使 handler 内 Listen 进入不可重入等待。
+		go Shutdown()
+	}
 	listenDone := make(chan struct{})
 	go func() {
 		Listen()
@@ -156,6 +166,14 @@ func TestSignalHelperProcess(t *testing.T) {
 		signalHelperLine(t, "SIG=%v", initialSignal)
 	} else {
 		signalHelperLine(t, "HANDLER_STARTED sig=%v", initialSignal)
+	}
+	if mode == "signal-shutdown-block" {
+		// 真实信号已赢得 CAS 且 handler 仍阻塞；主动 Shutdown 必须立即返回。
+		go func() {
+			Shutdown()
+			signalHelperLine(t, "SHUTDOWN_RETURNED")
+			close(shutdownDone)
+		}()
 	}
 
 	if mode == "notify-block" {
@@ -257,14 +275,18 @@ func startSignalHelper(t *testing.T, mode string) *signalHelperProcess {
 			return
 		default:
 		}
-		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Errorf("清理信号子进程失败: %v", err)
-		}
+		// Kill 与子进程自然退出可能并发；Windows 会偶发 TerminateProcess: Access denied。
+		// 以 Wait 在窗口内完成为准，真正无法回收时才报告 Kill 错误或超时。
+		killErr := cmd.Process.Kill()
 		select {
 		case <-child.exited:
 			// 提前失败/跳过时主动 Kill 的退出错误已由清理行为解释，无需再次报告。
 		case <-time.After(5 * time.Second):
-			t.Errorf("清理后等待信号子进程退出超时，输出: %s", buf.String())
+			if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+				t.Errorf("清理信号子进程失败: %v，输出: %s", killErr, buf.String())
+			} else {
+				t.Errorf("清理后等待信号子进程退出超时，输出: %s", buf.String())
+			}
 		}
 	})
 	child.awaitLine(t, "READY")
@@ -317,12 +339,18 @@ func (p *signalHelperProcess) waitExit(t *testing.T) error {
 // send 向该测试新建的独立子进程组发送信号，不修改父进程的信号订阅。
 func (p *signalHelperProcess) send(t *testing.T) {
 	t.Helper()
-	if err := deliverSignal(p.cmd.Process.Pid, helperTermSignal); err != nil {
+	p.sendSignal(t, helperTermSignal)
+}
+
+// sendSignal 投递指定信号；子进程已退出属于真实失败，只有确属平台不支持才跳过。
+func (p *signalHelperProcess) sendSignal(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	if err := deliverSignal(p.cmd.Process.Pid, sig); err != nil {
 		select {
 		case <-p.exited:
 			t.Fatalf("投递前子进程已异常退出: %v，投递错误: %v，输出: %s", p.waitErr, err, p.output.String())
 		default:
-			t.Skipf("当前环境无法向独立子进程组投递 %v，跳过: %v", helperTermSignal, err)
+			t.Skipf("当前环境无法向独立子进程组投递 %v，跳过: %v", sig, err)
 		}
 	}
 }
@@ -400,5 +428,17 @@ func TestShutdown_FirstSignalDuringBlockedHandler(t *testing.T) {
 	child.send(t)
 	child.assertAlive(t, 800*time.Millisecond)
 	child.finish(t, nil)
+	child.requireLine(t, "SHUTDOWN_RETURNED")
+}
+
+// TestShutdown_RealSignalFirstThenShutdown 验证真实信号先赢得 CAS、handler 仍阻塞时，
+// 后续主动 Shutdown 立即返回且不改变信号值；放行后 handler、Shutdown 与 Listen 均完成。
+func TestShutdown_RealSignalFirstThenShutdown(t *testing.T) {
+	child := startSignalHelper(t, "signal-shutdown-block")
+	child.send(t)
+	child.awaitLine(t, "HANDLER_STARTED sig="+helperTermSignal.String())
+	child.awaitLine(t, "SHUTDOWN_RETURNED")
+	child.assertAlive(t, 500*time.Millisecond)
+	child.finish(t, helperTermSignal)
 	child.requireLine(t, "SHUTDOWN_RETURNED")
 }

@@ -487,6 +487,17 @@ func TestConcurrent_AddSigHandlerAndShutdown(t *testing.T) {
 	}
 }
 
+// TestListen_DeadlocksInsideHandler 验证文档禁止的 handler 内 Listen 在隔离子进程中
+// 进入不可重入等待：观察到进入标记后，有界窗口内进程必须继续存活且不得出现返回标记。
+func TestListen_DeadlocksInsideHandler(t *testing.T) {
+	child := startSignalHelper(t, "handler-listen")
+	child.awaitLine(t, "HANDLER_LISTEN_ENTERED")
+	child.assertAlive(t, time.Second)
+	if strings.Contains("\n"+child.output.String(), "\nHANDLER_LISTEN_RETURNED\n") {
+		t.Fatalf("handler 内 Listen 不应返回，输出: %s", child.output.String())
+	}
+}
+
 // TestShutdown_FullFlow 依赖幂等标记与 listenOnce 的完整退出路径测试（声明在文件末尾）。
 // 覆盖：Shutdown 幂等、信号路径与 Shutdown 并发收敛、handler 内调用 Shutdown/AddSigHandler（无死锁）、多协程并发 Listen 解除阻塞。
 func TestShutdown_FullFlow(t *testing.T) {
