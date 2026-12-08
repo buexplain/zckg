@@ -194,19 +194,25 @@ func TestPgInteg_SchemaInspector_ColumnsPrimaryKeyAndExtra(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Columns() error: %v", err)
 	}
+	if len(serialCols) != 2 {
+		t.Fatalf("test_serial 应返回 id/name 两列，实际 %d 列: %+v", len(serialCols), serialCols)
+	}
+	serialByName := make(map[string]ColumnInfo, len(serialCols))
 	for _, c := range serialCols {
-		if c.Name != "id" {
-			continue
-		}
-		if !c.PrimaryKey {
-			t.Errorf("SERIAL 主键列 id 应标记 PrimaryKey")
-		}
-		if c.Extra != "" {
-			t.Errorf("SERIAL 列的 Extra 应为空（自增经 Default 呈现），实际 %q", c.Extra)
-		}
-		if c.Default == nil || !strings.Contains(*c.Default, "nextval(") {
-			t.Errorf("SERIAL 列的 Default 应为 nextval(...) 表达式，实际 %v", c.Default)
-		}
+		serialByName[c.Name] = c
+	}
+	idCol, ok := serialByName["id"]
+	if !ok {
+		t.Fatalf("test_serial 缺少 id 列，实际列: %+v", serialCols)
+	}
+	if !idCol.PrimaryKey {
+		t.Errorf("SERIAL 主键列 id 应标记 PrimaryKey")
+	}
+	if idCol.Extra != "" {
+		t.Errorf("SERIAL 列的 Extra 应为空（自增经 Default 呈现），实际 %q", idCol.Extra)
+	}
+	if idCol.Default == nil || !strings.Contains(*idCol.Default, "nextval(") {
+		t.Errorf("SERIAL 列的 Default 应为 nextval(...) 表达式，实际 %v", idCol.Default)
 	}
 }
 

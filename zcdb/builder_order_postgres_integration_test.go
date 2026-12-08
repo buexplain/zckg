@@ -1,5 +1,5 @@
 // 本文件为 PostgreSQL 集成测试——OrderBy/Limit/Offset/Union/锁等排序分页与集合操作。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_postgres_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_postgres_test.go。
 package zcdb
 
 import (

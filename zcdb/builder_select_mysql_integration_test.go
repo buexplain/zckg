@@ -1,5 +1,5 @@
 // 本文件为 MySQL 集成测试——Select/SelectRaw/Distinct/子查询列选择。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_mysql_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_mysql_test.go。
 package zcdb
 
 import (

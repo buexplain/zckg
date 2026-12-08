@@ -1,5 +1,5 @@
 // 本文件为 MySQL 集成测试——查询执行（First/Find/Paginate/Count/聚合/Value 等）。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_mysql_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_mysql_test.go。
 package zcdb
 
 import (
@@ -815,4 +815,32 @@ func TestMySQLInteg_NewApi_Aggregate(t *testing.T) {
 		t.Errorf("Max empty: expected sql.ErrNoRows, got %v", err)
 	}
 	mustExec(t, db, "DROP TABLE IF EXISTS `empty_t`")
+}
+
+// TestMySQLInteg_ExistsStateRestore 验证 Exists 编译期临时改动（列/分页/排序/锁）
+// 在返回后完整恢复：同一 Builder 复用仍按原 Select/Limit/OrderBy 查询。
+func TestMySQLInteg_ExistsStateRestore(t *testing.T) {
+	db := openMySQLTestDB(t)
+	setupMySQLUsersTable(t, db)
+
+	b := db.Builder().Table("users").Select("name").OrderBy("id", "ASC").Limit(2)
+	exists, err := b.Exists(context.Background())
+	if err != nil {
+		t.Fatalf("Exists error: %v", err)
+	}
+	if !exists {
+		t.Fatal("expected exists=true")
+	}
+
+	// 复用同一 Builder：状态应已恢复，仍返回 name 列、按 id 升序、LIMIT 2
+	type row struct {
+		Name string `db:"name"`
+	}
+	var rows []row
+	if err := b.Find(context.Background(), &rows); err != nil {
+		t.Fatalf("Find after Exists error: %v", err)
+	}
+	if len(rows) != 2 || rows[0].Name != "alice" || rows[1].Name != "bob" {
+		t.Errorf("状态未恢复：期望 [alice bob]，实际 %v", rows)
+	}
 }

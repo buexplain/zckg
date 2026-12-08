@@ -5,11 +5,29 @@ package zcdb
 
 import (
 	"context"
+	"database/sql"
 	_ "github.com/lib/pq"
 	"log/slog"
 	"testing"
 	"time"
 )
+
+// requirePgAvailable 仅把 TCP 不可达视为环境缺失并跳过；
+// 端口可达后的 sql.Open/Ping 失败说明驱动、DSN、认证或服务异常，必须 Fatal。
+func requirePgAvailable(t testing.TB) {
+	t.Helper()
+	requireTCPService(t, "postgres", "127.0.0.1:5432")
+	db, err := sql.Open("postgres", "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable")
+	if err != nil {
+		t.Fatalf("open postgres probe after reachability check: %v", err)
+	}
+	defer closeTestResource(t, "postgres probe DB", db.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("postgres reachable but ping failed: %v", err)
+	}
+}
 
 // openPgCommentDAO 在 postgres 库建立独立主从池，不触碰既有基线表。
 // DSN: host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres。
@@ -17,10 +35,11 @@ import (
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func openPgCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *DBDao {
 	t.Helper()
+	requirePgAvailable(t)
 	const dsn = "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres"
 	pool, err := NewPool(PoolConfig{DriverName: "postgres", DSN: dsn, MaxOpenConns: 1})
 	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
+		t.Fatalf("open postgres comment pool after reachability check: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := pool.Close(); err != nil {
@@ -41,14 +60,14 @@ func openPgCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *D
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func openPgTestDB(t *testing.T) *DBDao {
 	t.Helper()
+	requirePgAvailable(t)
 
 	pool, err := NewPool(PoolConfig{
 		DriverName: "postgres",
 		DSN:        "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable",
 	})
 	if err != nil {
-		// 门控：PostgreSQL 不可达时跳过而非失败，保证无数据库环境下 go test 不误报
-		t.Skipf("postgres unavailable, skipping integration test: %v", err)
+		t.Fatalf("open postgres bootstrap after reachability check: %v", err)
 	}
 	dao, err := NewDBDao(pool, "postgres", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		slog.Default().Info("slow sql", "sql", sqlStr, "args", args)
@@ -70,7 +89,7 @@ func openPgTestDB(t *testing.T) *DBDao {
 			t.Fatalf("failed to create database: %v", err)
 		}
 	}
-	_ = dao.Close()
+	closeTestResource(t, "bootstrap postgres DAO", dao.Close)
 
 	// 重新连接到测试数据库
 	pool, err = NewPool(PoolConfig{
@@ -89,7 +108,7 @@ func openPgTestDB(t *testing.T) *DBDao {
 	if err := dao.Pool().Ping(context.Background()); err != nil {
 		t.Fatalf("failed to ping postgres: %v", err)
 	}
-	t.Cleanup(func() { _ = dao.Close() })
+	cleanupTestResource(t, "postgres DAO", dao.Close)
 
 	// 清理旧表
 	dropPgTables(t, dao)

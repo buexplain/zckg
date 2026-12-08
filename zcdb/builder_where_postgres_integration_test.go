@@ -1,5 +1,5 @@
 // 本文件为 PostgreSQL 集成测试——Where 系列条件构造。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_postgres_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_postgres_test.go。
 package zcdb
 
 import (
@@ -1323,5 +1323,35 @@ func TestPgInteg_Bug_NotLikeCaseInsensitive(t *testing.T) {
 	assertNoError(t, err)
 	if count != 5 {
 		t.Errorf("WhereNotLike default: expected 5, got %d", count)
+	}
+}
+
+// TestPgInteg_WhereInExpression 验证 WhereIn/WhereNotIn 的 Expression 元素直接内嵌、
+// 不占 $N 占位符，混合普通绑定值正确执行。
+func TestPgInteg_WhereInExpression(t *testing.T) {
+	db := openPgTestDB(t)
+	setupPgUsersTable(t, db)
+
+	type row struct {
+		Name string `db:"name"`
+	}
+	var rows []row
+	err := db.Builder().Table("users").Select("name").
+		WhereIn("id", []any{1, NewExpression("2")}).
+		OrderBy("id", "ASC").
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 2 || rows[0].Name != "alice" || rows[1].Name != "bob" {
+		t.Errorf("WhereIn Expression 期望 [alice bob]，实际 %v", rows)
+	}
+
+	rows = nil
+	err = db.Builder().Table("users").Select("name").
+		WhereNotIn("id", []any{NewExpression("2"), 1}).
+		OrderBy("id", "ASC").
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 3 || rows[0].Name != "charlie" || rows[1].Name != "diana" || rows[2].Name != "eve" {
+		t.Errorf("WhereNotIn Expression 期望 [charlie diana eve]，实际 %v", rows)
 	}
 }

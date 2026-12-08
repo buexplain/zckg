@@ -82,8 +82,8 @@ zcdb 的可导出错误都是 `errors.New` 生成的**哨兵值**（`errors.go` 
 |---|---|---|---|
 | `ErrNotPointer` | `Cursor`/`CursorBy` 的 `dest` 不是指针；`ScanStruct` 的 `dest` 不是指针 | `Cursor`、`CursorBy`（裸返回）；`ScanStruct`/`ScanStructClose`/`Find`/`First`（`%w` 包装：`..., got %T`） | 游标侧裸返回，扫描侧包装 |
 | `ErrNotStruct` | `Cursor`/`CursorBy` 的 `dest` 是指针，但指向的不是结构体 | `Cursor`、`CursorBy` | 裸返回。非法 `dest` 在查询之前产出，不浪费一次数据库往返 |
-| `ErrCursorFieldNotFound` | `CursorBy` 在 `dest` 结构体中找不到 `cursorColumn` 对应字段（列映射、字段名、`table.column` 短名三种匹配都失败） | `CursorBy` | 裸返回 |
-| `ErrCursorFieldUnavailable` | `CursorBy` 的游标列字段不可用（如 nil 嵌入指针结构体） | `CursorBy` | 裸返回 |
+| `ErrCursorFieldNotFound` | `CursorBy` 在 `dest` 结构体中找不到 `cursorColumn` 对应字段（列映射、导出且未被 `db:"-"` 排除的顶层字段名、`table.column` 短名三种匹配都失败） | `CursorBy` | 裸返回 |
+| `ErrCursorFieldUnavailable` | `CursorBy` 的游标列字段不可用（如 nil 嵌入指针结构体，或反射值不可安全 `Interface()`） | `CursorBy` | 裸返回 |
 | `ErrCursorColumnNull` | `CursorBy` 扫描出的游标列值为 NULL | `CursorBy` | 裸返回。必须终止，否则 `游标列 > NULL` 恒假会无限重复同一批 |
 
 `CursorBy` 的 `chunkSize == 0` 时直接结束序列，不执行任何查询，也不产出错误。

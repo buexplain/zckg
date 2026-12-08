@@ -1,5 +1,5 @@
 // 本文件为 SQLite 集成测试——游标分批读取（Cursor/CursorBy，含 desc 倒序参数）。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_sqlite_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_sqlite_test.go。
 package zcdb
 
 import (
@@ -160,6 +160,7 @@ func TestSQLiteInteg_CursorBy_Break(t *testing.T) {
 	if count != 3 {
 		t.Errorf("expected 3 iterations, got %d", count)
 	}
+	assertCursorConnectionReleased(t, db, "users")
 }
 
 // TestSQLiteInteg_CursorBy_ConsumerPanicReleasesConnection 验证消费者 panic 时 defer 关闭批次连接，后续查询可继续执行。

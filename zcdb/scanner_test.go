@@ -628,6 +628,59 @@ func TestDiscard_Scan(t *testing.T) {
 	}
 }
 
+// TestNullSafeFieldScanByteSlices 验证 []byte 到数组与命名 byte 切片的转换：
+// 短数组返回 ErrScanConvert 且不修改目标字段；等长/超长数组按 Go 语义取前 N 个；
+// 命名 byte 元素 slice 逐元素转换，不依赖 reflect.Copy 的类型同一性。
+func TestNullSafeFieldScanByteSlices(t *testing.T) {
+	scanInto := func(dst any, src any) error {
+		t.Helper()
+		return (&nullSafeField{field: reflect.ValueOf(dst).Elem()}).Scan(src)
+	}
+
+	t.Run("short_array_keeps_field", func(t *testing.T) {
+		field := [2]byte{9, 9}
+		err := scanInto(&field, []byte{1})
+		if !errors.Is(err, ErrScanConvert) {
+			t.Fatalf("短 []byte→[2]byte 应报 ErrScanConvert，实际 %v", err)
+		}
+		if field != [2]byte{9, 9} {
+			t.Fatalf("失败后字段不应被部分修改，实际 %v", field)
+		}
+	})
+
+	t.Run("equal_array", func(t *testing.T) {
+		var field [2]byte
+		if err := scanInto(&field, []byte{1, 2}); err != nil {
+			t.Fatalf("等长 []byte→[2]byte error: %v", err)
+		}
+		if field != [2]byte{1, 2} {
+			t.Fatalf("等长数组 = %v, want [1 2]", field)
+		}
+	})
+
+	t.Run("long_array_takes_prefix", func(t *testing.T) {
+		var field [2]byte
+		if err := scanInto(&field, []byte{1, 2, 3}); err != nil {
+			t.Fatalf("超长 []byte→[2]byte error: %v", err)
+		}
+		if field != [2]byte{1, 2} {
+			t.Fatalf("超长数组应取前 2 个元素，实际 %v", field)
+		}
+	})
+
+	t.Run("named_byte_element_slice", func(t *testing.T) {
+		type Octet byte
+		type Octets []Octet
+		var field Octets
+		if err := scanInto(&field, []byte{4, 5}); err != nil {
+			t.Fatalf("[]byte→Octets error: %v", err)
+		}
+		if !reflect.DeepEqual(field, Octets{4, 5}) {
+			t.Fatalf("命名 byte 元素 slice = %#v, want %#v", field, Octets{4, 5})
+		}
+	})
+}
+
 // TestNullSafeFieldScanNamedTypes 锁定命名 string/bool/int 类型的扫描转换：
 // 转换值必须先 Convert 到目标类型再 Set，否则 reflect.Set 会 panic（fuzz 发现）。
 func TestNullSafeFieldScanNamedTypes(t *testing.T) {

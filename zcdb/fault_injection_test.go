@@ -427,6 +427,7 @@ func TestFaultInjection_RowsNext(t *testing.T) {
 		if !errors.Is(gotErr, errInjectedFault) || count != 1 {
 			t.Fatalf("cursor err=%v count=%d, want injected fault after 1 row", gotErr, count)
 		}
+		assertCursorConnectionReleased(t, dao, "fault_t")
 	})
 
 	t.Run("cursor_by", func(t *testing.T) {
@@ -447,6 +448,7 @@ func TestFaultInjection_RowsNext(t *testing.T) {
 		if !errors.Is(gotErr, errInjectedFault) || count != 1 {
 			t.Fatalf("cursorBy err=%v count=%d, want injected fault after 1 row", gotErr, count)
 		}
+		assertCursorConnectionReleased(t, dao, "fault_t")
 	})
 
 	t.Run("scan_all_rows", func(t *testing.T) {

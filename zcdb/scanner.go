@@ -233,9 +233,12 @@ func (n *nullSafeField) Scan(src any) error {
 			return nil
 		case reflect.Slice:
 			if targetType.Elem().Kind() == reflect.Uint8 {
-				// []byte → []byte 或 []byte → json.RawMessage（底层都是 []byte）
-				dst := reflect.MakeSlice(targetType, len(val.Bytes()), len(val.Bytes()))
-				reflect.Copy(dst, val)
+				// []byte → []byte、json.RawMessage 或命名 byte 元素 slice。
+				// 逐元素 SetUint，避免 reflect.Copy 要求元素类型完全相同而 panic。
+				dst := reflect.MakeSlice(targetType, val.Len(), val.Len())
+				for i := 0; i < val.Len(); i++ {
+					dst.Index(i).SetUint(val.Index(i).Uint())
+				}
 				setFinalValue(dst)
 				return nil
 			}
@@ -246,6 +249,22 @@ func (n *nullSafeField) Scan(src any) error {
 				return fmt.Errorf("%w: cannot unmarshal JSON to %v: %w", ErrScanConvert, targetType, err)
 			}
 			setFinalValue(dst.Elem())
+			return nil
+		case reflect.Array:
+			if targetType.Elem().Kind() != reflect.Uint8 {
+				return fmt.Errorf("%w: cannot convert byte slice to array %s", ErrScanConvert, targetType)
+			}
+			// 与 Go 的 slice→array 转换一致：长度不足报错，等长/超长取前 N 个。
+			// 显式检查长度，避免 reflect.Convert 在长度不足时 panic。
+			if val.Len() < targetType.Len() {
+				return fmt.Errorf("%w: cannot convert byte slice of length %d to array %s of length %d",
+					ErrScanConvert, val.Len(), targetType, targetType.Len())
+			}
+			dst := reflect.New(targetType).Elem()
+			for i := 0; i < targetType.Len(); i++ {
+				dst.Index(i).SetUint(val.Index(i).Uint())
+			}
+			setFinalValue(dst)
 			return nil
 		case reflect.Map:
 			// []byte → map[string]any（JSON 反序列化）

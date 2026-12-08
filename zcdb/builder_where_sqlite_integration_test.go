@@ -1,5 +1,5 @@
 // 本文件为 SQLite 集成测试——Where 系列条件构造。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_sqlite_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_sqlite_test.go。
 package zcdb
 
 import (
@@ -1359,5 +1359,35 @@ func TestSQLiteInteg_LikeCaseSensitiveExpression(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("GLOB 'abc' 应命中 1 行，实际 %d", count)
+	}
+}
+
+// TestSQLiteInteg_WhereInExpression 验证 WhereIn/WhereNotIn 的 Expression 元素直接内嵌、
+// 不占占位符，混合普通绑定值正确执行。
+func TestSQLiteInteg_WhereInExpression(t *testing.T) {
+	db := openSQLiteTestDB(t)
+	setupSQLiteUsersTable(t, db)
+
+	type row struct {
+		Name string `db:"name"`
+	}
+	var rows []row
+	err := db.Builder().Table("users").Select("name").
+		WhereIn("id", []any{1, NewExpression("2")}).
+		OrderBy("id", "ASC").
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 2 || rows[0].Name != "alice" || rows[1].Name != "bob" {
+		t.Errorf("WhereIn Expression 期望 [alice bob]，实际 %v", rows)
+	}
+
+	rows = nil
+	err = db.Builder().Table("users").Select("name").
+		WhereNotIn("id", []any{NewExpression("2"), 1}).
+		OrderBy("id", "ASC").
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 3 || rows[0].Name != "charlie" || rows[1].Name != "diana" || rows[2].Name != "eve" {
+		t.Errorf("WhereNotIn Expression 期望 [charlie diana eve]，实际 %v", rows)
 	}
 }

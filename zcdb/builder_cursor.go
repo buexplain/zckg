@@ -139,12 +139,17 @@ func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorC
 		}
 
 		// 查找游标列在结构体中的字段索引
-		fieldInfo := getScanFieldInfo(destElem.Type(), b.tagName())
+		tagName := b.tagName()
+		fieldInfo := getScanFieldInfo(destElem.Type(), tagName)
 		cursorIdx, hasCursorField := fieldInfo.columnIndex[toSnakeCase(cursorColumn)]
-		// 也尝试直接按字段名匹配
+		// 也尝试直接按字段名匹配；兜底同样必须遵守导出与 db:"-" 排除规则
 		if !hasCursorField {
 			for i := 0; i < destElem.NumField(); i++ {
-				if destElem.Type().Field(i).Name == cursorColumn {
+				field := destElem.Type().Field(i)
+				if !field.IsExported() || field.Tag.Get(tagName) == "-" {
+					continue
+				}
+				if field.Name == cursorColumn {
 					cursorIdx = []int{i}
 					hasCursorField = true
 					break
@@ -229,7 +234,7 @@ func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorC
 
 					// 提取游标列值：使用安全取值，避免 nil 嵌入指针 panic
 					cursorField, ok := fieldByIndexSafe(destElem, cursorIdx)
-					if !ok {
+					if !ok || !cursorField.CanInterface() {
 						return false, ErrCursorFieldUnavailable
 					}
 					cursorValue := cursorField.Interface()

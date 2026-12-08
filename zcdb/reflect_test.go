@@ -64,6 +64,132 @@ func TestParseStruct_DbTagSkip(t *testing.T) {
 	}
 }
 
+// TestParseStruct_AnonymousDbTagSkip 验证匿名嵌入字段自身的 db:"-" 会跳过整棵子树：
+// 值嵌入、指针嵌入和嵌套嵌入都不得把子字段带入映射，扫描与插入共用同一结果。
+func TestParseStruct_AnonymousDbTagSkip(t *testing.T) {
+	t.Run("value_embed", func(t *testing.T) {
+		type SecretValue struct {
+			Secret string `db:"secret"`
+		}
+		type User struct {
+			SecretValue `db:"-"`
+			Name        string `db:"name"`
+		}
+		typ := reflect.TypeOf(User{})
+		info := parseStruct(typ, "")
+		if len(info.Fields) != 1 || info.Fields[0].Column != "name" {
+			t.Fatalf("db:\"-\" 值嵌入应只保留 name，实际 %+v", info.Fields)
+		}
+		if _, ok := getScanFieldInfo(typ, "").columnIndex["secret"]; ok {
+			t.Fatal("扫描映射不应包含被排除的值嵌入字段 secret")
+		}
+		cols, rows, err := extractInsertData(User{SecretValue: SecretValue{Secret: "s"}, Name: "n"}, "")
+		if err != nil {
+			t.Fatalf("extractInsertData error: %v", err)
+		}
+		if !reflect.DeepEqual(cols, []string{"name"}) || !reflect.DeepEqual(rows, [][]any{{"n"}}) {
+			t.Fatalf("插入提取不应包含 secret，实际 cols=%v rows=%v", cols, rows)
+		}
+	})
+
+	t.Run("pointer_embed", func(t *testing.T) {
+		type SecretPtr struct {
+			Secret string `db:"secret"`
+		}
+		type User struct {
+			*SecretPtr `db:"-"`
+			Name       string `db:"name"`
+		}
+		typ := reflect.TypeOf(User{})
+		info := parseStruct(typ, "")
+		if len(info.Fields) != 1 || info.Fields[0].Column != "name" {
+			t.Fatalf("db:\"-\" 指针嵌入应只保留 name，实际 %+v", info.Fields)
+		}
+		if _, ok := getScanFieldInfo(typ, "").columnIndex["secret"]; ok {
+			t.Fatal("扫描映射不应包含被排除的指针嵌入字段 secret")
+		}
+		cols, rows, err := extractInsertData(User{SecretPtr: &SecretPtr{Secret: "s"}, Name: "n"}, "")
+		if err != nil {
+			t.Fatalf("extractInsertData error: %v", err)
+		}
+		if !reflect.DeepEqual(cols, []string{"name"}) || !reflect.DeepEqual(rows, [][]any{{"n"}}) {
+			t.Fatalf("插入提取不应包含 secret，实际 cols=%v rows=%v", cols, rows)
+		}
+	})
+
+	t.Run("nested_embed", func(t *testing.T) {
+		type HiddenBase struct {
+			Secret string `db:"secret"`
+		}
+		type Middle struct {
+			HiddenBase `db:"-"`
+			Visible    string `db:"visible"`
+		}
+		type User struct {
+			Middle
+			Name string `db:"name"`
+		}
+		info := parseStruct(reflect.TypeOf(User{}), "")
+		got := make(map[string][]int, len(info.Fields))
+		for _, f := range info.Fields {
+			got[f.Column] = f.Index
+		}
+		if _, ok := got["secret"]; ok {
+			t.Fatalf("嵌套 db:\"-\" 应跳过整棵子树，实际映射 %v", got)
+		}
+		if _, ok := got["visible"]; !ok {
+			t.Fatalf("同层正常嵌入字段 visible 应保留，实际 %v", got)
+		}
+		if _, ok := got["name"]; !ok {
+			t.Fatalf("外层字段 name 应保留，实际 %v", got)
+		}
+	})
+}
+
+// TestParseStruct_AnonymousNormalExpansion 作为 db:"-" 修复的正向对照：
+// 未排除的值嵌入与指针嵌入仍必须正常展开。
+func TestParseStruct_AnonymousNormalExpansion(t *testing.T) {
+	t.Run("value_embed", func(t *testing.T) {
+		type Base struct {
+			ID int `db:"id"`
+		}
+		type User struct {
+			Base
+			Name string `db:"name"`
+		}
+		info := parseStruct(reflect.TypeOf(User{}), "")
+		want := map[string][]int{"id": {0, 0}, "name": {1}}
+		if len(info.Fields) != len(want) {
+			t.Fatalf("expected %d fields, got %d: %+v", len(want), len(info.Fields), info.Fields)
+		}
+		for _, f := range info.Fields {
+			if exp, ok := want[f.Column]; !ok || !reflect.DeepEqual(f.Index, exp) {
+				t.Fatalf("column %q: want %v, got %v（全部字段: %+v）", f.Column, exp, f.Index, info.Fields)
+			}
+		}
+	})
+
+	t.Run("pointer_embed", func(t *testing.T) {
+		type BasePtr struct {
+			ID int `db:"id"`
+		}
+		type User struct {
+			*BasePtr
+			Name string `db:"name"`
+		}
+		info := parseStruct(reflect.TypeOf(User{}), "")
+		want := map[string][]int{"id": {0, 0}, "name": {1}}
+		if len(info.Fields) != len(want) {
+			t.Fatalf("expected %d fields, got %d: %+v", len(want), len(info.Fields), info.Fields)
+		}
+		for _, f := range info.Fields {
+			if exp, ok := want[f.Column]; !ok || !reflect.DeepEqual(f.Index, exp) {
+				t.Fatalf("column %q: want %v, got %v（全部字段: %+v）", f.Column, exp, f.Index, info.Fields)
+			}
+		}
+	})
+}
+
 // TestParseStruct_UnexportedFields 验证未导出字段被跳过。
 func TestParseStruct_UnexportedFields(t *testing.T) {
 	type User struct {

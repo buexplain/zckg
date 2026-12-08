@@ -8,16 +8,128 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+// assertCursorConnectionReleased 断言游标提前结束后连接已归还，且连接池仍可执行限时查询。
+// 仅看迭代次数无法发现 Rows.Close 缺失；Stats.InUse 与后续查询共同构成资源收尾 oracle。
+func assertCursorConnectionReleased(t *testing.T, dao *DBDao, table string) {
+	t.Helper()
+	if inUse := dao.Pool().PickWriteDB().Stats().InUse; inUse != 0 {
+		t.Errorf("游标结束后仍有 %d 个连接占用", inUse)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := dao.Builder().Table(table).Count(ctx); err != nil {
+		t.Errorf("游标结束后限时查询应成功，实际 err=%v", err)
+	}
+}
+
+// closeTestResource 显式检查测试资源关闭错误；清理阶段统一报告为测试失败。
+func closeTestResource(t testing.TB, label string, closeFn func() error) {
+	t.Helper()
+	if err := closeFn(); err != nil {
+		t.Errorf("关闭 %s 失败: %v", label, err)
+	}
+}
+
+// cleanupTestResource 注册带错误检查的资源清理。
+func cleanupTestResource(t *testing.T, label string, closeFn func() error) {
+	t.Helper()
+	t.Cleanup(func() { closeTestResource(t, label, closeFn) })
+}
+
+// tcpServiceAvailable 仅探测地址是否可建立 TCP 连接，用作集成测试环境门的独立 oracle。
+// 连接成功不代表认证/协议可用；后续 sql.Open/Ping/NewPool 失败必须作为真实错误上报。
+func tcpServiceAvailable(addr string, timeout time.Duration) error {
+	conn, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+// requireTCPService 仅在目标端口不可连接时跳过集成测试；端口可达后的错误由调用方 Fatal。
+func requireTCPService(t testing.TB, name, addr string) {
+	t.Helper()
+	if err := tcpServiceAvailable(addr, 2*time.Second); err != nil {
+		t.Skipf("%s unavailable at %s, skipping integration test: %v", name, addr, err)
+	}
+}
+
+// TestTCPServiceAvailable 验证环境门 oracle：监听中的地址可达，关闭监听后不可达。
+func TestTCPServiceAvailable(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	if err := tcpServiceAvailable(addr, time.Second); err != nil {
+		if closeErr := ln.Close(); closeErr != nil {
+			t.Errorf("cleanup listener: %v", closeErr)
+		}
+		t.Fatalf("监听中的地址应可达: %v", err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	if err := tcpServiceAvailable(addr, 200*time.Millisecond); err == nil {
+		t.Fatalf("关闭监听后地址不应可达: %s", addr)
+	}
+}
+
+// assertTransactionPanicRollback 验证用户表 id=1 的事务内更新成功后 panic：
+// panic 必须原样传播、UPDATE 必须成功且影响 1 行，回滚后字段必须精确恢复为 alice。
+// 调用方负责先创建 users 表并写入初始数据。
+func assertTransactionPanicRollback(t *testing.T, dao *DBDao) {
+	t.Helper()
+	const panicValue = "test panic in transaction"
+	var updateErr error
+	var affected int64
+	func() {
+		defer func() {
+			r := recover()
+			if r != panicValue {
+				t.Fatalf("事务 panic 未原样传播，recover=%v", r)
+			}
+			if updateErr != nil {
+				t.Fatalf("事务内 UPDATE 失败，无法验证回滚: %v", updateErr)
+			}
+			if affected != 1 {
+				t.Fatalf("事务内 UPDATE 应影响 1 行，实际 %d", affected)
+			}
+		}()
+		_ = dao.Transaction(context.Background(), func(ctx context.Context) error {
+			type updateData struct {
+				Name string `db:"name"`
+			}
+			affected, updateErr = dao.Builder().Table("users").Where("id", "=", 1).Update(ctx, updateData{Name: "should_rollback"})
+			panic(panicValue)
+		})
+	}()
+
+	type row struct {
+		Name string `db:"name"`
+	}
+	var r row
+	if err := dao.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r); err != nil {
+		t.Fatalf("回滚后查询失败: %v", err)
+	}
+	if r.Name != "alice" {
+		t.Fatalf("回滚后字段应精确恢复为 alice，实际 %q", r.Name)
+	}
+}
 
 var (
 	reMySQLExpectedCount = regexp.MustCompile(`expected (\d+) arguments`)
 	rePgRequiredCount    = regexp.MustCompile(`requires (\d+)`)
 	reSQLiteMissingArg   = regexp.MustCompile(`missing argument with index`)
+	reEngineSyntaxError  = regexp.MustCompile(`(?i)(sql syntax|syntax error|SQLSTATE 42601)`)
 )
 
 // dialectNameOf 返回 DAO 的方言名，供跨方言共享用例按方言取语料与期望值。
@@ -186,6 +298,9 @@ func assertEngineRejects(t *testing.T, dao *DBDao, dialect, sqlStr string) {
 	}
 	if reMySQLExpectedCount.MatchString(err.Error()) || rePgRequiredCount.MatchString(err.Error()) || reSQLiteMissingArg.MatchString(err.Error()) {
 		t.Fatalf("引擎的拒绝理由应是语法错误而非参数个数不符: sql=%s err=%v", sqlStr, err)
+	}
+	if !reEngineSyntaxError.MatchString(err.Error()) {
+		t.Fatalf("引擎拒绝理由应匹配方言语法错误，实际: sql=%s err=%v", sqlStr, err)
 	}
 }
 

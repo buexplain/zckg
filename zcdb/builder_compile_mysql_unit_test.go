@@ -69,16 +69,20 @@ func TestMySQLCompile_UpsertFallbackUsesInsertedColumn(t *testing.T) {
 }
 
 // TestMySQLCompile_InsertOrIgnoreMultiRowAndExpression 覆盖 MySQL 方言
-// CompileInsertOrIgnore 的多行分隔符与 Expression 内联分支。
+// CompileInsertOrIgnore 的多行分隔符与 Expression 内联分支，并锁定完整 SQL 与绑定参数。
 func TestMySQLCompile_InsertOrIgnoreMultiRowAndExpression(t *testing.T) {
-	rows := [][]any{
-		{int64(1), NewExpression("UPPER('a')")},
-		{int64(2), "b"},
+	type row struct {
+		ID   int64 `db:"id"`
+		Name any   `db:"name"`
 	}
-	my := NewMySQLGrammar()
-	if sql := my.CompileInsertOrIgnore(newTestBuilder(my, nil).Table("t"), []string{"id", "name"}, rows); sql == "" {
-		t.Fatal("MySQL CompileInsertOrIgnore 应产出 SQL")
+	rows := []row{
+		{ID: 1, Name: NewExpression("UPPER('a')")},
+		{ID: 2, Name: "b"},
 	}
+	sql, args, err := newTestBuilder(NewMySQLGrammar(), nil).Table("t").ToInsertOrIgnore(rows)
+	assertNoError(t, err)
+	assertSQL(t, "INSERT IGNORE INTO `t` (`id`, `name`) VALUES (?, UPPER('a')), (?, ?)", sql)
+	assertArgs(t, []any{int64(1), int64(2), "b"}, args)
 }
 
 // TestMySQLCompile_SQLComment 验证全部公开编译入口及包装分支的精确 SQL/参数、重复编译和直接 Grammar 边界。

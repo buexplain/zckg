@@ -1,5 +1,5 @@
 // 本文件为 PostgreSQL 集成测试——游标分批读取（Cursor/CursorBy，含 desc 倒序参数）。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_postgres_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_postgres_test.go。
 package zcdb
 
 import (
@@ -198,6 +198,7 @@ func TestPgInteg_CursorBy_Break(t *testing.T) {
 	if count != 3 {
 		t.Errorf("expected 3 iterations, got %d", count)
 	}
+	assertCursorConnectionReleased(t, db, "users")
 }
 
 // TestPgInteg_CursorBy_IgnoresOrderBy 验证 CursorBy 会忽略已设置的 ORDER BY。

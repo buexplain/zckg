@@ -89,7 +89,7 @@ func TestPool_AddSlaveDoesNotBlockPickReadDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open master failed: %v", err)
 	}
-	t.Cleanup(func() { _ = master.Close() })
+	cleanupTestResource(t, "master", master.Close)
 	pool := &Pool{
 		master:                master,
 		driverName:            "zcdb_test_blocking_ping_driver",
@@ -161,8 +161,11 @@ func TestPool_NewPoolConnectTimeout(t *testing.T) {
 	if err == nil {
 		t.Fatal("Ping 超时时 NewPool 应返回错误")
 	}
-	if elapsed > 5*time.Second {
-		t.Fatalf("NewPool 未在超时内返回（耗时 %v），主库 Ping 未受 ConnectTimeout 限时", elapsed)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("NewPool 错误应保留 context.DeadlineExceeded，实际 %v", err)
+	}
+	if elapsed < 50*time.Millisecond || elapsed > 800*time.Millisecond {
+		t.Fatalf("NewPool 耗时 %v 不在 100ms 配置的合理窗口 [50ms,800ms] 内", elapsed)
 	}
 }
 
@@ -178,7 +181,7 @@ func TestPool_AddSlaveConnectTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open master failed: %v", err)
 	}
-	t.Cleanup(func() { _ = master.Close() })
+	cleanupTestResource(t, "master", master.Close)
 	pool := &Pool{
 		master:                master,
 		driverName:            "zcdb_test_blocking_ping_driver",
@@ -196,8 +199,11 @@ func TestPool_AddSlaveConnectTimeout(t *testing.T) {
 	if err == nil {
 		t.Fatal("Ping 超时时 AddSlave 应返回错误")
 	}
-	if elapsed > 5*time.Second {
-		t.Fatalf("AddSlave 未在超时内返回（耗时 %v），从库 Ping 未受限", elapsed)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("AddSlave 错误应保留 context.DeadlineExceeded，实际 %v", err)
+	}
+	if elapsed < 50*time.Millisecond || elapsed > 800*time.Millisecond {
+		t.Fatalf("AddSlave 耗时 %v 不在 100ms 配置的合理窗口 [50ms,800ms] 内", elapsed)
 	}
 	if got := pool.PickReadDB(); got != pool.master {
 		t.Errorf("超时失败后无从库，PickReadDB 应回退主库")
@@ -254,7 +260,7 @@ func TestPool_AddSlaveCloseRace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open master failed: %v", err)
 	}
-	t.Cleanup(func() { _ = master.Close() })
+	cleanupTestResource(t, "master", master.Close)
 	pool := &Pool{
 		master:                master,
 		driverName:            "zcdb_test_blocking_ping_driver",
@@ -306,7 +312,7 @@ func TestPool_AddSlaveUnknownDriver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open master failed: %v", err)
 	}
-	t.Cleanup(func() { _ = master.Close() })
+	cleanupTestResource(t, "master", master.Close)
 
 	pool := &Pool{
 		master:     master,
@@ -444,7 +450,7 @@ func TestPool_ErrorSentinels(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open master failed: %v", err)
 		}
-		t.Cleanup(func() { _ = master.Close() })
+		cleanupTestResource(t, "master", master.Close)
 		pool := &Pool{
 			master:                master,
 			driverName:            "zcdb_test_ping_fail_driver",

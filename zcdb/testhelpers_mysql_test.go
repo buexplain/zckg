@@ -23,9 +23,10 @@ const mysqlTestDatabaseDSN = "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?char
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func openMySQLCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *DBDao {
 	t.Helper()
+	requireMySQLAvailable(t)
 	probe, err := NewPool(PoolConfig{DriverName: "mysql", DSN: mysqlTestMasterDSN})
 	if err != nil {
-		t.Skipf("mysql unavailable: %v", err)
+		t.Fatalf("open mysql probe after reachability check: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := probe.Close(); err != nil {
@@ -52,19 +53,20 @@ func openMySQLCommentDAO(t testing.TB, comment string, callback SlowSQLCallback)
 	return dao
 }
 
-// requireMySQLAvailable 探测 MySQL 主库是否可达：不可达时跳过测试（门控），
-// 保证无数据库环境下 go test ./... 不误报。
-func requireMySQLAvailable(t *testing.T) {
+// requireMySQLAvailable 仅把 TCP 不可达视为环境缺失并跳过；
+// 端口可达后的 sql.Open/Ping 失败说明驱动、DSN、认证或服务异常，必须 Fatal。
+func requireMySQLAvailable(t testing.TB) {
 	t.Helper()
+	requireTCPService(t, "mysql", "127.0.0.1:3306")
 	db, err := sql.Open("mysql", mysqlTestMasterDSN)
 	if err != nil {
-		t.Skipf("mysql unavailable, skipping integration test: %v", err)
+		t.Fatalf("open mysql probe after reachability check: %v", err)
 	}
-	defer func() { _ = db.Close() }()
+	defer closeTestResource(t, "mysql probe DB", db.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
-		t.Skipf("mysql unavailable, skipping integration test: %v", err)
+		t.Fatalf("mysql reachable but ping failed: %v", err)
 	}
 }
 
@@ -72,13 +74,13 @@ func requireMySQLAvailable(t *testing.T) {
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func openMySQLTestDB(t *testing.T) *DBDao {
 	t.Helper()
+	requireMySQLAvailable(t)
 	bootstrap, err := NewPool(PoolConfig{
 		DriverName: "mysql",
 		DSN:        mysqlTestMasterDSN,
 	})
 	if err != nil {
-		// 门控：MySQL 不可达时跳过而非失败，保证无数据库环境下 go test 不误报
-		t.Skipf("mysql unavailable, skipping integration test: %v", err)
+		t.Fatalf("failed to open mysql bootstrap after successful probe: %v", err)
 	}
 	if _, err := bootstrap.PickWriteDB().ExecContext(context.Background(), "CREATE DATABASE IF NOT EXISTS `zckg_test_integ` DEFAULT CHARACTER SET utf8mb4"); err != nil {
 		if closeErr := bootstrap.Close(); closeErr != nil {

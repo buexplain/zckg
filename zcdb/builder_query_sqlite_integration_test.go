@@ -1,5 +1,5 @@
 // 本文件为 SQLite 集成测试——查询执行（First/Find/Paginate/Count/聚合/Value 等）。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_sqlite_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_sqlite_test.go。
 package zcdb
 
 import (
@@ -721,5 +721,32 @@ func TestSQLiteInteg_PaginateCompileFailure(t *testing.T) {
 	_, err := db.Builder().Table("users").Select("name").LockForUpdate().Paginate(context.Background(), &rows)
 	if !errors.Is(err, ErrSQLiteLockNotSupported) {
 		t.Fatalf("数据 SQL 编译失败应报 ErrSQLiteLockNotSupported，实际 %v", err)
+	}
+}
+
+// TestSQLiteInteg_ExistsStateRestore 验证 Exists 编译期临时改动在返回后完整恢复，
+// 同一 Builder 复用仍按原 Select/Limit/OrderBy 查询。
+func TestSQLiteInteg_ExistsStateRestore(t *testing.T) {
+	db := openSQLiteTestDB(t)
+	setupSQLiteUsersTable(t, db)
+
+	b := db.Builder().Table("users").Select("name").OrderBy("id", "ASC").Limit(2)
+	exists, err := b.Exists(context.Background())
+	if err != nil {
+		t.Fatalf("Exists error: %v", err)
+	}
+	if !exists {
+		t.Fatal("expected exists=true")
+	}
+
+	type row struct {
+		Name string `db:"name"`
+	}
+	var rows []row
+	if err := b.Find(context.Background(), &rows); err != nil {
+		t.Fatalf("Find after Exists error: %v", err)
+	}
+	if len(rows) != 2 || rows[0].Name != "alice" || rows[1].Name != "bob" {
+		t.Errorf("状态未恢复：期望 [alice bob]，实际 %v", rows)
 	}
 }

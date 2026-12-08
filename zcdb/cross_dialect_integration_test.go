@@ -1080,14 +1080,14 @@ func crossDialectTestPluckScanErrors(t *testing.T, dao *DBDao) {
 
 	// Pluck：文本列 'abc' 扫描进 int64 失败
 	var ids []int64
-	if err := dao.Builder().Table("cross_dialect_scan").Pluck(ctx, &ids, "name"); err == nil {
-		t.Fatal("Pluck 扫描文本列到 int64 应报错")
+	if err := dao.Builder().Table("cross_dialect_scan").Pluck(ctx, &ids, "name"); !errors.Is(err, ErrScanConvert) {
+		t.Fatalf("Pluck 扫描文本列到 int64 应报 ErrScanConvert，实际 %v", err)
 	}
 
 	// PluckMap：键列类型不匹配（文本列 'abc' 扫描进 int64 键）
 	m := map[int64]int64{}
-	if err := dao.Builder().Table("cross_dialect_scan").PluckMap(ctx, &m, "name", "id"); err == nil {
-		t.Fatal("PluckMap 扫描文本列到 int64 键应报错")
+	if err := dao.Builder().Table("cross_dialect_scan").PluckMap(ctx, &m, "name", "id"); !errors.Is(err, ErrScanConvert) {
+		t.Fatalf("PluckMap 扫描文本列到 int64 键应报 ErrScanConvert，实际 %v", err)
 	}
 
 	// KeyBy：结构体字段类型与列类型不匹配
@@ -1095,8 +1095,8 @@ func crossDialectTestPluckScanErrors(t *testing.T, dao *DBDao) {
 		Name int64 `db:"name"`
 	}
 	kb := map[int64]badKeyBy{}
-	if err := dao.Builder().Table("cross_dialect_scan").KeyBy(ctx, &kb, "id"); err == nil {
-		t.Fatal("KeyBy 扫描文本列到 int64 应报错")
+	if err := dao.Builder().Table("cross_dialect_scan").KeyBy(ctx, &kb, "id"); !errors.Is(err, ErrScanConvert) {
+		t.Fatalf("KeyBy 扫描文本列到 int64 应报 ErrScanConvert，实际 %v", err)
 	}
 }
 
@@ -1151,44 +1151,97 @@ func crossDialectTestCursorScanErrors(t *testing.T, dao *DBDao) {
 	for err := range dao.Builder().Table("cross_dialect_scan").OrderBy("id", "ASC").Cursor(ctx, &r) {
 		got = err
 	}
-	if got == nil {
-		t.Fatal("Cursor 扫描类型不匹配应报错")
+	if !errors.Is(got, ErrScanConvert) {
+		t.Fatalf("Cursor 扫描类型不匹配应报 ErrScanConvert，实际 %v", got)
 	}
 
 	got = nil
 	for err := range dao.Builder().Table("cross_dialect_scan").CursorBy(ctx, &r, 10, "id") {
 		got = err
 	}
-	if got == nil {
-		t.Fatal("CursorBy 扫描类型不匹配应报错")
+	if !errors.Is(got, ErrScanConvert) {
+		t.Fatalf("CursorBy 扫描类型不匹配应报 ErrScanConvert，实际 %v", got)
 	}
 }
 
-// crossDialectTestCursorByFieldNameFallback 覆盖 CursorBy 游标列按字段名兜底匹配的分支：
-// db 标签映射查不到时，退化为结构体字段名精确匹配。
+// crossDialectTestCursorByFieldNameFallback 覆盖 CursorBy 游标列按字段名兜底的匹配与安全边界：
+// 导出且未被 db:"-" 排除的字段仍可兜底；未导出或 db:"-" 字段必须在执行查询前返回
+// ErrCursorFieldNotFound，不能 panic 或用零值游标反复读取同一批。
 func crossDialectTestCursorByFieldNameFallback(t *testing.T, dao *DBDao) {
-	ctx := context.Background()
 	crossDialectSetupScanTable(t, dao)
 
-	// RowID 的 db 标签为 id：toSnakeCase("RowID")="row_id" 查不到，
-	// 字段名兜底匹配成功；但 SQL 中 "RowID" 不是真实列名，查询应报驱动错误
-	// （而非 ErrCursorFieldNotFound）
-	type fbRow struct {
-		RowID int64 `db:"id"`
-	}
-	var r fbRow
-	var got error
-	count := 0
-	for err := range dao.Builder().Table("cross_dialect_scan").CursorBy(ctx, &r, 10, "RowID") {
-		got = err
-		count++
-	}
-	if count == 0 {
-		t.Fatal("字段名兜底匹配后应继续执行查询")
-	}
-	if errors.Is(got, ErrCursorFieldNotFound) {
-		t.Fatalf("字段名兜底匹配不应再报 ErrCursorFieldNotFound: %v", got)
-	}
+	t.Run("exported_fallback", func(t *testing.T) {
+		// RowID 的 db 标签为 id：toSnakeCase("RowID")="row_id" 查不到，
+		// 字段名兜底匹配成功。SQLite 的 "RowID" 是 rowid 别名，查询成功；
+		// MySQL/PostgreSQL 没有该列，必须报各自方言的缺列错误。
+		type fbRow struct {
+			RowID int64 `db:"id"`
+		}
+		var r fbRow
+		var got error
+		count := 0
+		for err := range dao.Builder().Table("cross_dialect_scan").CursorBy(context.Background(), &r, 10, "RowID") {
+			got = err
+			count++
+		}
+		if count == 0 {
+			t.Fatal("字段名兜底匹配后应继续执行查询")
+		}
+		if errors.Is(got, ErrCursorFieldNotFound) {
+			t.Fatalf("导出字段的兜底匹配不应报 ErrCursorFieldNotFound: %v", got)
+		}
+		var wantSubstring string
+		switch dialectNameOf(t, dao) {
+		case "SQLite":
+			if got != nil {
+				t.Fatalf("SQLite 的 RowID 查询应成功，实际 %v", got)
+			}
+			return
+		case "MySQL":
+			wantSubstring = "unknown column"
+		case "PostgreSQL":
+			wantSubstring = "does not exist"
+		default:
+			t.Fatalf("未覆盖的方言: %s", dialectNameOf(t, dao))
+		}
+		if got == nil || !strings.Contains(strings.ToLower(got.Error()), wantSubstring) {
+			t.Fatalf("字段名兜底错误应包含 %q，实际 %v", wantSubstring, got)
+		}
+	})
+
+	t.Run("unexported_rejected", func(t *testing.T) {
+		type hiddenRow struct {
+			id   int64  `db:"id"`
+			Name string `db:"name"`
+		}
+		var r hiddenRow
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var got error
+		for err := range dao.Builder().Table("cross_dialect_scan").CursorBy(ctx, &r, 10, "id") {
+			got = err
+		}
+		if !errors.Is(got, ErrCursorFieldNotFound) {
+			t.Fatalf("未导出字段作为游标应报 ErrCursorFieldNotFound，实际 %v", got)
+		}
+	})
+
+	t.Run("db_tag_skipped_rejected", func(t *testing.T) {
+		type skippedRow struct {
+			ID   int64  `db:"-"`
+			Name string `db:"name"`
+		}
+		var r skippedRow
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var got error
+		for err := range dao.Builder().Table("cross_dialect_scan").CursorBy(ctx, &r, 10, "ID") {
+			got = err
+		}
+		if !errors.Is(got, ErrCursorFieldNotFound) {
+			t.Fatalf("db:\"-\" 字段作为游标应报 ErrCursorFieldNotFound，实际 %v", got)
+		}
+	})
 }
 
 // crossDialectTestCursorByOrGrouping 锁定 DOC-08：CursorBy 追加游标条件前必须把顶层 OR 整体括号化。

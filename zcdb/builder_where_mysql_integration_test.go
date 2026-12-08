@@ -1,5 +1,5 @@
 // 本文件为 MySQL 集成测试——Where 系列条件构造。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_mysql_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_mysql_test.go。
 package zcdb
 
 import (
@@ -1296,5 +1296,37 @@ func TestMySQLInteg_NewApi_WhereExistsBuilder(t *testing.T) {
 	assertNoError(t, err)
 	if count != 2 { // eve(id=5) + charlie（无 > 100 订单）
 		t.Errorf("OrWhereNotExists: expected 2, got %d", count)
+	}
+}
+
+// TestMySQLInteg_WhereInExpression 验证 WhereIn/WhereNotIn 的 Expression 元素直接内嵌、
+// 不占占位符，混合普通绑定值正确执行。
+func TestMySQLInteg_WhereInExpression(t *testing.T) {
+	db := openMySQLTestDB(t)
+	setupMySQLUsersTable(t, db)
+
+	type row struct {
+		Name string `db:"name"`
+	}
+	// id IN (?, 2) → args [1]：命中的是 alice(id=1) 与 bob(id=2)
+	var rows []row
+	err := db.Builder().Table("users").Select("name").
+		WhereIn("id", []any{1, NewExpression("2")}).
+		OrderBy("id", "ASC").
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 2 || rows[0].Name != "alice" || rows[1].Name != "bob" {
+		t.Errorf("WhereIn Expression 期望 [alice bob]，实际 %v", rows)
+	}
+
+	// NOT IN (parent_id, ?) → args [1]：排除 id 2 与 id 1 → charlie/diana/eve
+	rows = nil
+	err = db.Builder().Table("users").Select("name").
+		WhereNotIn("id", []any{NewExpression("2"), 1}).
+		OrderBy("id", "ASC").
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 3 || rows[0].Name != "charlie" || rows[1].Name != "diana" || rows[2].Name != "eve" {
+		t.Errorf("WhereNotIn Expression 期望 [charlie diana eve]，实际 %v", rows)
 	}
 }

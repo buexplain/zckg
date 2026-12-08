@@ -2,7 +2,7 @@
 // 以统一 subtests 表运行 cross_dialect_integration_test.go 的共享用例。
 // 原 MySQL 方言特有分支（UPDATE/DELETE 带 ORDER BY raw、Pool.Ping 从库失联、
 // Upsert 空 updateColumns 退化）已按功能归位至 builder_exec_mysql_integration_test.go
-// 与 builder_mysql_integration_test.go。
+// 与 testhelpers_mysql_test.go。
 package zcdb
 
 import (

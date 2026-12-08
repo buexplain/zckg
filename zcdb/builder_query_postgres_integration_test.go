@@ -1,5 +1,5 @@
 // 本文件为 PostgreSQL 集成测试——查询执行（First/Find/Paginate/Count/聚合/Value 等）。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_postgres_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_postgres_test.go。
 package zcdb
 
 import (
@@ -642,5 +642,32 @@ func TestPgInteg_PaginateCompileFailure(t *testing.T) {
 		Paginate(context.Background(), &rows)
 	if !errors.Is(err, ErrPgUnionLockNotSupported) {
 		t.Fatalf("数据 SQL 编译失败应报 ErrPgUnionLockNotSupported，实际 %v", err)
+	}
+}
+
+// TestPgInteg_ExistsStateRestore 验证 Exists 编译期临时改动在返回后完整恢复，
+// 同一 Builder 复用仍按原 Select/Limit/OrderBy 查询。
+func TestPgInteg_ExistsStateRestore(t *testing.T) {
+	db := openPgTestDB(t)
+	setupPgUsersTable(t, db)
+
+	b := db.Builder().Table("users").Select("name").OrderBy("id", "ASC").Limit(2)
+	exists, err := b.Exists(context.Background())
+	if err != nil {
+		t.Fatalf("Exists error: %v", err)
+	}
+	if !exists {
+		t.Fatal("expected exists=true")
+	}
+
+	type row struct {
+		Name string `db:"name"`
+	}
+	var rows []row
+	if err := b.Find(context.Background(), &rows); err != nil {
+		t.Fatalf("Find after Exists error: %v", err)
+	}
+	if len(rows) != 2 || rows[0].Name != "alice" || rows[1].Name != "bob" {
+		t.Errorf("状态未恢复：期望 [alice bob]，实际 %v", rows)
 	}
 }

@@ -1,5 +1,5 @@
 // 本文件为 PostgreSQL 集成测试——GroupBy/Having 分组与分组过滤。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_postgres_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_postgres_test.go。
 package zcdb
 
 import (
@@ -357,5 +357,34 @@ func TestPgInteg_NewApi_GroupByRaw(t *testing.T) {
 	assertNoError(t, err)
 	if len(rows) != 2 { // u1=170、u4=150
 		t.Errorf("GroupByRaw+HavingNested: expected 2 groups, got %+v", rows)
+	}
+}
+
+// TestPgInteg_HavingNull 验证 Having 传 nil 的 IS NULL / IS NOT NULL 语义真实执行。
+func TestPgInteg_HavingNull(t *testing.T) {
+	db := openPgTestDB(t)
+	setupPgUsersTable(t, db)
+
+	type row struct {
+		Age *int `db:"age"`
+	}
+	var rows []row
+	err := db.Builder().Table("users").Select("age").
+		GroupBy("age").
+		Having("age", "=", nil).
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 1 || rows[0].Age != nil {
+		t.Errorf("Having = nil 期望 1 个 NULL 组，实际 %v", rows)
+	}
+
+	rows = nil
+	err = db.Builder().Table("users").Select("age").
+		GroupBy("age").
+		Having("age", "!=", nil).
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 4 {
+		t.Errorf("Having != nil 期望 4 个非 NULL 组，实际 %d", len(rows))
 	}
 }

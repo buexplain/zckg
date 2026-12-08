@@ -98,6 +98,12 @@ func collectStructFields(t reflect.Type, tagName string) []structField {
 			copy(index, cur.index)
 			index[len(cur.index)] = i
 
+			// 标签排除优先于匿名展开：db:"-" 跳过整个嵌入子树
+			tag := field.Tag.Get(tagName)
+			if tag == "-" {
+				continue
+			}
+
 			// 处理嵌入结构体（匿名字段，支持值类型与指针类型）：
 			// 不立即递归，而是入队待下一层处理，保证外层字段优先
 			if field.Anonymous {
@@ -113,12 +119,6 @@ func collectStructFields(t reflect.Type, tagName string) []structField {
 					queue = append(queue, pending{typ: embeddedType, index: index})
 					continue
 				}
-			}
-
-			// 解析列映射标签
-			tag := field.Tag.Get(tagName)
-			if tag == "-" {
-				continue
 			}
 
 			column := tag

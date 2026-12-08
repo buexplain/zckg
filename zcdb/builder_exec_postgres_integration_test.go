@@ -1,5 +1,5 @@
 // 本文件为 PostgreSQL 集成测试——写操作执行（Insert/Update/Delete/Upsert/Truncate 等）。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_postgres_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_postgres_test.go。
 package zcdb
 
 import (

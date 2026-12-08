@@ -65,7 +65,7 @@ Truncate(ctx context.Context) error
 
 插入族与 `Update` 共用同一套结构体展开规则（`extractInsertData`/`extractUpdateData`）：
 
-- 列名通过结构体标签映射；默认标签是 `db`，可由 `NewDBDao` 第四参数改成其它标签名。无标签的字段名转 snake_case，标签值为 `-` 的字段跳过。
+- 列名通过结构体标签映射；默认标签是 `db`，可由 `NewDBDao` 第四参数改成其它标签名。无标签的字段名转 snake_case，标签值为 `-` 的字段跳过（匿名嵌入字段为 `-` 时跳过整棵嵌入子树）。
 - **`any`（`interface{}`）类型字段**：值为 nil 时该列跳过；非 nil 时取实际值。
 - **指针类型字段**（`*string`、`*int` 等）：nil 时该列跳过；非 nil 时自动解引用为具体值。
 - **其它类型字段**：即使值是零值也参与写入（`Id: 0` 也会进列），不会因为零值被跳过。需要「不写」时改用指针或 `any` 并置 nil。

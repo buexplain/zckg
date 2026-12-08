@@ -101,16 +101,20 @@ func TestSQLiteCompile_InsertUsingColumnMismatch(t *testing.T) {
 }
 
 // TestSQLiteCompile_InsertOrIgnoreMultiRowAndExpression 覆盖 SQLite 方言
-// CompileInsertOrIgnore 的多行分隔符与 Expression 内联分支。
+// CompileInsertOrIgnore 的多行分隔符与 Expression 内联分支，并锁定完整 SQL 与绑定参数。
 func TestSQLiteCompile_InsertOrIgnoreMultiRowAndExpression(t *testing.T) {
-	rows := [][]any{
-		{int64(1), NewExpression("UPPER('a')")},
-		{int64(2), "b"},
+	type row struct {
+		ID   int64 `db:"id"`
+		Name any   `db:"name"`
 	}
-	li := NewSQLiteGrammar()
-	if sql := li.CompileInsertOrIgnore(newTestBuilder(li, nil).Table("t"), []string{"id", "name"}, rows); sql == "" {
-		t.Fatal("SQLite CompileInsertOrIgnore 应产出 SQL")
+	rows := []row{
+		{ID: 1, Name: NewExpression("UPPER('a')")},
+		{ID: 2, Name: "b"},
 	}
+	sql, args, err := newTestBuilder(NewSQLiteGrammar(), nil).Table("t").ToInsertOrIgnore(rows)
+	assertNoError(t, err)
+	assertSQL(t, `INSERT OR IGNORE INTO "t" ("id", "name") VALUES (?, UPPER('a')), (?, ?)`, sql)
+	assertArgs(t, []any{int64(1), int64(2), "b"}, args)
 }
 
 // TestSQLiteCompile_SQLComment 验证全部公开编译入口、包装分支、JOIN/SET 参数顺序和 Grammar 不追加注释。

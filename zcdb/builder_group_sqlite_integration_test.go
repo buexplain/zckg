@@ -1,5 +1,5 @@
 // 本文件为 SQLite 集成测试——GroupBy/Having 分组与分组过滤。
-// 测试需真实数据库连接，连接与建表 helper 见 builder_sqlite_integration_test.go。
+// 测试需真实数据库连接，连接与建表 helper 见 testhelpers_sqlite_test.go。
 package zcdb
 
 import (
@@ -461,5 +461,34 @@ func TestSQLiteInteg_NewApi_HavingNull(t *testing.T) {
 	assertNoError(t, err)
 	if len(rows) != 0 {
 		t.Errorf("HavingNull: expected 0 groups, got %d", len(rows))
+	}
+}
+
+// TestSQLiteInteg_HavingNull 验证 Having 传 nil 的 IS NULL / IS NOT NULL 语义真实执行。
+func TestSQLiteInteg_HavingNull(t *testing.T) {
+	db := openSQLiteTestDB(t)
+	setupSQLiteUsersTable(t, db)
+
+	type row struct {
+		Age *int `db:"age"`
+	}
+	var rows []row
+	err := db.Builder().Table("users").Select("age").
+		GroupBy("age").
+		Having("age", "=", nil).
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 1 || rows[0].Age != nil {
+		t.Errorf("Having = nil 期望 1 个 NULL 组，实际 %v", rows)
+	}
+
+	rows = nil
+	err = db.Builder().Table("users").Select("age").
+		GroupBy("age").
+		Having("age", "!=", nil).
+		Find(context.Background(), &rows)
+	assertNoError(t, err)
+	if len(rows) != 4 {
+		t.Errorf("Having != nil 期望 4 个非 NULL 组，实际 %d", len(rows))
 	}
 }
