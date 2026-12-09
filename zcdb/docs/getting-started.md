@@ -187,7 +187,7 @@ func main() {
 
 ### 第 1 步：创建连接池与 DAO
 
-`zcdb.NewPool` 接收 `zcdb.PoolConfig`，内部依次执行 `sql.Open → 设置池参数 → Ping`，主库 Ping 失败直接返回错误（`ErrPoolConnect`，底层驱动错误仍可用 `errors.Is` 匹配）。`DriverName` 与 `DSN` 必填。
+`zcdb.NewPool(ctx, zcdb.PoolConfig)` 接收 `ctx` 与 `zcdb.PoolConfig`，内部依次执行 `sql.Open → 设置池参数 → Ping`，主库 Ping 失败直接返回错误（`ErrPoolConnect`，底层驱动错误仍可用 `errors.Is` 匹配）。`DriverName` 与 `DSN` 必填，`ctx` 必须非 nil。`ConnectTimeout` 只是单次 Ping 的上限、与 `ctx` 取交集，**不是整个建池过程的总超时**——语义详见 [执行层：连接路由](concepts/execution-routing.md)。
 
 `zcdb.NewDBDao(pool, dialect, onSQL, tagName, comment)` 是五参数接口：
 

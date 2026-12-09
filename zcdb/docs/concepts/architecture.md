@@ -25,7 +25,7 @@ Builder ──状态──► Grammar ──SQL──► DBDao ──连接─�
 2. **链式构造**：`Table` 写 `table` 字段，`Where` 追加 `WhereClause`，方法都返回同一个 `*Builder`。这一步不生成任何 SQL。
 3. **终端方法进入编译**：`First` 检查 `limit == 1`；不是则 `Clone()` 出一份副本并把副本的 `limit` 设为 1，避免污染调用方的 Builder。随后副本执行 `ToSelect()`。
 4. **编译**：`ToSelect` 依次做：检查累积错误 `b.err` → 检查数据源（`table`/`tableSub`）→ 环检测 → 锁/UNION 组合校验 → 调 `grammar.CompileSelect` → 收集绑定参数 → `appendSQLComment` 追加 DAO 注释。返回 `(sqlStr, args, nil)`。
-5. **路由**：`First` 调 `b.query(ctx, sqlStr, args...)`。`query` 判断：`lockClause != ""` 或 `usePrimary` → 走 `QueryPrimary`；否则走 `Query`。`DBDao.Query` 再检查 `ctx` 里是否有本 Pool 的事务：有则用 `*sql.Tx`，否则 `pool.PickReadDB()` 选从库（无则主库）。
+5. **路由**：`First` 调 `b.query(ctx, sqlStr, args...)`。`query` 判断：`lockClause != ""` 或 `usePrimary` → 走 `QueryPrimary`；否则走 `Query`。`DBDao.Query` 再检查 `ctx` 里是否有本 Pool 的事务：有则用 `*sql.Tx`，否则 `pool.PickReadDB(ctx)` 选从库（无则主库），ctx 原样透传给 `SlaveStrategy.Pick`。
 6. **执行**：`database/sql` 执行 SQL；DAO 的慢 SQL 回调在语句返回后触发，回调 panic 被 `recover` 隔离。
 7. **扫描**：`rows` 交给 `ScanStructClose`：读取列名 → 用 `(结构体类型, 标签名)` 查字段映射缓存 → 逐行把列值写入字段（未匹配列丢弃、NULL 置零值、必要时做类型转换）→ 关闭 rows。
 
