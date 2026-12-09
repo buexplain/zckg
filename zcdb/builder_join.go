@@ -13,22 +13,7 @@ package zcdb
 //	    Join("orders", "users.id", "=", "orders.user_id").ToSelect()
 //	// SQL: SELECT `users`.`name`, `orders`.`amount` FROM `users` INNER JOIN `orders` ON `users`.`id` = `orders`.`user_id`
 func (b *Builder) Join(table, first, op, second string) *Builder {
-	if err := validateOperator(op); err != nil {
-		b.err = err
-		return b
-	}
-	b.joins = append(b.joins, JoinClause{
-		Type:  JoinTypeInner,
-		Table: table,
-		Conditions: []JoinCondition{{
-			Type:     "column",
-			First:    first,
-			Operator: op,
-			Second:   second,
-			Boolean:  "AND",
-		}},
-	})
-	return b
+	return b.addJoinBasic(JoinTypeInner, table, first, op, second)
 }
 
 // LeftJoin 添加一个 LEFT JOIN（单条件简写），主表行在右表无匹配时仍保留。
@@ -37,22 +22,7 @@ func (b *Builder) Join(table, first, op, second string) *Builder {
 //	    LeftJoin("orders", "users.id", "=", "orders.user_id").ToSelect()
 //	// SQL: SELECT `users`.`name`, `orders`.`amount` FROM `users` LEFT JOIN `orders` ON `users`.`id` = `orders`.`user_id`
 func (b *Builder) LeftJoin(table, first, op, second string) *Builder {
-	if err := validateOperator(op); err != nil {
-		b.err = err
-		return b
-	}
-	b.joins = append(b.joins, JoinClause{
-		Type:  JoinTypeLeft,
-		Table: table,
-		Conditions: []JoinCondition{{
-			Type:     "column",
-			First:    first,
-			Operator: op,
-			Second:   second,
-			Boolean:  "AND",
-		}},
-	})
-	return b
+	return b.addJoinBasic(JoinTypeLeft, table, first, op, second)
 }
 
 // RightJoin 添加一个 RIGHT JOIN（单条件简写），右表行在左表无匹配时仍保留。
@@ -62,22 +32,7 @@ func (b *Builder) LeftJoin(table, first, op, second string) *Builder {
 //	    RightJoin("orders", "users.id", "=", "orders.user_id").ToSelect()
 //	// SQL: SELECT `users`.`name`, `orders`.`amount` FROM `users` RIGHT JOIN `orders` ON `users`.`id` = `orders`.`user_id`
 func (b *Builder) RightJoin(table, first, op, second string) *Builder {
-	if err := validateOperator(op); err != nil {
-		b.err = err
-		return b
-	}
-	b.joins = append(b.joins, JoinClause{
-		Type:  JoinTypeRight,
-		Table: table,
-		Conditions: []JoinCondition{{
-			Type:     "column",
-			First:    first,
-			Operator: op,
-			Second:   second,
-			Boolean:  "AND",
-		}},
-	})
-	return b
+	return b.addJoinBasic(JoinTypeRight, table, first, op, second)
 }
 
 // CrossJoin 添加一个无条件 CROSS JOIN（笛卡尔积），无 ON 条件、无绑定参数。
@@ -102,12 +57,16 @@ func (b *Builder) CrossJoin(table string) *Builder {
 //	// MySQL SQL: SELECT * FROM `users` CROSS JOIN `colors` ON `colors`.`id` = `users`.`id`
 //	// PG SQL:    SELECT * FROM "users" INNER JOIN "colors" ON "colors"."id" = "users"."id"
 func (b *Builder) CrossJoinOn(table, first, op, second string) *Builder {
+	return b.addJoinBasic(JoinTypeCrossOn, table, first, op, second)
+}
+
+func (b *Builder) addJoinBasic(joinType JoinType, table, first, op, second string) *Builder {
 	if err := validateOperator(op); err != nil {
 		b.err = err
 		return b
 	}
 	b.joins = append(b.joins, JoinClause{
-		Type:  JoinTypeCrossOn,
+		Type:  joinType,
 		Table: table,
 		Conditions: []JoinCondition{{
 			Type:     "column",

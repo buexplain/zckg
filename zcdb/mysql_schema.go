@@ -22,15 +22,7 @@ func (s *MySQLSchemaInspector) Tables(ctx context.Context) ([]TableInfo, error) 
 		_ = rows.Close()
 	}(rows)
 
-	var tables []TableInfo
-	for rows.Next() {
-		var t TableInfo
-		if err := rows.Scan(&t.Name, &t.Comment); err != nil {
-			return nil, err
-		}
-		tables = append(tables, t)
-	}
-	return tables, rows.Err()
+	return scanTableInfo(rows)
 }
 
 // Columns 查询指定表中所有字段的名称、类型、注释、是否可空、默认值、是否主键与 EXTRA。

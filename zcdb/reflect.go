@@ -166,88 +166,11 @@ func extractInsertData(data any, tagName string) (columns []string, rows [][]any
 		return nil, nil, ErrInvalidStruct
 	}
 	v := reflect.ValueOf(data)
-	if !v.IsValid() {
-		return nil, nil, ErrInvalidStruct
-	}
 	t := v.Type()
 
 	// 处理切片类型
 	if t.Kind() == reflect.Slice {
-		if v.Len() == 0 {
-			return nil, nil, ErrEmptyData
-		}
-		elemType := t.Elem()
-		if elemType.Kind() == reflect.Ptr {
-			elemType = elemType.Elem()
-		}
-		if elemType.Kind() != reflect.Struct {
-			return nil, nil, ErrInvalidStruct
-		}
-
-		info := parseStruct(elemType, tagName)
-		if info == nil || len(info.Fields) == 0 {
-			return nil, nil, ErrNoFields
-		}
-
-		// 用第一个元素确定列（所有元素必须使用相同结构体）
-		// 收集所有非 nil 字段的列名（基于第一行）
-		first := v.Index(0)
-		if first.Kind() == reflect.Ptr {
-			if first.IsNil() {
-				return nil, nil, ErrInvalidStruct
-			}
-			first = first.Elem()
-		}
-
-		var colIndices [][]int
-		for _, f := range info.Fields {
-			fv, ok := fieldByIndexSafe(first, f.Index)
-			if !ok {
-				// nil 嵌入指针：字段不可用，跳过
-				continue
-			}
-			// interface/指针类型：nil 则跳过；其它类型永远纳入
-			if (fv.Kind() == reflect.Interface || fv.Kind() == reflect.Ptr) && fv.IsNil() {
-				continue
-			}
-			columns = append(columns, f.Column)
-			colIndices = append(colIndices, f.Index)
-		}
-		if len(columns) == 0 {
-			return nil, nil, ErrNoFields
-		}
-
-		// 提取每行数据
-		for i := 0; i < v.Len(); i++ {
-			elem := v.Index(i)
-			if elem.Kind() == reflect.Ptr {
-				if elem.IsNil() {
-					return nil, nil, ErrInvalidStruct
-				}
-				elem = elem.Elem()
-			}
-			row := make([]any, 0, len(colIndices))
-			for _, idx := range colIndices {
-				fv, ok := fieldByIndexSafe(elem, idx)
-				if !ok {
-					// nil 嵌入指针：该列取不到值，按 NULL 处理
-					row = append(row, nil)
-					continue
-				}
-				switch fv.Kind() {
-				case reflect.Interface, reflect.Ptr:
-					if fv.IsNil() {
-						row = append(row, nil)
-					} else {
-						row = append(row, fv.Elem().Interface())
-					}
-				default:
-					row = append(row, fv.Interface())
-				}
-			}
-			rows = append(rows, row)
-		}
-		return columns, rows, nil
+		return extractInsertRows(v, tagName)
 	}
 
 	// 处理单个结构体
@@ -275,15 +198,7 @@ func extractInsertData(data any, tagName string) (columns []string, rows [][]any
 			continue
 		}
 		switch fv.Kind() {
-		case reflect.Interface:
-			// any 字段为 nil 则跳过，否则取实际值
-			if fv.IsNil() {
-				continue
-			}
-			columns = append(columns, f.Column)
-			values = append(values, fv.Elem().Interface())
-		case reflect.Ptr:
-			// 指针字段为 nil 则跳过，否则解引用为具体值
+		case reflect.Interface, reflect.Ptr:
 			if fv.IsNil() {
 				continue
 			}
@@ -299,6 +214,80 @@ func extractInsertData(data any, tagName string) (columns []string, rows [][]any
 	}
 
 	rows = [][]any{values}
+	return columns, rows, nil
+}
+
+func extractInsertRows(v reflect.Value, tagName string) (columns []string, rows [][]any, err error) {
+	if v.Len() == 0 {
+		return nil, nil, ErrEmptyData
+	}
+	elemType := v.Type().Elem()
+	if elemType.Kind() == reflect.Ptr {
+		elemType = elemType.Elem()
+	}
+	if elemType.Kind() != reflect.Struct {
+		return nil, nil, ErrInvalidStruct
+	}
+
+	info := parseStruct(elemType, tagName)
+	if info == nil || len(info.Fields) == 0 {
+		return nil, nil, ErrNoFields
+	}
+
+	// 用首行的非 nil、可用字段确定所有行共用的列。
+	first := v.Index(0)
+	if first.Kind() == reflect.Ptr {
+		if first.IsNil() {
+			return nil, nil, ErrInvalidStruct
+		}
+		first = first.Elem()
+	}
+
+	var colIndices [][]int
+	for _, f := range info.Fields {
+		fv, ok := fieldByIndexSafe(first, f.Index)
+		if !ok {
+			continue
+		}
+		if (fv.Kind() == reflect.Interface || fv.Kind() == reflect.Ptr) && fv.IsNil() {
+			continue
+		}
+		columns = append(columns, f.Column)
+		colIndices = append(colIndices, f.Index)
+	}
+	if len(columns) == 0 {
+		return nil, nil, ErrNoFields
+	}
+
+	for i := 0; i < v.Len(); i++ {
+		elem := v.Index(i)
+		if elem.Kind() == reflect.Ptr {
+			if elem.IsNil() {
+				return nil, nil, ErrInvalidStruct
+			}
+			elem = elem.Elem()
+		}
+		row := make([]any, 0, len(colIndices))
+		for _, idx := range colIndices {
+			fv, ok := fieldByIndexSafe(elem, idx)
+			if !ok {
+				// nil 嵌入指针：该列取不到值，按 NULL 处理。
+				row = append(row, nil)
+				continue
+			}
+			switch fv.Kind() {
+			case reflect.Interface, reflect.Ptr:
+				if fv.IsNil() {
+					row = append(row, nil)
+				} else {
+					row = append(row, fv.Elem().Interface())
+				}
+			default:
+				row = append(row, fv.Interface())
+			}
+		}
+		rows = append(rows, row)
+	}
 	return columns, rows, nil
 }
 
@@ -318,9 +307,6 @@ func extractUpdateData(data any, tagName string) (columns []string, values []any
 		return nil, nil, ErrInvalidStruct
 	}
 	v := reflect.ValueOf(data)
-	if !v.IsValid() {
-		return nil, nil, ErrInvalidStruct
-	}
 	t := v.Type()
 
 	if t.Kind() == reflect.Ptr {
@@ -346,15 +332,7 @@ func extractUpdateData(data any, tagName string) (columns []string, values []any
 			continue
 		}
 		switch fv.Kind() {
-		case reflect.Interface:
-			// any 字段为 nil 则跳过，否则取实际值
-			if fv.IsNil() {
-				continue
-			}
-			columns = append(columns, f.Column)
-			values = append(values, fv.Elem().Interface())
-		case reflect.Ptr:
-			// 指针字段为 nil 则跳过，否则解引用为具体值
+		case reflect.Interface, reflect.Ptr:
 			if fv.IsNil() {
 				continue
 			}

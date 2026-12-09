@@ -33,12 +33,7 @@ func (b *Builder) Insert(ctx context.Context, data any) (int64, error) {
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // InsertGetId 插入数据并返回自增 ID。
@@ -87,12 +82,7 @@ func (b *Builder) InsertUsing(ctx context.Context, columns []string, callback fu
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // InsertOrIgnoreUsing 将 SELECT 子查询的结果插入目标表（冲突时静默跳过），返回受影响行数。
@@ -109,12 +99,7 @@ func (b *Builder) InsertOrIgnoreUsing(ctx context.Context, columns []string, cal
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // InsertOrIgnore 插入数据（忽略冲突），返回受影响行数。
@@ -129,12 +114,7 @@ func (b *Builder) InsertOrIgnore(ctx context.Context, data any) (int64, error) {
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // Upsert 插入或更新数据。
@@ -151,12 +131,7 @@ func (b *Builder) Upsert(ctx context.Context, data any, uniqueBy []string, updat
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // Update 更新数据，返回受影响行数。
@@ -180,12 +155,7 @@ func (b *Builder) Update(ctx context.Context, data any) (int64, error) {
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // Increment 原子自增指定列，返回受影响行数。
@@ -213,12 +183,7 @@ func (b *Builder) Increment(ctx context.Context, column string, amount any, extr
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // Decrement 原子自减指定列，返回受影响行数。参数规则与保护机制同 Increment。
@@ -243,12 +208,7 @@ func (b *Builder) Decrement(ctx context.Context, column string, amount any, extr
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // parseIncDecArgs 解析 Increment/Decrement 参数：
@@ -296,12 +256,7 @@ func (b *Builder) Delete(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 
-	result, err := b.dao.Exec(ctx, sqlStr, args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return b.execAffected(ctx, sqlStr, args)
 }
 
 // DeleteJoin 按关联条件删除主表行，返回受影响行数。
@@ -334,11 +289,14 @@ func (b *Builder) DeleteJoin(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 
+	return b.execAffected(ctx, sqlStr, args)
+}
+
+func (b *Builder) execAffected(ctx context.Context, sqlStr string, args []any) (int64, error) {
 	result, err := b.dao.Exec(ctx, sqlStr, args...)
 	if err != nil {
 		return 0, err
 	}
-
 	return result.RowsAffected()
 }
 
@@ -559,12 +517,11 @@ func (b *Builder) Truncate(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if exists {
-				if _, err := b.dao.Exec(txCtx, "DELETE FROM sqlite_sequence WHERE name = ?", b.table); err != nil {
-					return err
-				}
+			if !exists {
+				return nil
 			}
-			return nil
+			_, err = b.dao.Exec(txCtx, "DELETE FROM sqlite_sequence WHERE name = ?", b.table)
+			return err
 		})
 	}
 

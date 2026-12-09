@@ -134,11 +134,9 @@ func (g *SQLiteGrammar) CompileSelect(b *Builder, columns []SelectColumn) string
 	}
 
 	// JOINS
-	if len(b.joins) > 0 {
-		for _, join := range b.joins {
-			sql.WriteString(" ")
-			sql.WriteString(g.compileJoin(join))
-		}
+	for _, join := range b.joins {
+		sql.WriteString(" ")
+		sql.WriteString(g.compileJoin(join))
 	}
 
 	// WHERE
@@ -168,43 +166,6 @@ func (g *SQLiteGrammar) CompileSelect(b *Builder, columns []SelectColumn) string
 		sql.WriteString(g.compileHavings(b))
 	}
 
-	// ORDER BY / LIMIT / OFFSET（UNION 时必须追加在 UNION 之后，故抽为内联闭包）
-	appendOrderLimitOffset := func(sb *strings.Builder) {
-		// ORDER BY
-		if len(b.orders) > 0 {
-			sb.WriteString(" ORDER BY ")
-			for i, order := range b.orders {
-				if i > 0 {
-					sb.WriteString(", ")
-				}
-				if order.Raw != "" {
-					sb.WriteString(order.Raw)
-				} else {
-					sb.WriteString(g.WrapColumn(order.Column))
-					sb.WriteString(" ")
-					sb.WriteString(order.Direction)
-				}
-			}
-		}
-
-		// LIMIT
-		if b.limit > 0 {
-			sb.WriteString(" LIMIT ")
-			sb.WriteString(intToStr(b.limit))
-		}
-
-		// OFFSET
-		if b.offset > 0 {
-			// SQLite 的 OFFSET 必须配合 LIMIT：Limit 未设置或 <=0（按约定不输出 LIMIT）时
-			// 用 -1 表示不限制行数，否则只剩 OFFSET 的语句会被判为语法错误
-			if b.limit <= 0 {
-				sb.WriteString(" LIMIT -1")
-			}
-			sb.WriteString(" OFFSET ")
-			sb.WriteString(intToStr(b.offset))
-		}
-	}
-
 	// UNION（SQLite 中 UNION 的子查询不允许显式括号，需要用 SELECT ... UNION SELECT ... 形式）
 	if len(b.unions) > 0 {
 		result := sql.String()
@@ -219,15 +180,45 @@ func (g *SQLiteGrammar) CompileSelect(b *Builder, columns []SelectColumn) string
 		}
 		// ORDER BY / LIMIT / OFFSET 必须放在 UNION 之后
 		var tail strings.Builder
-		appendOrderLimitOffset(&tail)
+		g.appendOrderLimitOffset(&tail, b)
 		return result + tail.String()
 	}
 
 	// LOCK: SQLite 不支持行锁，忽略
 
-	appendOrderLimitOffset(&sql)
+	g.appendOrderLimitOffset(&sql, b)
 
 	return sql.String()
+}
+
+func (g *SQLiteGrammar) appendOrderLimitOffset(sql *strings.Builder, b *Builder) {
+	if len(b.orders) > 0 {
+		sql.WriteString(" ORDER BY ")
+		for i, order := range b.orders {
+			if i > 0 {
+				sql.WriteString(", ")
+			}
+			if order.Raw != "" {
+				sql.WriteString(order.Raw)
+			} else {
+				sql.WriteString(g.WrapColumn(order.Column))
+				sql.WriteString(" ")
+				sql.WriteString(order.Direction)
+			}
+		}
+	}
+	if b.limit > 0 {
+		sql.WriteString(" LIMIT ")
+		sql.WriteString(intToStr(b.limit))
+	}
+	if b.offset > 0 {
+		// SQLite 的 OFFSET 必须配合 LIMIT；未设置时用 -1 表示不限制行数。
+		if b.limit <= 0 {
+			sql.WriteString(" LIMIT -1")
+		}
+		sql.WriteString(" OFFSET ")
+		sql.WriteString(intToStr(b.offset))
+	}
 }
 
 // CompileInsert 编译 INSERT 语句

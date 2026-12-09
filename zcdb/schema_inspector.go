@@ -2,6 +2,7 @@ package zcdb
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -53,6 +54,18 @@ type SchemaInspector interface {
 	Columns(ctx context.Context, table string) ([]ColumnInfo, error)
 	// Indexes 返回指定表的索引信息（主键、唯一、普通索引）。
 	Indexes(ctx context.Context, table string) ([]IndexInfo, error)
+}
+
+func scanTableInfo(rows *sql.Rows) ([]TableInfo, error) {
+	var tables []TableInfo
+	for rows.Next() {
+		var table TableInfo
+		if err := rows.Scan(&table.Name, &table.Comment); err != nil {
+			return nil, err
+		}
+		tables = append(tables, table)
+	}
+	return tables, rows.Err()
 }
 
 // NewSchemaInspector 根据 DBDao 的 Grammar 类型创建对应的 SchemaInspector。

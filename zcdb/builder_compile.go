@@ -6,8 +6,8 @@ import (
 )
 
 // 本文件包含 Builder 的 ToXxx 编译系列（只生成 SQL 与绑定参数、不执行）：
-// ToSelect/ToInsert/ToUpdate/ToDelete/ToCount/ToAggregate 等，
-// 以及配套的绑定参数收集内部方法（collectXxxBindings）。
+// ToSelect/ToInsert/ToUpdate/ToDelete/ToCount/ToAggregate 等。
+// 配套的绑定参数收集内部方法（collectXxxBindings）位于 builder_bindings.go。
 // 成功产物在外层包装和方言后缀完成后追加当前 Builder 注释，内部 Grammar 编译不追加。
 
 func (b *Builder) appendSQLComment(sql string) string {
@@ -91,7 +91,7 @@ func (b *Builder) ToSelect() (string, []any, error) {
 
 // ToInsert 编译 INSERT 语句。
 //
-// data 必须是结构体或结构体切片（也可以是指向它们的指针），否则返回 ErrInvalidStruct。
+// data 接受结构体、结构体指针、结构体切片或结构体指针切片；不支持切片指针。
 // 结构体字段通过列映射标签（默认 db，可由 NewDBDao 的 tagName 参数自定义）映射列名，
 // 无标签时自动转为 snake_case，标签值为 "-" 的字段会被跳过。
 //
@@ -113,7 +113,7 @@ func (b *Builder) ToSelect() (string, []any, error) {
 //	// 单条插入：Email 为 nil 会被跳过
 //	name := "alice"
 //	age := 25
-//	sql, args, err := NewBuilder(g).
+//	sql, args, err := NewBuilder(g, nil).
 //	    Table("users").
 //	    ToInsert(User{Name: &name, Age: &age})
 //	// SQL:  INSERT INTO `users` (`name`, `age`) VALUES (?, ?)
@@ -121,7 +121,7 @@ func (b *Builder) ToSelect() (string, []any, error) {
 //
 //	// 批量插入
 //	age2 := 30
-//	sql, args, err = NewBuilder(g).
+//	sql, args, err = NewBuilder(g, nil).
 //	    Table("users").
 //	    ToInsert([]User{
 //	        {Name: &name, Age: &age},
@@ -146,15 +146,7 @@ func (b *Builder) ToInsert(data any) (string, []any, error) {
 
 	sql := b.grammar.CompileInsert(b, columns, rows)
 
-	// 扁平化所有行的值作为绑定参数；Expression 已内联进 SQL，不作为绑定参数
-	var args []any
-	for _, row := range rows {
-		for _, v := range row {
-			if _, ok := v.(Expression); !ok {
-				args = append(args, v)
-			}
-		}
-	}
+	args := collectInsertBindings(rows)
 
 	return b.appendSQLComment(sql), args, nil
 }
@@ -169,7 +161,7 @@ func (b *Builder) ToInsert(data any) (string, []any, error) {
 //
 // 示例：
 //
-//	sql, args, err := NewBuilder(g).
+//	sql, args, err := NewBuilder(g, nil).
 //	    Table("users").
 //	    ToInsertOrIgnore(User{Name: "alice", Age: 25, Email: "a@t.com"})
 //	// MySQL SQL: INSERT IGNORE INTO `users` (`name`, `age`, `email`) VALUES (?, ?, ?)
@@ -193,15 +185,7 @@ func (b *Builder) ToInsertOrIgnore(data any) (string, []any, error) {
 
 	sql := b.grammar.CompileInsertOrIgnore(b, columns, rows)
 
-	var args []any
-	for _, row := range rows {
-		// Expression 已内联进 SQL，不作为绑定参数
-		for _, v := range row {
-			if _, ok := v.(Expression); !ok {
-				args = append(args, v)
-			}
-		}
-	}
+	args := collectInsertBindings(rows)
 
 	return b.appendSQLComment(sql), args, nil
 }
@@ -219,7 +203,7 @@ func (b *Builder) ToInsertOrIgnore(data any) (string, []any, error) {
 //
 // 示例：
 //
-//	sql, args, err := NewBuilder(g).
+//	sql, args, err := NewBuilder(g, nil).
 //	    Table("users").
 //	    ToUpsert(
 //	        User{Name: "alice", Age: 25, Email: "a@t.com"},
@@ -275,15 +259,7 @@ func (b *Builder) ToUpsert(data any, uniqueBy []string, updateColumns []string) 
 	// 这里不传具体 values，Grammar 自行处理语法
 	sql := b.grammar.CompileUpsert(b, columns, rows, uniqueBy, updateColumns, nil)
 
-	// 扁平化所有行的值作为绑定参数；Expression 已内联进 SQL，不作为绑定参数
-	var args []any
-	for _, row := range rows {
-		for _, v := range row {
-			if _, ok := v.(Expression); !ok {
-				args = append(args, v)
-			}
-		}
-	}
+	args := collectInsertBindings(rows)
 
 	return b.appendSQLComment(sql), args, nil
 }
@@ -296,7 +272,7 @@ func (b *Builder) ToUpsert(data any, uniqueBy []string, updateColumns []string) 
 //
 // 示例：
 //
-//	sql, args, err := NewBuilder(g).
+//	sql, args, err := NewBuilder(g, nil).
 //	    Table("users_archive").
 //	    ToInsertUsing([]string{"name", "age"}, func(sub *Builder) {
 //	        sub.Table("users").Select("name", "age").Where("status", "=", "active")
@@ -351,7 +327,7 @@ func (b *Builder) ToInsertUsing(columns []string, callback func(*Builder)) (stri
 //
 // 示例：
 //
-//	sql, _, err := NewBuilder(g).
+//	sql, _, err := NewBuilder(g, nil).
 //	    Table("users_archive").
 //	    ToInsertOrIgnoreUsing([]string{"name", "age"}, func(sub *Builder) {
 //	        sub.Table("users").Select("name", "age")
@@ -430,7 +406,7 @@ func countSubSelectColumns(sub *Builder) (count int, ok bool) {
 //	// 部分更新：Status 为 nil 被跳过，Name 和 Age 解引用为具体值
 //	name := "alice_new"
 //	age := 26
-//	sql, args, err := NewBuilder(g).
+//	sql, args, err := NewBuilder(g, nil).
 //	    Table("users").
 //	    Where("id", "=", 1).
 //	    ToUpdate(UserUpdate{Name: &name, Age: &age})
@@ -438,7 +414,7 @@ func countSubSelectColumns(sub *Builder) (count int, ok bool) {
 //	// args: ["alice_new", 26, 1]
 //
 //	// 使用 Raw 表达式：自增 age
-//	sql, args, err = NewBuilder(g).
+//	sql, args, err = NewBuilder(g, nil).
 //	    Table("users").
 //	    Where("id", "=", 1).
 //	    ToUpdate(userUpdate{Age: NewExpression("`age` + 1")})
@@ -472,22 +448,15 @@ func (b *Builder) ToUpdate(data any) (string, []any, error) {
 	// PostgreSQL/SQLite 为 UPDATE ... SET ... FROM ... WHERE(JOIN 条件并入 WHERE 前部)，SET 在 JOIN 之前。
 	// 通过 grammar.UpdateSetBeforeJoin() 区分两种顺序。
 	var args []any
-	setBindings := func() {
-		for _, v := range values {
-			if _, ok := v.(Expression); !ok {
-				args = append(args, v)
-			}
-		}
-	}
 	if b.grammar.UpdateSetBeforeJoin() {
 		// PG/SQLite：SET → FROM（全部派生表子查询，按 flatten 顺序）→ WHERE（全部 ON 条件 → WHERE 条件）
-		setBindings()
+		args = appendValueBindings(args, values)
 		args = append(args, collectJoinTableBindings(b.joins)...)
 		args = append(args, collectJoinOnBindings(b.joins)...)
 	} else {
 		// MySQL：JOIN（直译，逐 join 按 派生表→嵌套组→ON 条件 保序）→ SET → WHERE
 		args = append(args, b.collectJoinBindings()...)
-		setBindings()
+		args = appendValueBindings(args, values)
 	}
 	args = append(args, b.collectWhereBindings()...)
 
@@ -500,7 +469,7 @@ func (b *Builder) ToUpdate(data any) (string, []any, error) {
 //
 // 示例：
 //
-//	sql, args, err := NewBuilder(g).
+//	sql, args, err := NewBuilder(g, nil).
 //	    Table("users").
 //	    Where("id", "=", 1).
 //	    ToDelete()
@@ -590,7 +559,7 @@ func (b *Builder) ToDeleteJoin() (string, []any, error) {
 //
 // 示例：
 //
-//	sql, err := NewBuilder(g).Table("users").ToTruncate()
+//	sql, err := NewBuilder(g, nil).Table("users").ToTruncate()
 //	// MySQL SQL: TRUNCATE TABLE `users`
 //	// PG SQL:    TRUNCATE TABLE "users" RESTART IDENTITY
 //	// SQLite SQL: DELETE FROM "users"
@@ -604,6 +573,12 @@ func (b *Builder) ToTruncate() (string, error) {
 		return "", ErrEmptyTable
 	}
 	return b.appendSQLComment(b.grammar.CompileTruncate(b)), nil
+}
+
+func (b *Builder) clearResultModifiers() {
+	b.limit, b.offset = 0, 0
+	b.orders = nil
+	b.lockClause = ""
 }
 
 // saveTransientState 保存 Builder 编译期临时变动的状态（分页/排序/锁/列），
@@ -649,76 +624,32 @@ func (b *Builder) ToCount() (string, []any, error) {
 		return "", nil, err
 	}
 
-	// UNION 查询：将整个 UNION 作为子查询包裹后计数
-	if len(b.unions) > 0 {
-		// 保存并清除分页/排序/锁，这些对计数无意义且可能干扰子查询；
-		// defer 恢复确保 panic 时状态也能完整还原
-		defer b.saveTransientState()()
-		b.limit, b.offset = 0, 0
-		b.orders = nil
-		b.lockClause = ""
+	defer b.saveTransientState()()
+	b.clearResultModifiers()
 
-		unionSQL := b.grammar.CompileSelect(b, b.columns)
-		args := b.collectSelectBindings()
-
-		countSQL := "SELECT COUNT(*) FROM (" + unionSQL + ") AS " + b.grammar.WrapTable("t")
-		return b.appendSQLComment(countSQL), args, nil
-	}
-
-	// GROUP BY/HAVING 查询先保留其分组结果，再由外层统计行数。
-	if len(b.groups) > 0 || len(b.havings) > 0 {
-		// 保存并清除分页/排序/锁，这些对计数无意义且可能干扰子查询；
-		// defer 恢复确保 panic 时状态也能完整还原
-		defer b.saveTransientState()()
-		b.limit, b.offset = 0, 0
-		b.orders = nil
-		b.lockClause = ""
-
+	grouped := len(b.groups) > 0 || len(b.havings) > 0
+	wrapQuery := len(b.unions) > 0 || grouped || b.distinct
+	switch {
+	case len(b.unions) > 0:
+		// UNION 保留各分支的原投影，确保列数一致。
+	case grouped:
 		// HAVING 可引用 SELECT 别名，此时必须保留调用方投影；否则用常量避免
 		// SELECT * 与 GROUP BY 在严格模式下冲突。
 		if len(b.havings) == 0 || len(b.columns) == 0 && len(b.selectSubs) == 0 {
 			b.columns = []SelectColumn{{Value: "1", Raw: true}}
 			b.selectSubs = nil
 		}
-
-		subSQL := b.grammar.CompileSelect(b, b.columns)
-		args := b.collectSelectBindings()
-
-		countSQL := "SELECT COUNT(*) FROM (" + subSQL + ") AS " + b.grammar.WrapTable("t")
-		return b.appendSQLComment(countSQL), args, nil
+	case !b.distinct:
+		b.columns = []SelectColumn{{Value: "COUNT(*)", Raw: true}}
+		b.selectSubs = nil
 	}
-
-	// DISTINCT 查询：SELECT DISTINCT COUNT(*) 中 DISTINCT 对聚合结果无效，
-	// 会丢失去重语义返回总行数，因此将查询包裹为子查询再计数。
-	if b.distinct {
-		// 保存并清除分页/排序/锁，这些对计数无意义且可能干扰子查询；
-		// defer 恢复确保 panic 时状态也能完整还原
-		defer b.saveTransientState()()
-		b.limit, b.offset = 0, 0
-		b.orders = nil
-		b.lockClause = ""
-
-		subSQL := b.grammar.CompileSelect(b, b.columns)
-		args := b.collectSelectBindings()
-
-		countSQL := "SELECT COUNT(*) FROM (" + subSQL + ") AS " + b.grammar.WrapTable("t")
-		return b.appendSQLComment(countSQL), args, nil
-	}
-
-	// 普通分支：列替换为 COUNT(*)，清除分页/排序/锁（对计数无意义）；
-	// defer 恢复确保 panic 时状态也能完整还原
-	defer b.saveTransientState()()
-	b.limit, b.offset = 0, 0
-	b.orders = nil
-	b.lockClause = ""
-	b.columns = []SelectColumn{{Value: "COUNT(*)", Raw: true}}
-	b.selectSubs = nil
 
 	sqlStr := b.grammar.CompileSelect(b, b.columns)
-	// collectSelectBindings 会收集 SELECT_SUB → FROM_SUB → JOIN → WHERE → GROUP BY → HAVING → UNION 的绑定参数
-	// 由于 selectSubs 已清空，不会包含 SELECT 子查询的参数
 	args := b.collectSelectBindings()
-
+	if wrapQuery {
+		// 分组/筛选/去重后的行数须由外层统计，不能直接替换为 COUNT(*)。
+		sqlStr = "SELECT COUNT(*) FROM (" + sqlStr + ") AS " + b.grammar.WrapTable("t")
+	}
 	return b.appendSQLComment(sqlStr), args, nil
 }
 
@@ -746,9 +677,7 @@ func (b *Builder) ToExists() (string, []any, error) {
 	// UNION 需要保持各分支列数一致，HAVING 可能引用 SELECT 别名，两者均保留原投影。
 	preserveProjection := len(b.unions) > 0 || len(b.havings) > 0
 	defer b.saveTransientState()()
-	b.limit, b.offset = 0, 0
-	b.orders = nil
-	b.lockClause = ""
+	b.clearResultModifiers()
 	if !preserveProjection {
 		b.columns = []SelectColumn{{Value: "1", Raw: true}}
 		b.selectSubs = nil
@@ -794,33 +723,20 @@ func (b *Builder) ToAggregate(aggregate string, column string) (string, []any, e
 	// 聚合表达式：AGG(wrap col) AS aggregate
 	aggExpr := aggregate + "(" + b.grammar.WrapColumn(column) + ") AS " + b.grammar.WrapColumn("aggregate")
 
-	// UNION 查询：将整个 UNION 作为子查询包裹后聚合
-	if len(b.unions) > 0 {
-		// 保存并清除分页/排序/锁，这些对聚合无意义且可能干扰子查询；
-		// defer 恢复确保 panic 时状态也能完整还原
-		defer b.saveTransientState()()
-		b.limit, b.offset = 0, 0
-		b.orders = nil
-		b.lockClause = ""
-
-		unionSQL := b.grammar.CompileSelect(b, b.columns)
-		args := b.collectSelectBindings()
-
-		return b.appendSQLComment("SELECT " + aggExpr + " FROM (" + unionSQL + ") AS " + b.grammar.WrapTable("t")), args, nil
-	}
-
-	// 替换为聚合列并清除分页/排序/锁/SELECT 子查询；
-	// defer 恢复确保 panic 时状态也能完整还原
 	defer b.saveTransientState()()
-	b.columns = []SelectColumn{{Value: aggExpr, Raw: true}}
-	b.selectSubs = nil
-	b.limit, b.offset = 0, 0
-	b.orders = nil
-	b.lockClause = ""
+	wrapQuery := len(b.unions) > 0
+	if !wrapQuery {
+		// UNION 保留各分支投影；普通查询替换聚合列并移除 SELECT 子查询。
+		b.columns = []SelectColumn{{Value: aggExpr, Raw: true}}
+		b.selectSubs = nil
+	}
+	b.clearResultModifiers()
 
 	sqlStr := b.grammar.CompileSelect(b, b.columns)
 	args := b.collectSelectBindings()
-
+	if wrapQuery {
+		sqlStr = "SELECT " + aggExpr + " FROM (" + sqlStr + ") AS " + b.grammar.WrapTable("t")
+	}
 	return b.appendSQLComment(sqlStr), args, nil
 }
 
@@ -889,233 +805,4 @@ func (b *Builder) toIncDec(columns []string, amounts []any, op string) (string, 
 	args = append(args, b.collectWhereBindings()...)
 
 	return b.appendSQLComment(sqlStr), args, nil
-}
-
-// ==================== 内部方法：收集绑定参数 ====================
-
-// collectSelectBindings 收集 SELECT 查询的所有绑定参数。
-// 顺序与 CompileSelect 生成占位符的顺序一致：
-// SELECT_SUB → FROM_SUB → JOIN → WHERE → GROUP BY → HAVING → UNION
-func (b *Builder) collectSelectBindings() []any {
-	var args []any
-	// SELECT sub 的绑定参数（编译时先于 FROM 出现）
-	for _, ss := range b.selectSubs {
-		args = append(args, ss.Query.collectSelectBindings()...)
-	}
-	// FROM sub 的绑定参数
-	if b.tableSub != nil {
-		args = append(args, b.tableSub.collectSelectBindings()...)
-	}
-	// JOIN 绑定参数
-	for _, j := range b.joins {
-		args = append(args, collectJoinClauseBindings(j)...)
-	}
-	// WHERE
-	args = append(args, b.collectWhereBindings()...)
-	// GROUP BY（绑定顺序规则：where → groupBy → having）
-	for _, g := range b.groups {
-		for _, v := range g.Bindings {
-			if _, ok := v.(Expression); !ok {
-				args = append(args, v)
-			}
-		}
-	}
-	// HAVING
-	args = append(args, collectHavingBindings(b.havings)...)
-	// UNION
-	for _, u := range b.unions {
-		args = append(args, u.Query.collectSelectBindings()...)
-	}
-	return args
-}
-
-// collectHavingBindings 递归收集 HAVING 子句的绑定参数（含嵌套分组）。
-func collectHavingBindings(havings []HavingClause) []any {
-	var args []any
-	for _, h := range havings {
-		switch h.Type {
-		case "basic":
-			// nil 特判：= / != / <> 遇 nil 编译为 IS [NOT] NULL，无绑定参数（与 compileHavings 对称）
-			if h.Value == nil && (h.Operator == "=" || h.Operator == "!=" || h.Operator == "<>") {
-				continue
-			}
-			// Expression 已直接内嵌到 SQL，不作为绑定参数
-			if _, ok := h.Value.(Expression); !ok {
-				args = append(args, h.Value)
-			}
-		case "raw":
-			for _, v := range h.Bindings {
-				if _, ok := v.(Expression); !ok {
-					args = append(args, v)
-				}
-			}
-		case "between":
-			args = append(args, h.Min, h.Max)
-		case "nested":
-			if h.Nested != nil {
-				args = append(args, collectHavingBindings(h.Nested.havings)...)
-			}
-		case "null", "notNull":
-			// 无绑定参数
-		}
-	}
-	return args
-}
-
-// collectJoinTableBindings 按 PG/SQLite UPDATE ... FROM / DELETE ... USING 的编译文本顺序
-// 收集 join 目标表（派生表子查询）的绑定参数：与 grammar 的 flatten 顺序一致
-// （每个 join 的自身目标表先于其嵌套 join 组，递归展开）。
-func collectJoinTableBindings(joins []JoinClause) []any {
-	var args []any
-	for _, j := range joins {
-		if j.Sub != nil {
-			args = append(args, j.Sub.collectSelectBindings()...)
-		}
-		args = append(args, collectJoinTableBindings(j.Joins)...)
-	}
-	return args
-}
-
-// collectJoinOnBindings 按 compileJoinWheres 的展平顺序收集全部 ON 条件的绑定参数：
-// 每个 join 的嵌套 join 组条件在前、自身条件在后（PG/SQLite 将 ON 并入 WHERE 前部时的编译顺序）。
-func collectJoinOnBindings(joins []JoinClause) []any {
-	var args []any
-	for _, j := range joins {
-		args = append(args, collectJoinOnBindings(j.Joins)...)
-		args = append(args, collectJoinConditionBindings(j.Conditions)...)
-	}
-	return args
-}
-
-// collectJoinBindings 收集 JOIN ON 条件中的绑定参数（value 与 raw 类型）。
-func (b *Builder) collectJoinBindings() []any {
-	var args []any
-	for _, j := range b.joins {
-		// UPDATE ... JOIN 场景不含派生表子查询与嵌套 join 组的 SQL 文本，
-		// 但 MySQL 多表 UPDATE 直译 JOIN 时嵌套组的条件也会编译，故一并收集
-		args = append(args, collectJoinClauseBindings(j)...)
-	}
-	return args
-}
-
-// collectJoinClauseBindings 收集单个 JOIN 子句的绑定参数。
-// 顺序与编译顺序一致：派生表子查询 → 嵌套 join 组 → ON 条件。
-func collectJoinClauseBindings(join JoinClause) []any {
-	var args []any
-	if join.Sub != nil {
-		args = append(args, join.Sub.collectSelectBindings()...)
-	}
-	for _, inner := range join.Joins {
-		args = append(args, collectJoinClauseBindings(inner)...)
-	}
-	args = append(args, collectJoinConditionBindings(join.Conditions)...)
-	return args
-}
-
-// collectJoinConditionBindings 递归收集 ON 条件列表的绑定参数。
-func collectJoinConditionBindings(conditions []JoinCondition) []any {
-	var args []any
-	for _, c := range conditions {
-		switch c.Type {
-		case "value":
-			// nil 特判：= / != / <> 遇 nil 编译为 IS [NOT] NULL，无绑定参数（与 collectWhereBindings 对称）
-			if c.Value == nil && (c.Operator == "=" || c.Operator == "!=" || c.Operator == "<>") {
-				continue
-			}
-			if _, ok := c.Value.(Expression); !ok {
-				args = append(args, c.Value)
-			}
-		case "raw":
-			for _, v := range c.Bindings {
-				if _, ok := v.(Expression); !ok {
-					args = append(args, v)
-				}
-			}
-		case "in":
-			args = append(args, c.Values...)
-		case "inSub", "exists", "subValue":
-			if c.Sub != nil {
-				args = append(args, c.Sub.collectSelectBindings()...)
-			}
-		case "nested":
-			if c.Nested != nil {
-				args = append(args, collectJoinConditionBindings(c.Nested.Conditions)...)
-			}
-		case "column", "null":
-			// 无绑定参数
-		}
-	}
-	return args
-}
-
-// collectWhereBindings 收集 WHERE 子句的所有绑定参数。
-func (b *Builder) collectWhereBindings() []any {
-	var args []any
-	for _, w := range b.wheres {
-		switch w.Type {
-		case WhereTypeBasic:
-			// nil 特判：= nil / != nil 编译为 IS NULL / IS NOT NULL，无绑定参数
-			if w.Value == nil && (w.Operator == "=" || w.Operator == "!=" || w.Operator == "<>") {
-				continue
-			}
-			if _, ok := w.Value.(Expression); !ok {
-				args = append(args, w.Value)
-			}
-		case WhereTypeIn:
-			for _, v := range w.Values {
-				// Expression 已直接内嵌 SQL，不作为绑定参数（与 compileWhereIn 对称）
-				if _, ok := v.(Expression); !ok {
-					args = append(args, v)
-				}
-			}
-		case WhereTypeNotIn:
-			for _, v := range w.Values {
-				if _, ok := v.(Expression); !ok {
-					args = append(args, v)
-				}
-			}
-		case WhereTypeBetween, WhereTypeNotBetween:
-			args = append(args, w.Min, w.Max)
-		case WhereTypeRaw:
-			for _, v := range w.Bindings {
-				if _, ok := v.(Expression); !ok {
-					args = append(args, v)
-				}
-			}
-		case WhereTypeNested:
-			if w.Nested != nil {
-				args = append(args, w.Nested.collectWhereBindings()...)
-			}
-		case WhereTypeExists, WhereTypeNotExists:
-			if w.Nested != nil {
-				args = append(args, w.Nested.collectSelectBindings()...)
-			}
-		case WhereTypeSub:
-			if w.Sub != nil {
-				args = append(args, w.Sub.collectSelectBindings()...)
-			}
-		case WhereTypeInSub:
-			if w.Sub != nil {
-				args = append(args, w.Sub.collectSelectBindings()...)
-			}
-		case WhereTypeNotInSub:
-			if w.Sub != nil {
-				args = append(args, w.Sub.collectSelectBindings()...)
-			}
-		case WhereTypeLike, WhereTypeNotLike:
-			// Expression 已直接内嵌到 SQL，不作为绑定参数
-			if _, ok := w.Value.(Expression); !ok {
-				args = append(args, w.Value)
-			}
-		case WhereTypeNullSafe, WhereTypeNullSafeNot:
-			if _, ok := w.Value.(Expression); !ok {
-				args = append(args, w.Value)
-			}
-		case WhereTypeNull, WhereTypeNotNull, WhereTypeColumn:
-			// 无绑定参数
-		default:
-			panic("unhandled default case")
-		}
-	}
-	return args
 }

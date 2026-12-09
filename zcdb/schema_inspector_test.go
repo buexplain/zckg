@@ -148,3 +148,60 @@ func TestSQLiteSchemaInspector_IndexHelperQueryErrors(t *testing.T) {
 		t.Error("sqliteIndexColumns 在连接不可用时应上报查询错误")
 	}
 }
+
+// TestScanTableInfo 验证 scanTableInfo 的两条路径：列数匹配时按 (name, comment) 还原 TableInfo，
+// 列数与扫描目标不匹配时如实返回错误且不返回半成品切片。
+// 用内存 SQLite 取真实 *sql.Rows，不依赖外部数据库。
+func TestScanTableInfo(t *testing.T) {
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:", MaxOpenConns: 1})
+	if err != nil {
+		t.Fatalf("建连失败: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("关闭连接池失败: %v", err)
+		}
+	})
+	db := pool.PickWriteDB()
+
+	t.Run("两列正常扫描", func(t *testing.T) {
+		rows, err := db.QueryContext(context.Background(), "SELECT 'users' AS name, '用户表' AS comment")
+		if err != nil {
+			t.Fatalf("查询失败: %v", err)
+		}
+		defer func() {
+			if err := rows.Close(); err != nil {
+				t.Errorf("关闭 rows 失败: %v", err)
+			}
+		}()
+		tables, err := scanTableInfo(rows)
+		if err != nil {
+			t.Fatalf("scanTableInfo() error = %v", err)
+		}
+		if len(tables) != 1 {
+			t.Fatalf("应扫描出 1 行，got %d（%+v）", len(tables), tables)
+		}
+		if tables[0].Name != "users" || tables[0].Comment != "用户表" {
+			t.Errorf("tables[0] = %+v，want {Name:users Comment:用户表}", tables[0])
+		}
+	})
+
+	t.Run("列数不匹配报错", func(t *testing.T) {
+		rows, err := db.QueryContext(context.Background(), "SELECT 'users' AS name")
+		if err != nil {
+			t.Fatalf("查询失败: %v", err)
+		}
+		defer func() {
+			if err := rows.Close(); err != nil {
+				t.Errorf("关闭 rows 失败: %v", err)
+			}
+		}()
+		tables, err := scanTableInfo(rows)
+		if err == nil {
+			t.Fatal("列数与扫描目标不匹配时应返回错误")
+		}
+		if tables != nil {
+			t.Errorf("失败时不应返回半成品切片，got %+v", tables)
+		}
+	})
+}

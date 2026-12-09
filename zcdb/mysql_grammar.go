@@ -124,11 +124,9 @@ func (g *MySQLGrammar) CompileSelect(b *Builder, columns []SelectColumn) string 
 	}
 
 	// JOINS
-	if len(b.joins) > 0 {
-		for _, join := range b.joins {
-			sql.WriteString(" ")
-			sql.WriteString(g.compileJoin(join))
-		}
+	for _, join := range b.joins {
+		sql.WriteString(" ")
+		sql.WriteString(g.compileJoin(join))
 	}
 
 	// WHERE
@@ -158,43 +156,6 @@ func (g *MySQLGrammar) CompileSelect(b *Builder, columns []SelectColumn) string 
 		sql.WriteString(g.compileHavings(b))
 	}
 
-	// ORDER BY / LIMIT / OFFSET（UNION 时必须追加在 UNION 之后，故抽为内联闭包）
-	appendOrderLimitOffset := func(sb *strings.Builder) {
-		// ORDER BY
-		if len(b.orders) > 0 {
-			sb.WriteString(" ORDER BY ")
-			for i, order := range b.orders {
-				if i > 0 {
-					sb.WriteString(", ")
-				}
-				if order.Raw != "" {
-					sb.WriteString(order.Raw)
-				} else {
-					sb.WriteString(g.WrapColumn(order.Column))
-					sb.WriteString(" ")
-					sb.WriteString(order.Direction)
-				}
-			}
-		}
-
-		// LIMIT
-		if b.limit > 0 {
-			sb.WriteString(" LIMIT ")
-			sb.WriteString(intToStr(b.limit))
-		}
-
-		// OFFSET
-		if b.offset > 0 {
-			// MySQL 的 OFFSET 必须配合 LIMIT：Limit 未设置或 <=0（按约定不输出 LIMIT）时
-			// 使用最大行数补位，否则只剩 OFFSET 的语句会被 MySQL 判为语法错误（Error 1064）
-			if b.limit <= 0 {
-				sb.WriteString(" LIMIT 18446744073709551615")
-			}
-			sb.WriteString(" OFFSET ")
-			sb.WriteString(intToStr(b.offset))
-		}
-	}
-
 	// UNION
 	if len(b.unions) > 0 {
 		result := "(" + sql.String() + ")"
@@ -209,7 +170,7 @@ func (g *MySQLGrammar) CompileSelect(b *Builder, columns []SelectColumn) string 
 		}
 		// ORDER BY / LIMIT / OFFSET / LOCK 必须放在 UNION 之后
 		var tail strings.Builder
-		appendOrderLimitOffset(&tail)
+		g.appendOrderLimitOffset(&tail, b)
 		result += tail.String()
 		if b.lockClause != "" {
 			result += " " + b.lockClause
@@ -218,13 +179,48 @@ func (g *MySQLGrammar) CompileSelect(b *Builder, columns []SelectColumn) string 
 	}
 
 	// LOCK
-	appendOrderLimitOffset(&sql)
+	g.appendOrderLimitOffset(&sql, b)
 	if b.lockClause != "" {
 		sql.WriteString(" ")
 		sql.WriteString(b.lockClause)
 	}
 
 	return sql.String()
+}
+
+func (g *MySQLGrammar) appendOrders(sql *strings.Builder, orders []OrderClause) {
+	if len(orders) == 0 {
+		return
+	}
+	sql.WriteString(" ORDER BY ")
+	for i, order := range orders {
+		if i > 0 {
+			sql.WriteString(", ")
+		}
+		if order.Raw != "" {
+			sql.WriteString(order.Raw)
+		} else {
+			sql.WriteString(g.WrapColumn(order.Column))
+			sql.WriteString(" ")
+			sql.WriteString(order.Direction)
+		}
+	}
+}
+
+func (g *MySQLGrammar) appendOrderLimitOffset(sql *strings.Builder, b *Builder) {
+	g.appendOrders(sql, b.orders)
+	if b.limit > 0 {
+		sql.WriteString(" LIMIT ")
+		sql.WriteString(intToStr(b.limit))
+	}
+	if b.offset > 0 {
+		// MySQL 的 OFFSET 必须配合 LIMIT；未设置时使用最大行数补位。
+		if b.limit <= 0 {
+			sql.WriteString(" LIMIT 18446744073709551615")
+		}
+		sql.WriteString(" OFFSET ")
+		sql.WriteString(intToStr(b.offset))
+	}
 }
 
 // CompileInsert 编译 INSERT 语句
@@ -420,11 +416,9 @@ func (g *MySQLGrammar) CompileUpdate(b *Builder, columns []string, values []any)
 	sql.WriteString(g.WrapTable(b.table))
 
 	// JOINS (MySQL 支持 UPDATE ... JOIN ...)
-	if len(b.joins) > 0 {
-		for _, join := range b.joins {
-			sql.WriteString(" ")
-			sql.WriteString(g.compileJoin(join))
-		}
+	for _, join := range b.joins {
+		sql.WriteString(" ")
+		sql.WriteString(g.compileJoin(join))
 	}
 
 	// SET
@@ -450,21 +444,7 @@ func (g *MySQLGrammar) CompileUpdate(b *Builder, columns []string, values []any)
 	}
 
 	// ORDER BY (MySQL 支持)
-	if len(b.orders) > 0 {
-		sql.WriteString(" ORDER BY ")
-		for i, order := range b.orders {
-			if i > 0 {
-				sql.WriteString(", ")
-			}
-			if order.Raw != "" {
-				sql.WriteString(order.Raw)
-			} else {
-				sql.WriteString(g.WrapColumn(order.Column))
-				sql.WriteString(" ")
-				sql.WriteString(order.Direction)
-			}
-		}
-	}
+	g.appendOrders(&sql, b.orders)
 
 	// LIMIT (MySQL 支持)
 	if b.limit > 0 {
@@ -513,21 +493,7 @@ func (g *MySQLGrammar) CompileDelete(b *Builder) string {
 	}
 
 	// ORDER BY (MySQL 支持)
-	if len(b.orders) > 0 {
-		sql.WriteString(" ORDER BY ")
-		for i, order := range b.orders {
-			if i > 0 {
-				sql.WriteString(", ")
-			}
-			if order.Raw != "" {
-				sql.WriteString(order.Raw)
-			} else {
-				sql.WriteString(g.WrapColumn(order.Column))
-				sql.WriteString(" ")
-				sql.WriteString(order.Direction)
-			}
-		}
-	}
+	g.appendOrders(&sql, b.orders)
 
 	// LIMIT (MySQL 支持)
 	if b.limit > 0 {

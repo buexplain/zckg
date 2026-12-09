@@ -195,11 +195,9 @@ func (g *PostgresGrammar) compileSelectInner(b *Builder, columns []SelectColumn)
 	}
 
 	// JOINS
-	if len(b.joins) > 0 {
-		for _, join := range b.joins {
-			sql.WriteString(" ")
-			sql.WriteString(g.compileJoin(join))
-		}
+	for _, join := range b.joins {
+		sql.WriteString(" ")
+		sql.WriteString(g.compileJoin(join))
 	}
 
 	// WHERE
@@ -229,38 +227,6 @@ func (g *PostgresGrammar) compileSelectInner(b *Builder, columns []SelectColumn)
 		sql.WriteString(g.compileHavings(b))
 	}
 
-	// ORDER BY / LIMIT / OFFSET（UNION 时必须追加在 UNION 之后，故抽为内联闭包）
-	appendOrderLimitOffset := func(sb *strings.Builder) {
-		// ORDER BY
-		if len(b.orders) > 0 {
-			sb.WriteString(" ORDER BY ")
-			for i, order := range b.orders {
-				if i > 0 {
-					sb.WriteString(", ")
-				}
-				if order.Raw != "" {
-					sb.WriteString(order.Raw)
-				} else {
-					sb.WriteString(g.WrapColumn(order.Column))
-					sb.WriteString(" ")
-					sb.WriteString(order.Direction)
-				}
-			}
-		}
-
-		// LIMIT
-		if b.limit > 0 {
-			sb.WriteString(" LIMIT ")
-			sb.WriteString(intToStr(b.limit))
-		}
-
-		// OFFSET
-		if b.offset > 0 {
-			sb.WriteString(" OFFSET ")
-			sb.WriteString(intToStr(b.offset))
-		}
-	}
-
 	// LOCK (PostgreSQL 使用 FOR SHARE 代替 LOCK IN SHARE MODE)
 	var lockSQL string
 	if b.lockClause != "" {
@@ -284,7 +250,7 @@ func (g *PostgresGrammar) compileSelectInner(b *Builder, columns []SelectColumn)
 		}
 		// ORDER BY / LIMIT / OFFSET / LOCK 必须放在 UNION 之后
 		var tail strings.Builder
-		appendOrderLimitOffset(&tail)
+		g.appendOrderLimitOffset(&tail, b)
 		result += tail.String()
 		if lockSQL != "" {
 			result += " " + lockSQL
@@ -292,13 +258,39 @@ func (g *PostgresGrammar) compileSelectInner(b *Builder, columns []SelectColumn)
 		return result
 	}
 
-	appendOrderLimitOffset(&sql)
+	g.appendOrderLimitOffset(&sql, b)
 	if lockSQL != "" {
 		sql.WriteString(" ")
 		sql.WriteString(lockSQL)
 	}
 
 	return sql.String()
+}
+
+func (g *PostgresGrammar) appendOrderLimitOffset(sql *strings.Builder, b *Builder) {
+	if len(b.orders) > 0 {
+		sql.WriteString(" ORDER BY ")
+		for i, order := range b.orders {
+			if i > 0 {
+				sql.WriteString(", ")
+			}
+			if order.Raw != "" {
+				sql.WriteString(order.Raw)
+			} else {
+				sql.WriteString(g.WrapColumn(order.Column))
+				sql.WriteString(" ")
+				sql.WriteString(order.Direction)
+			}
+		}
+	}
+	if b.limit > 0 {
+		sql.WriteString(" LIMIT ")
+		sql.WriteString(intToStr(b.limit))
+	}
+	if b.offset > 0 {
+		sql.WriteString(" OFFSET ")
+		sql.WriteString(intToStr(b.offset))
+	}
 }
 
 // CompileInsert 编译 INSERT 语句

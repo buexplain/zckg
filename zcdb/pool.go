@@ -144,7 +144,7 @@ func (p *Pool) AddSlave(ctx context.Context, dsn string) error {
 		return ErrPoolClosed
 	}
 
-	// 锁外取参数快照，避免在网络 IO 期间持有写锁
+	// 读锁内取参数快照，网络 IO 在释放锁后执行
 	p.mu.RLock()
 	driverName := p.driverName
 	maxOpenConns := p.maxOpenConns
@@ -193,8 +193,7 @@ func (p *Pool) AddSlave(ctx context.Context, dsn string) error {
 // 从库列表在读锁内快照、锁外逐个 Ping：慢从库不会挡住 AddSlave/Close 的写锁。
 // 与 Close 并发时可能 Ping 到已关闭的从库，此时返回 sql: database is closed。
 func (p *Pool) Ping(ctx context.Context) error {
-	err := p.master.PingContext(ctx)
-	if err != nil {
+	if err := p.master.PingContext(ctx); err != nil {
 		return err
 	}
 	p.mu.RLock()
@@ -230,9 +229,7 @@ func (p *Pool) Close() error {
 
 	var firstErr error
 	if master != nil {
-		if err := master.Close(); err != nil {
-			firstErr = err
-		}
+		firstErr = master.Close()
 	}
 	for _, slave := range slaves {
 		if err := slave.Close(); err != nil && firstErr == nil {

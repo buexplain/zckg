@@ -278,10 +278,7 @@ func (b *Builder) keyBy(ctx context.Context, destMap reflect.Value, keyColumn st
 			destMap.SetMapIndex(key, elem)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return nil
+	return rows.Err()
 }
 
 // Paginate 分页查询，自动计算总数。
@@ -339,9 +336,7 @@ func (b *Builder) Count(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer func(rows *sql.Rows) {
-		_ = rows.Close()
-	}(rows)
+	defer func() { _ = rows.Close() }()
 	if rows.Next() {
 		if err := rows.Scan(&count); err != nil {
 			return 0, err
@@ -365,9 +360,7 @@ func (b *Builder) Exists(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer func(rows *sql.Rows) {
-		_ = rows.Close()
-	}(rows)
+	defer func() { _ = rows.Close() }()
 
 	// 有行即存在
 	exists := rows.Next()
@@ -465,9 +458,7 @@ func (b *Builder) Value(ctx context.Context, dest any) error {
 	if err != nil {
 		return err
 	}
-	defer func(rows *sql.Rows) {
-		_ = rows.Close()
-	}(rows)
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return err

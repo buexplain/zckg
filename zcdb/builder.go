@@ -217,16 +217,8 @@ func (b *Builder) cloneInternal() *Builder {
 		clone.wheres = make([]WhereClause, len(b.wheres))
 		copy(clone.wheres, b.wheres)
 		for i := range clone.wheres {
-			if clone.wheres[i].Values != nil {
-				cp := make([]any, len(clone.wheres[i].Values))
-				copy(cp, clone.wheres[i].Values)
-				clone.wheres[i].Values = cp
-			}
-			if clone.wheres[i].Bindings != nil {
-				cp := make([]any, len(clone.wheres[i].Bindings))
-				copy(cp, clone.wheres[i].Bindings)
-				clone.wheres[i].Bindings = cp
-			}
+			clone.wheres[i].Values = cloneBindingValues(clone.wheres[i].Values)
+			clone.wheres[i].Bindings = cloneBindingValues(clone.wheres[i].Bindings)
 			if clone.wheres[i].Nested != nil {
 				clone.wheres[i].Nested = clone.wheres[i].Nested.cloneInternal()
 			}
@@ -239,22 +231,14 @@ func (b *Builder) cloneInternal() *Builder {
 		clone.groups = make([]GroupClause, len(b.groups))
 		copy(clone.groups, b.groups)
 		for i := range clone.groups {
-			if clone.groups[i].Bindings != nil {
-				cp := make([]any, len(clone.groups[i].Bindings))
-				copy(cp, clone.groups[i].Bindings)
-				clone.groups[i].Bindings = cp
-			}
+			clone.groups[i].Bindings = cloneBindingValues(clone.groups[i].Bindings)
 		}
 	}
 	if b.havings != nil {
 		clone.havings = make([]HavingClause, len(b.havings))
 		copy(clone.havings, b.havings)
 		for i := range clone.havings {
-			if clone.havings[i].Bindings != nil {
-				cp := make([]any, len(clone.havings[i].Bindings))
-				copy(cp, clone.havings[i].Bindings)
-				clone.havings[i].Bindings = cp
-			}
+			clone.havings[i].Bindings = cloneBindingValues(clone.havings[i].Bindings)
 			if clone.havings[i].Nested != nil {
 				clone.havings[i].Nested = clone.havings[i].Nested.cloneInternal()
 			}
@@ -274,6 +258,15 @@ func (b *Builder) cloneInternal() *Builder {
 		}
 	}
 	return clone
+}
+
+func cloneBindingValues(values []any) []any {
+	if values == nil {
+		return nil
+	}
+	cloned := make([]any, len(values))
+	copy(cloned, values)
+	return cloned
 }
 
 // cloneJoinClauses 递归深拷贝 join 子句列表（含任意深度的嵌套 join 组、派生表与 ON 条件）。
@@ -304,16 +297,8 @@ func cloneJoinConditions(conditions []JoinCondition) []JoinCondition {
 	conds := make([]JoinCondition, len(conditions))
 	copy(conds, conditions)
 	for j := range conds {
-		if conds[j].Bindings != nil {
-			cp := make([]any, len(conds[j].Bindings))
-			copy(cp, conds[j].Bindings)
-			conds[j].Bindings = cp
-		}
-		if conds[j].Values != nil {
-			cp := make([]any, len(conds[j].Values))
-			copy(cp, conds[j].Values)
-			conds[j].Values = cp
-		}
+		conds[j].Bindings = cloneBindingValues(conds[j].Bindings)
+		conds[j].Values = cloneBindingValues(conds[j].Values)
 		if conds[j].Sub != nil {
 			conds[j].Sub = conds[j].Sub.cloneInternal()
 		}

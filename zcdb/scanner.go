@@ -159,18 +159,17 @@ func scanAllRows(rows *sql.Rows, columns []string, dest reflect.Value, tagName s
 func makeScanValues(columns []string, info *scanFieldInfo, structValue reflect.Value) []any {
 	values := make([]any, len(columns))
 	for i, col := range columns {
-		if idx, ok := info.columnIndex[col]; ok {
-			field, ok := fieldByIndexSafe(structValue, idx)
-			if !ok {
-				// nil 嵌入指针：该列无法填充，忽略
-				values[i] = &discard{}
-			} else {
-				values[i] = &nullSafeField{field: field}
-			}
-		} else {
-			// 未匹配的列，扫描到 discard 忽略
+		idx, ok := info.columnIndex[col]
+		if !ok {
 			values[i] = &discard{}
+			continue
 		}
+		field, ok := fieldByIndexSafe(structValue, idx)
+		if !ok {
+			values[i] = &discard{}
+			continue
+		}
+		values[i] = &nullSafeField{field: field}
 	}
 	return values
 }
@@ -270,7 +269,7 @@ func (n *nullSafeField) Scan(src any) error {
 			// []byte → map[string]any（JSON 反序列化）
 			if targetType.Key().Kind() == reflect.String {
 				m := reflect.New(targetType).Interface()
-				if err := json.Unmarshal(val.Bytes(), m.(any)); err != nil {
+				if err := json.Unmarshal(val.Bytes(), m); err != nil {
 					return fmt.Errorf("%w: cannot unmarshal JSON to map: %w", ErrScanConvert, err)
 				}
 				setFinalValue(reflect.ValueOf(m).Elem())
@@ -315,17 +314,13 @@ func (n *nullSafeField) Scan(src any) error {
 			}
 			setFinalValue(reflect.ValueOf(b))
 			return nil
-		default:
-			//无需任何处理，接着往下执行
 		}
 	}
 
 	// 处理 time.Time → string 的转换（MySQL 日期时间类型）
-	if _, ok := src.(time.Time); ok {
-		if targetKind == reflect.String {
-			setFinalValue(reflect.ValueOf(src.(time.Time).Format(time.RFC3339)))
-			return nil
-		}
+	if t, ok := src.(time.Time); ok && targetKind == reflect.String {
+		setFinalValue(reflect.ValueOf(t.Format(time.RFC3339)))
+		return nil
 	}
 
 	// 处理数值 → string 的转换（SQLite/PostgreSQL 驱动对数值列返回 int64/float64，
@@ -342,8 +337,6 @@ func (n *nullSafeField) Scan(src any) error {
 		case reflect.Float32, reflect.Float64:
 			setFinalValue(reflect.ValueOf(strconv.FormatFloat(val.Float(), 'g', -1, 64)))
 			return nil
-		default:
-			// 无需任何处理，接着往下执行
 		}
 	}
 
@@ -368,7 +361,7 @@ func (n *nullSafeField) Scan(src any) error {
 			// PG/SQLite 驱动的 TEXT 列返回 string）
 			if targetType.Key().Kind() == reflect.String {
 				m := reflect.New(targetType).Interface()
-				if err := json.Unmarshal([]byte(val.String()), m.(any)); err != nil {
+				if err := json.Unmarshal([]byte(val.String()), m); err != nil {
 					return fmt.Errorf("%w: cannot unmarshal JSON to map: %w", ErrScanConvert, err)
 				}
 				setFinalValue(reflect.ValueOf(m).Elem())
@@ -413,8 +406,6 @@ func (n *nullSafeField) Scan(src any) error {
 			}
 			setFinalValue(reflect.ValueOf(f).Convert(targetType))
 			return nil
-		default:
-			//无需任何处理，接着往下执行
 		}
 	}
 
@@ -430,8 +421,6 @@ func (n *nullSafeField) Scan(src any) error {
 		case reflect.Float32, reflect.Float64:
 			setFinalValue(reflect.ValueOf(val.Float() != 0))
 			return nil
-		default:
-			//无需任何处理，接着往下执行
 		}
 	}
 

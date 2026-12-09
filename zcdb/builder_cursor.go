@@ -141,28 +141,7 @@ func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorC
 		// 查找游标列在结构体中的字段索引
 		tagName := b.tagName()
 		fieldInfo := getScanFieldInfo(destElem.Type(), tagName)
-		cursorIdx, hasCursorField := fieldInfo.columnIndex[toSnakeCase(cursorColumn)]
-		// 也尝试直接按字段名匹配；兜底同样必须遵守导出与 db:"-" 排除规则
-		if !hasCursorField {
-			for i := 0; i < destElem.NumField(); i++ {
-				field := destElem.Type().Field(i)
-				if !field.IsExported() || field.Tag.Get(tagName) == "-" {
-					continue
-				}
-				if field.Name == cursorColumn {
-					cursorIdx = []int{i}
-					hasCursorField = true
-					break
-				}
-			}
-		}
-		// 限定列名（table.column）场景：取点号后的列名再匹配结构体字段
-		if !hasCursorField {
-			if idx := strings.LastIndex(cursorColumn, "."); idx >= 0 {
-				short := cursorColumn[idx+1:]
-				cursorIdx, hasCursorField = fieldInfo.columnIndex[toSnakeCase(short)]
-			}
-		}
+		cursorIdx, hasCursorField := findCursorFieldIndex(destElem.Type(), fieldInfo, tagName, cursorColumn)
 		if !hasCursorField {
 			yield(ErrCursorFieldNotFound)
 			return
@@ -265,6 +244,30 @@ func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorC
 			}
 		}
 	}
+}
+
+// findCursorFieldIndex 依次按列映射、导出字段名、限定列名的末段查找游标字段。
+func findCursorFieldIndex(destType reflect.Type, fieldInfo *scanFieldInfo, tagName, cursorColumn string) ([]int, bool) {
+	if index, ok := fieldInfo.columnIndex[toSnakeCase(cursorColumn)]; ok {
+		return index, true
+	}
+
+	// 字段名兜底同样遵守导出与标签排除规则。
+	for i := 0; i < destType.NumField(); i++ {
+		field := destType.Field(i)
+		if !field.IsExported() || field.Tag.Get(tagName) == "-" {
+			continue
+		}
+		if field.Name == cursorColumn {
+			return []int{i}, true
+		}
+	}
+
+	if dot := strings.LastIndex(cursorColumn, "."); dot >= 0 {
+		index, ok := fieldInfo.columnIndex[toSnakeCase(cursorColumn[dot+1:])]
+		return index, ok
+	}
+	return nil, false
 }
 
 // groupWheresForCursor 在追加游标条件前把顶层 WHERE 整体括号化。

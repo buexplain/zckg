@@ -26,15 +26,7 @@ func (s *SQLiteSchemaInspector) Tables(ctx context.Context) ([]TableInfo, error)
 		_ = rows.Close()
 	}(rows)
 
-	var tables []TableInfo
-	for rows.Next() {
-		var t TableInfo
-		if err := rows.Scan(&t.Name, &t.Comment); err != nil {
-			return nil, err
-		}
-		tables = append(tables, t)
-	}
-	return tables, rows.Err()
+	return scanTableInfo(rows)
 }
 
 // Columns 通过 PRAGMA table_info 查询字段信息（注释始终为空，EXTRA 恒为空）。

@@ -227,9 +227,11 @@ func (d *DBDao) query(ctx context.Context, sqlStr string, primary bool, args ...
 // 不执行回调，也不开启第二个独立事务（不存在跨库原子事务）。
 func (d *DBDao) Transaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	// 嵌套事务检测：ctx 中已有本连接池的事务则直接传播
-	if tx, err := d.txFor(ctx); err != nil {
+	tx, err := d.txFor(ctx)
+	if err != nil {
 		return err
-	} else if tx != nil {
+	}
+	if tx != nil {
 		return fn(ctx)
 	}
 

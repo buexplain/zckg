@@ -163,14 +163,7 @@ func (b *Builder) WhereNotNull(columns ...string) *Builder {
 //	// SQL:  SELECT * FROM `users` WHERE `age` BETWEEN ? AND ?
 //	// args: [18 30]
 func (b *Builder) WhereBetween(column string, min, max any) *Builder {
-	b.wheres = append(b.wheres, WhereClause{
-		Type:    WhereTypeBetween,
-		Column:  column,
-		Min:     min,
-		Max:     max,
-		Boolean: "AND",
-	})
-	return b
+	return b.addWhereBetween(column, min, max, WhereTypeBetween, "AND")
 }
 
 // WhereNotBetween 添加一个 WHERE column NOT BETWEEN min AND max 条件。
@@ -180,14 +173,7 @@ func (b *Builder) WhereBetween(column string, min, max any) *Builder {
 //	// SQL:  SELECT * FROM `users` WHERE `age` NOT BETWEEN ? AND ?
 //	// args: [18 30]
 func (b *Builder) WhereNotBetween(column string, min, max any) *Builder {
-	b.wheres = append(b.wheres, WhereClause{
-		Type:    WhereTypeNotBetween,
-		Column:  column,
-		Min:     min,
-		Max:     max,
-		Boolean: "AND",
-	})
-	return b
+	return b.addWhereBetween(column, min, max, WhereTypeNotBetween, "AND")
 }
 
 // OrWhereBetween 添加一个 OR WHERE column BETWEEN min AND max 条件。
@@ -197,14 +183,7 @@ func (b *Builder) WhereNotBetween(column string, min, max any) *Builder {
 //	// SQL:  SELECT * FROM `users` WHERE `vip` = ? OR `age` BETWEEN ? AND ?
 //	// args: [1 18 30]
 func (b *Builder) OrWhereBetween(column string, min, max any) *Builder {
-	b.wheres = append(b.wheres, WhereClause{
-		Type:    WhereTypeBetween,
-		Column:  column,
-		Min:     min,
-		Max:     max,
-		Boolean: "OR",
-	})
-	return b
+	return b.addWhereBetween(column, min, max, WhereTypeBetween, "OR")
 }
 
 // OrWhereNotBetween 添加一个 OR WHERE column NOT BETWEEN min AND max 条件。
@@ -214,12 +193,16 @@ func (b *Builder) OrWhereBetween(column string, min, max any) *Builder {
 //	// SQL:  SELECT * FROM `users` WHERE `vip` = ? OR `age` NOT BETWEEN ? AND ?
 //	// args: [1 18 30]
 func (b *Builder) OrWhereNotBetween(column string, min, max any) *Builder {
+	return b.addWhereBetween(column, min, max, WhereTypeNotBetween, "OR")
+}
+
+func (b *Builder) addWhereBetween(column string, min, max any, wt WhereType, boolean string) *Builder {
 	b.wheres = append(b.wheres, WhereClause{
-		Type:    WhereTypeNotBetween,
+		Type:    wt,
 		Column:  column,
 		Min:     min,
 		Max:     max,
-		Boolean: "OR",
+		Boolean: boolean,
 	})
 	return b
 }
@@ -353,21 +336,7 @@ func (b *Builder) WhereColumn(first string, op string, second string) *Builder {
 //	// SQL:  SELECT * FROM `users` WHERE `status` = ? AND (`age` > ? AND `vip` = ?)
 //	// args: [active 18 1]
 func (b *Builder) WhereNested(callback func(*Builder)) *Builder {
-	nested := NewBuilder(b.grammar, b.dao)
-	nested.table = b.table
-	callback(nested)
-	if nested.err != nil {
-		b.err = nested.err
-		return b
-	}
-	if len(nested.wheres) > 0 {
-		b.wheres = append(b.wheres, WhereClause{
-			Type:    WhereTypeNested,
-			Nested:  nested,
-			Boolean: "AND",
-		})
-	}
-	return b
+	return b.addWhereNested(callback, "AND", false)
 }
 
 // OrWhereNested 添加一个 OR 连接的括号分组条件组，回调内条件仍为 AND 连接。
@@ -379,21 +348,7 @@ func (b *Builder) WhereNested(callback func(*Builder)) *Builder {
 //	// SQL:  SELECT * FROM `users` WHERE `status` = ? OR (`age` > ? AND `vip` = ?)
 //	// args: [active 60 1]
 func (b *Builder) OrWhereNested(callback func(*Builder)) *Builder {
-	nested := NewBuilder(b.grammar, b.dao)
-	nested.table = b.table
-	callback(nested)
-	if nested.err != nil {
-		b.err = nested.err
-		return b
-	}
-	if len(nested.wheres) > 0 {
-		b.wheres = append(b.wheres, WhereClause{
-			Type:    WhereTypeNested,
-			Nested:  nested,
-			Boolean: "OR",
-		})
-	}
-	return b
+	return b.addWhereNested(callback, "OR", false)
 }
 
 // WhereExists 添加一个 WHERE EXISTS (子查询) 条件。
@@ -679,7 +634,7 @@ func (b *Builder) WhereNullSafeNotEquals(column string, value any) *Builder {
 //	// SQL:  SELECT * FROM `users` WHERE NOT (`status` = ? AND `age` < ?)
 //	// args: [banned 18]
 func (b *Builder) WhereNot(callback func(*Builder)) *Builder {
-	return b.addWhereNot(callback, "AND")
+	return b.addWhereNested(callback, "AND", true)
 }
 
 // OrWhereNot 添加一个 OR NOT (...) 嵌套条件组。
@@ -691,11 +646,10 @@ func (b *Builder) WhereNot(callback func(*Builder)) *Builder {
 //	// SQL:  SELECT * FROM `users` WHERE `vip` = ? OR NOT (`status` = ?)
 //	// args: [1 banned]
 func (b *Builder) OrWhereNot(callback func(*Builder)) *Builder {
-	return b.addWhereNot(callback, "OR")
+	return b.addWhereNested(callback, "OR", true)
 }
 
-// addWhereNot 复用 WhereNested 括号机制，仅加 NOT 前缀。
-func (b *Builder) addWhereNot(callback func(*Builder), boolean string) *Builder {
+func (b *Builder) addWhereNested(callback func(*Builder), boolean string, not bool) *Builder {
 	nested := NewBuilder(b.grammar, b.dao)
 	nested.table = b.table
 	callback(nested)
@@ -708,7 +662,7 @@ func (b *Builder) addWhereNot(callback func(*Builder), boolean string) *Builder 
 			Type:    WhereTypeNested,
 			Nested:  nested,
 			Boolean: boolean,
-			Not:     true,
+			Not:     not,
 		})
 	}
 	return b
