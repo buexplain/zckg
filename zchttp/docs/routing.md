@@ -158,7 +158,7 @@ func example(r *zchttp.Router, auth zchttp.MiddlewareHandler) {
 
 | 概念 | 源码 | 测试 |
 | --- | --- | --- |
-| 路由器/分组/注册 | `router.go` | `router_test.go` |
+| 路由器/分组/注册（含冲突检测） | `router.go`、`router_trie.go` | `router_test.go`、`router_trie_test.go` |
 | 基数树插入/匹配 | `router_trie.go` | `router_trie_test.go` |
 | 注册期预计算、路径参数绑定 | `buildEntry.go` | `buildEntry_test.go` |
 | 路由级中间件 | `buildEntry.go`、`middleware.go` | `middleware_test.go` |
