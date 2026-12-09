@@ -65,18 +65,15 @@ func LoadEnv(path string) error {
 			line = strings.TrimLeft(line[6:], " \t")
 		}
 
-		idx := strings.Index(line, "=")
-		if idx < 0 {
-			// 无 "=" 的行（如拼写错误的 "PORT 8080"）静默跳过，宽松解析
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
 			continue
 		}
-		key := strings.TrimSpace(line[:idx])
-		value := strings.TrimSpace(line[idx+1:])
+		key = strings.TrimSpace(key)
 		if key == "" {
-			// 空 key 行（=value）同样静默跳过
 			continue
 		}
-		parsed[key] = unquote(value)
+		parsed[key] = unquote(strings.TrimSpace(value))
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("读取 .env 文件失败: %s: %w", path, err)
@@ -94,12 +91,13 @@ func LoadEnv(path string) error {
 // unquote 去除值两端的单引号或双引号。
 // 若引号不配对则原样返回。
 func unquote(value string) string {
-	if len(value) >= 2 {
-		first := value[0]
-		last := value[len(value)-1]
-		if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
-			return value[1 : len(value)-1]
-		}
+	if len(value) < 2 {
+		return value
+	}
+	first := value[0]
+	last := value[len(value)-1]
+	if (first == '"' || first == '\'') && first == last {
+		return value[1 : len(value)-1]
 	}
 	return value
 }

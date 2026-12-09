@@ -160,21 +160,14 @@ func castOrPanic[T any](key string, v any, def T) T {
 			var zero T
 			return zero
 		}
-		panic(&TypeMismatchError{
-			Key:      key,
-			Expected: reflect.TypeFor[T](),
-			Actual:   reflect.TypeOf(v),
-		})
+	} else if val, ok := cast(v, def); ok {
+		return val
 	}
-	val, ok := cast(v, def)
-	if !ok {
-		panic(&TypeMismatchError{
-			Key:      key,
-			Expected: reflect.TypeFor[T](),
-			Actual:   reflect.TypeOf(v),
-		})
-	}
-	return val
+	panic(&TypeMismatchError{
+		Key:      key,
+		Expected: reflect.TypeFor[T](),
+		Actual:   reflect.TypeOf(v),
+	})
 }
 
 // isNilStoredValue 报告存储值是否为 nil，包括类型化 nil 的引用类型。
