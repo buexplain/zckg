@@ -149,12 +149,12 @@ func cachedStructMeta(t reflect.Type) structMeta {
 	return m
 }
 
-// isJSONExcluded 判断字段是否被精确的 json:"-" 排除（json:"-," 是合法键名，不排除）。
 var (
 	jsonUnmarshalerType = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()
 	textUnmarshalerType = reflect.TypeOf((*encoding.TextUnmarshaler)(nil)).Elem()
 )
 
+// isJSONExcluded 判断字段是否被精确的 json:"-" 排除（json:"-," 是合法键名，不排除）。
 func isJSONExcluded(f reflect.StructField) bool {
 	return f.Tag.Get("json") == "-"
 }
@@ -184,9 +184,7 @@ func isJSONBindableTypeDepth(t reflect.Type, depth int) bool {
 	switch t.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Complex64, reflect.Complex128, reflect.UnsafePointer:
 		return false
-	case reflect.Ptr, reflect.Slice, reflect.Array:
-		return isJSONBindableTypeDepth(t.Elem(), depth+1)
-	case reflect.Map:
+	case reflect.Ptr, reflect.Slice, reflect.Array, reflect.Map:
 		return isJSONBindableTypeDepth(t.Elem(), depth+1)
 	default:
 		return true
@@ -275,7 +273,7 @@ func buildStructMetaWithVisiting(t reflect.Type, visiting map[reflect.Type]bool)
 				continue
 			}
 			if f.Type.Kind() == reflect.Ptr {
-				slog.Warn("unexported embedded pointer struct is not supported for binding, its fields are skipped; use an exported type name or value embedding",
+				slog.Default().Warn("unexported embedded pointer struct is not supported for binding, its fields are skipped; use an exported type name or value embedding",
 					"zckg", "zchttp",
 					"struct", t.Name(),
 					"field", f.Name,
@@ -291,100 +289,38 @@ func buildStructMetaWithVisiting(t reflect.Type, visiting map[reflect.Type]bool)
 
 		// 匿名嵌入的 struct/指针指向 struct：对齐 encoding/json 扁平语义，递归展开其导出字段
 		if f.Anonymous && isStructLike(f.Type) {
-			// 复用带上限的 derefType，防自引用指针类型（修复 REC-07）
 			embeddedType := derefType(f.Type)
-			if embeddedType.Kind() == reflect.Struct {
-				if visiting[embeddedType] {
-					slog.Warn("recursive embedded struct detected, embedding skipped",
-						"zckg", "zchttp",
-						"struct", t.Name(),
-						"field", f.Name,
-						"embedded", embeddedType.String(),
-					)
-					continue
-				}
-				subMeta := buildStructMetaWithVisiting(embeddedType, visiting)
-				// 父字段的 json:"-" 先于展开生效：encoding/json 整块跳过该嵌入，
-				// 子字段一律不参与 JSON；Form 链不受影响，仍按各自绑定名展开。
-				parentJSONExcluded := isJSONExcluded(f)
-				for _, subFm := range subMeta.fields {
-					if parentJSONExcluded {
-						subFm.jsonIncluded = false
-						subFm.excluded = subFm.name == ""
-					}
-					if subFm.excluded {
-						continue
-					}
-					// 多级索引：父字段索引 + 子字段索引
-					flattened := make([]int, 0, 1+len(subFm.indices))
-					flattened = append(flattened, i)
-					flattened = append(flattened, subFm.indices...)
-					subFm.indices = flattened
-					meta.fields = append(meta.fields, subFm)
-				}
+			if visiting[embeddedType] {
+				slog.Default().Warn("recursive embedded struct detected, embedding skipped",
+					"zckg", "zchttp",
+					"struct", t.Name(),
+					"field", f.Name,
+					"embedded", embeddedType.String(),
+				)
 				continue
 			}
-		}
-
-		fm := fieldMeta{indices: []int{i}, field: f}
-		fm.name = resolveFormName(f)
-		fm.jsonIncluded = !isJSONExcluded(f) && isJSONBindableType(f.Type)
-		fm.excluded = fm.name == "" && !fm.jsonIncluded
-		if fm.excluded {
-			// form:"-" 且 json:"-"：两个来源都不接收，整体跳过运行时标签解析。
-			meta.fields = append(meta.fields, fm)
+			subMeta := buildStructMetaWithVisiting(embeddedType, visiting)
+			// 父字段的 json:"-" 先于展开生效：encoding/json 整块跳过该嵌入，
+			// 子字段一律不参与 JSON；Form 链不受影响，仍按各自绑定名展开。
+			parentJSONExcluded := isJSONExcluded(f)
+			for _, subFm := range subMeta.fields {
+				if parentJSONExcluded {
+					subFm.jsonIncluded = false
+					subFm.excluded = subFm.name == ""
+				}
+				if subFm.excluded {
+					continue
+				}
+				flattened := make([]int, 0, 1+len(subFm.indices))
+				flattened = append(flattened, i)
+				flattened = append(flattened, subFm.indices...)
+				subFm.indices = flattened
+				meta.fields = append(meta.fields, subFm)
+			}
 			continue
 		}
 
-		// 文件字段判定。只有 Form 链绑定名非空时才视为文件字段；
-		// form:"-" 的字段仍可走 JSON（若未被 json:"-" 排除），不参与 multipart 文件绑定。
-		switch {
-		case fm.name != "" && f.Type == fileHeaderPtrType:
-			fm.isFile = true
-		case fm.name != "" && f.Type.Kind() == reflect.Slice && f.Type.Elem() == fileHeaderPtrType:
-			fm.isFileSlice = true
-		case f.Type.Kind() == reflect.Slice:
-			fm.isSlice = true
-		}
-
-		// nonzero 与 default 独立解析，两者不互斥。
-		// hasDefault 同时驱动运行时默认值填充（applyDefaults）与 OpenAPI required 判定；
-		// 只有 default 值能被运行时解析时才置 true，非法值按未设置处理（注册期由
-		// checkUnsupportedDefaults 输出告警），避免文档宣称一个永远不会填充的默认值。
-		if v, ok := f.Tag.Lookup("nonzero"); ok {
-			if b, err := strconv.ParseBool(v); err == nil && b {
-				fm.nonzero = true
-			}
-		}
-		if _, ok := f.Tag.Lookup("default"); ok && isDefaultSupported(f.Type) {
-			fm.defaultVal = f.Tag.Get("default")
-			if parsed, ok := parseDefaultValue(f.Type, fm.defaultVal); ok {
-				fm.hasDefault = true
-				if fm.nonzero {
-					fm.defaultSatisfiesNonzero = !parsed.IsZero()
-				}
-			}
-		}
-
-		// 时间相关标签（对绑定支持的各类字段形态解析：time.Time、其指针，以及以它们为元素的单层切片）
-		if isBoundTimeType(f.Type) {
-			fm.timeFormat = f.Tag.Get("time_format")
-			if locTag := f.Tag.Get("time_location"); locTag != "" {
-				if loc, err := time.LoadLocation(locTag); err == nil {
-					fm.timeLocation = loc
-				} else {
-					slog.Warn("invalid time_location tag, falling back to time.Local",
-						"zckg", "zchttp",
-						"tag_value", locTag,
-						"struct", t.Name(),
-						"field", f.Name,
-						"error", err,
-					)
-				}
-			}
-		}
-
-		meta.fields = append(meta.fields, fm)
+		meta.fields = append(meta.fields, buildFieldMeta(t, f, i))
 	}
 	computeStructMetaFlags(&meta)
 	meta.jsonHasFileField = typeHasFileField(t, 0, map[reflect.Type]bool{})
@@ -392,6 +328,64 @@ func buildStructMetaWithVisiting(t reflect.Type, visiting map[reflect.Type]bool)
 	checkDuplicateJSONNames(t)
 	checkIgnoreNonzeroConflict(t, meta.fields)
 	return meta
+}
+
+func buildFieldMeta(t reflect.Type, f reflect.StructField, index int) fieldMeta {
+	fm := fieldMeta{indices: []int{index}, field: f}
+	fm.name = resolveFormName(f)
+	fm.jsonIncluded = !isJSONExcluded(f) && isJSONBindableType(f.Type)
+	fm.excluded = fm.name == "" && !fm.jsonIncluded
+	if fm.excluded {
+		return fm
+	}
+
+	// 文件字段判定。只有 Form 链绑定名非空时才视为文件字段；
+	// form:"-" 的字段不参与 multipart 文件绑定。
+	switch {
+	case fm.name != "" && f.Type == fileHeaderPtrType:
+		fm.isFile = true
+	case fm.name != "" && f.Type.Kind() == reflect.Slice && f.Type.Elem() == fileHeaderPtrType:
+		fm.isFileSlice = true
+	case f.Type.Kind() == reflect.Slice:
+		fm.isSlice = true
+	}
+
+	// nonzero 与 default 独立解析，两者不互斥。
+	// hasDefault 同时驱动运行时默认值填充（applyDefaults）与 OpenAPI required 判定；
+	// 只有 default 值能被运行时解析时才置 true，非法值按未设置处理（注册期由
+	// checkUnsupportedDefaults 输出告警），避免文档宣称一个永远不会填充的默认值。
+	if v, ok := f.Tag.Lookup("nonzero"); ok {
+		if b, err := strconv.ParseBool(v); err == nil && b {
+			fm.nonzero = true
+		}
+	}
+	if _, ok := f.Tag.Lookup("default"); ok && isDefaultSupported(f.Type) {
+		fm.defaultVal = f.Tag.Get("default")
+		if parsed, ok := parseDefaultValue(f.Type, fm.defaultVal); ok {
+			fm.hasDefault = true
+			if fm.nonzero {
+				fm.defaultSatisfiesNonzero = !parsed.IsZero()
+			}
+		}
+	}
+
+	if isBoundTimeType(f.Type) {
+		fm.timeFormat = f.Tag.Get("time_format")
+		if locTag := f.Tag.Get("time_location"); locTag != "" {
+			if loc, err := time.LoadLocation(locTag); err == nil {
+				fm.timeLocation = loc
+			} else {
+				slog.Default().Warn("invalid time_location tag, falling back to time.Local",
+					"zckg", "zchttp",
+					"tag_value", locTag,
+					"struct", t.Name(),
+					"field", f.Name,
+					"error", err,
+				)
+			}
+		}
+	}
+	return fm
 }
 
 // computeStructMetaFlags 在注册期计算来源能力，请求期直接使用，避免重复扫描 fields。

@@ -85,20 +85,14 @@ func BoundReqFromContext[T any](ctx context.Context) (T, error) {
 	}
 	// 直接类型断言（T 为指针类型时命中）
 	if req, ok := val.(T); ok {
-		if bindingErr != nil {
-			return req, bindingErr
-		}
-		return req, nil
+		return req, bindingErr
 	}
 	// 兼容值类型：context 中存的是 *Struct，用户传入 Struct 时尝试解引用
 	rv := reflect.ValueOf(val)
 	if rv.Kind() == reflect.Ptr && !rv.IsNil() {
 		elem := rv.Elem().Interface()
 		if req, ok := elem.(T); ok {
-			if bindingErr != nil {
-				return req, bindingErr
-			}
-			return req, nil
+			return req, bindingErr
 		}
 	}
 	var zero T

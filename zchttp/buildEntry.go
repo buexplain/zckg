@@ -94,11 +94,9 @@ func buildEntry(handler any, globalMiddlewares, groupMiddlewares, routeMiddlewar
 	resType := t.Out(0)
 	reqIsPtr := isStructPtr(reqType)
 	resIsPtr := isStructPtr(resType)
-	var reqElemType reflect.Type
+	reqElemType := reqType
 	if reqIsPtr {
 		reqElemType = reqType.Elem()
-	} else {
-		reqElemType = reqType
 	}
 
 	// 预计算 Req 结构体的字段元信息（binding/validation/defaults 及 OpenAPI 生成使用）
@@ -233,7 +231,7 @@ func warnInertEmbeddedInRes(resType reflect.Type) {
 		}
 		switch f.Type {
 		case metaType, keepRawBodyType:
-			slog.Warn("embedded declaration only takes effect on Req, remove it from the Res struct",
+			slog.Default().Warn("embedded declaration only takes effect on Req, remove it from the Res struct",
 				"zckg", "zchttp",
 				"struct", t.Name(),
 				"field", f.Name,

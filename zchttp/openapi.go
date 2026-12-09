@@ -125,6 +125,37 @@ func GenerateOpenAPI(r *Router, info OpenAPIInfo) map[string]any {
 	// 指针字段的 default 仅在所属 struct 可被 defaults 到达时才展示。
 	g.collectDefaultsReachability(r)
 
+	infoMap := map[string]any{
+		"title":   info.Title,
+		"version": info.Version,
+	}
+	if info.Description != "" {
+		infoMap["description"] = info.Description
+	}
+
+	doc := map[string]any{
+		"openapi": "3.0.3",
+		"info":    infoMap,
+		"paths":   g.buildPaths(r),
+	}
+	if len(info.Servers) > 0 {
+		servers := make([]any, 0, len(info.Servers))
+		for _, s := range info.Servers {
+			sv := map[string]any{"url": s.URL}
+			if s.Description != "" {
+				sv["description"] = s.Description
+			}
+			servers = append(servers, sv)
+		}
+		doc["servers"] = servers
+	}
+	if len(g.schemas) > 0 {
+		doc["components"] = map[string]any{"schemas": g.schemas}
+	}
+	return doc
+}
+
+func (g *openAPIGenerator) buildPaths(r *Router) map[string]any {
 	paths := map[string]any{}
 	// 记录归一化 path+method 对应的原始模板：不同模板映射到同一 OpenAPI operation 时
 	// 无法无损表达，必须显式报错而不是静默覆盖。
@@ -188,35 +219,7 @@ func GenerateOpenAPI(r *Router, info OpenAPIInfo) map[string]any {
 		}
 		item[method] = op
 	}
-
-	infoMap := map[string]any{
-		"title":   info.Title,
-		"version": info.Version,
-	}
-	if info.Description != "" {
-		infoMap["description"] = info.Description
-	}
-
-	doc := map[string]any{
-		"openapi": "3.0.3",
-		"info":    infoMap,
-		"paths":   paths,
-	}
-	if len(info.Servers) > 0 {
-		servers := make([]any, 0, len(info.Servers))
-		for _, s := range info.Servers {
-			sv := map[string]any{"url": s.URL}
-			if s.Description != "" {
-				sv["description"] = s.Description
-			}
-			servers = append(servers, sv)
-		}
-		doc["servers"] = servers
-	}
-	if len(g.schemas) > 0 {
-		doc["components"] = map[string]any{"schemas": g.schemas}
-	}
-	return doc
+	return paths
 }
 
 // collectTypeUsages 第一遍遍历：收集请求侧所有 struct 类型是否被"值嵌套"路径到达。
@@ -269,26 +272,23 @@ func (g *openAPIGenerator) walkTypeUsage(t reflect.Type, viaValue bool, visiting
 			// 切片/数组元素是动态创建的，注册阶段无法预填
 			elem := ft.Elem()
 			if elem.Kind() == reflect.Ptr {
-				g.walkTypeUsage(elem.Elem(), false, visiting)
-			} else {
-				g.walkTypeUsage(elem, false, visiting)
+				elem = elem.Elem()
 			}
+			g.walkTypeUsage(elem, false, visiting)
 		case reflect.Map:
 			// map value 是动态创建的，注册阶段无法预填
 			elem := ft.Elem()
-			if elem.Kind() == reflect.Ptr {
-				g.walkTypeUsage(elem.Elem(), false, visiting)
-			} else if elem.Kind() == reflect.Slice || elem.Kind() == reflect.Array {
+			switch elem.Kind() {
+			case reflect.Ptr:
+				elem = elem.Elem()
+			case reflect.Slice, reflect.Array:
 				// map 值类型为切片/数组：穿透到元素类型
-				subElem := elem.Elem()
-				if subElem.Kind() == reflect.Ptr {
-					g.walkTypeUsage(subElem.Elem(), false, visiting)
-				} else {
-					g.walkTypeUsage(subElem, false, visiting)
+				elem = elem.Elem()
+				if elem.Kind() == reflect.Ptr {
+					elem = elem.Elem()
 				}
-			} else {
-				g.walkTypeUsage(elem, false, visiting)
 			}
+			g.walkTypeUsage(elem, false, visiting)
 		default:
 			// Interface / Func / Chan / UnsafePointer 等无法反射出 struct，无需处理
 		}
@@ -362,26 +362,25 @@ func (g *openAPIGenerator) walkDefaultsReachability(t reflect.Type, viaDefaults 
 			// 切片/数组元素：applyDefaults 可遍历，viaDefaults 不变
 			elem := ft.Elem()
 			if elem.Kind() == reflect.Ptr {
-				g.walkDefaultsReachability(elem.Elem(), viaDefaults, visiting)
-			} else {
-				g.walkDefaultsReachability(elem, viaDefaults, visiting)
+				elem = elem.Elem()
 			}
+			g.walkDefaultsReachability(elem, viaDefaults, visiting)
 		case reflect.Map:
 			// map 值类型为 Struct 或 *Struct：applyDefaults 可穿透，viaDefaults 不变
 			// map 值类型为 Slice/Array：applyDefaults 无法穿透，viaDefaults=false
 			elem := ft.Elem()
-			if elem.Kind() == reflect.Ptr {
-				g.walkDefaultsReachability(elem.Elem(), viaDefaults, visiting)
-			} else if elem.Kind() == reflect.Slice || elem.Kind() == reflect.Array {
-				subElem := elem.Elem()
-				if subElem.Kind() == reflect.Ptr {
-					g.walkDefaultsReachability(subElem.Elem(), false, visiting)
-				} else {
-					g.walkDefaultsReachability(subElem, false, visiting)
+			elemReachable := viaDefaults
+			switch elem.Kind() {
+			case reflect.Ptr:
+				elem = elem.Elem()
+			case reflect.Slice, reflect.Array:
+				elemReachable = false
+				elem = elem.Elem()
+				if elem.Kind() == reflect.Ptr {
+					elem = elem.Elem()
 				}
-			} else {
-				g.walkDefaultsReachability(elem, viaDefaults, visiting)
 			}
+			g.walkDefaultsReachability(elem, elemReachable, visiting)
 		default:
 			// Interface / Func / Chan / UnsafePointer 等无法反射出 struct，无需处理
 		}
@@ -730,13 +729,7 @@ func isJSONTagOmitted(tag string) bool {
 
 // parseJSONName 从 json 标签中提取字段名（去掉 omitempty 等选项）
 func parseJSONName(tag string) string {
-	if tag == "" {
-		return ""
-	}
-	if idx := strings.Index(tag, ","); idx != -1 {
-		return tag[:idx]
-	}
-	return tag
+	return tagName(tag)
 }
 
 // registerRequestSchema 以请求角色注册结构体 schema：属性名按 form（multipart 顶层请求体）
@@ -858,50 +851,64 @@ func (g *openAPIGenerator) registerStructSchema(t reflect.Type, meta structMeta,
 		}
 	}
 
-	props := map[string]any{}
+	var props map[string]any
 	var required []any
 	if form {
-		for _, fm := range meta.fields {
-			if fm.name == "" || fm.name == "-" {
-				continue
-			}
-			f := fm.field
-			if isIgnored(f) {
-				continue
-			}
-			// multipart 顶层只绑定扁平字段：命名 struct、map、数组、多层容器与
-			// 指针包裹的容器都不能被 bindValues 写入，展示它们会误导调用方。
-			if !isQueryBindableType(f.Type) && !fm.isFile && !fm.isFileSlice {
-				continue
-			}
-			props[fm.name] = g.typeToSchema(f.Type, f, 0, role, requireNonzero, 0)
-			if requiredAt[fmt.Sprint(fm.indices)] {
-				required = append(required, fm.name)
-			}
-		}
+		props, required = g.buildFormProperties(meta, role, requireNonzero, requiredAt)
 	} else {
-		for _, jf := range jsonFields(t) {
-			if isIgnored(jf.field) {
-				continue
-			}
-			// 请求侧文件字段只能来自 multipart，JSON 解码后会被清零，
-			// 展示它们会让调用方以为能用 JSON 传文件（响应侧照实描述序列化产物，不跳过）。
-			if role == roleRequest && isFileType(jf.field.Type) {
-				continue
-			}
-			props[jf.name] = g.typeToSchema(jf.field.Type, jf.field, 0, role, requireNonzero, 0)
-			if requiredAt[fmt.Sprint(jf.index)] {
-				required = append(required, jf.name)
-			} else if jf.field.Anonymous && isStructLike(jf.field.Type) && requiredEmbedPrefixes[fmt.Sprint(jf.index)] {
-				required = append(required, jf.name)
-			}
-		}
+		props, required = g.buildJSONProperties(t, role, requireNonzero, requiredAt, requiredEmbedPrefixes)
 	}
 	obj["properties"] = props
 	if len(required) > 0 {
 		obj["required"] = required
 	}
 	return refSchema(name)
+}
+
+func (g *openAPIGenerator) buildFormProperties(meta structMeta, role schemaRole, requireNonzero bool, requiredAt map[string]bool) (map[string]any, []any) {
+	props := map[string]any{}
+	var required []any
+	for _, fm := range meta.fields {
+		if fm.name == "" || fm.name == "-" {
+			continue
+		}
+		f := fm.field
+		if isIgnored(f) {
+			continue
+		}
+		// multipart 顶层只绑定扁平字段：命名 struct、map、数组、多层容器与
+		// 指针包裹的容器都不能被 bindValues 写入，展示它们会误导调用方。
+		if !isQueryBindableType(f.Type) && !fm.isFile && !fm.isFileSlice {
+			continue
+		}
+		props[fm.name] = g.typeToSchema(f.Type, f, 0, role, requireNonzero, 0)
+		if requiredAt[fmt.Sprint(fm.indices)] {
+			required = append(required, fm.name)
+		}
+	}
+	return props, required
+}
+
+func (g *openAPIGenerator) buildJSONProperties(t reflect.Type, role schemaRole, requireNonzero bool, requiredAt, requiredEmbedPrefixes map[string]bool) (map[string]any, []any) {
+	props := map[string]any{}
+	var required []any
+	for _, jf := range jsonFields(t) {
+		if isIgnored(jf.field) {
+			continue
+		}
+		// 请求侧文件字段只能来自 multipart，JSON 解码后会被清零，
+		// 展示它们会让调用方以为能用 JSON 传文件（响应侧照实描述序列化产物，不跳过）。
+		if role == roleRequest && isFileType(jf.field.Type) {
+			continue
+		}
+		props[jf.name] = g.typeToSchema(jf.field.Type, jf.field, 0, role, requireNonzero, 0)
+		if requiredAt[fmt.Sprint(jf.index)] {
+			required = append(required, jf.name)
+		} else if jf.field.Anonymous && isStructLike(jf.field.Type) && requiredEmbedPrefixes[fmt.Sprint(jf.index)] {
+			required = append(required, jf.name)
+		}
+	}
+	return props, required
 }
 
 // jsonField 是 encoding/json 对结构体可见的一个字段
@@ -1284,7 +1291,7 @@ func (g *openAPIGenerator) decorate(schema map[string]any, field reflect.StructF
 		if v, ok := exampleForSchema(schema, ex); ok {
 			schema["example"] = v
 		} else {
-			slog.Warn("example tag is not a JSON object for an object schema, skipped",
+			slog.Default().Warn("example tag is not a JSON object for an object schema, skipped",
 				"zckg", "zchttp",
 				"field", field.Name,
 				"example", ex,

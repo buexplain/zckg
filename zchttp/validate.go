@@ -95,11 +95,8 @@ func hasNonzeroInTree(t reflect.Type, visiting map[reflect.Type]bool) bool {
 	defer delete(visiting, t)
 
 	switch t.Kind() {
-	case reflect.Slice, reflect.Array:
+	case reflect.Slice, reflect.Array, reflect.Map:
 		return hasNonzeroInTree(t.Elem(), visiting)
-	case reflect.Map:
-		return hasNonzeroInTree(t.Elem(), visiting)
-	default:
 	}
 	if t.Kind() != reflect.Struct {
 		return false
@@ -202,15 +199,15 @@ func validateNonzeroWalk(v reflect.Value, meta structMeta, visited map[visitKey]
 			continue
 		}
 		subV, wasPtr := derefValue(fv)
-		if subV.Kind() == reflect.Struct {
+		switch subV.Kind() {
+		case reflect.Struct:
 			subMeta := cachedStructMeta(subV.Type())
 			// 指针解引用后的目标是真实堆对象（地址稳定）；
 			// 值类型字段与所属 struct 同属一块内存，继承临时副本标记
 			if err := validateNonzeroWalk(subV, subMeta, visited, prefix+fm.name+".", isTempCopy && !wasPtr); err != nil {
 				return err
 			}
-		} else if subV.Kind() == reflect.Slice {
-			// 结构体切片/结构体指针切片：递归校验每个元素的 nonzero 字段
+		case reflect.Slice, reflect.Array:
 			elemType := subV.Type().Elem()
 			isPtrElem := elemType.Kind() == reflect.Ptr
 			if isPtrElem {
@@ -226,37 +223,13 @@ func validateNonzeroWalk(v reflect.Value, meta structMeta, visited map[visitKey]
 						}
 						elem = elem.Elem()
 					}
-					// 切片元素位于共享的底层数组，地址稳定，非临时副本
+					// 容器元素地址稳定，非临时副本
 					if err := validateNonzeroWalk(elem, subMeta, visited, prefix+fm.name+".", false); err != nil {
 						return err
 					}
 				}
 			}
-		} else if subV.Kind() == reflect.Array {
-			// 结构体数组/结构体指针数组：与切片相同处理（P2-02 四函数对齐联动，
-			// 数组元素的 default 填充已支持，nonzero 校验必须同步对齐）
-			elemType := subV.Type().Elem()
-			isPtrElem := elemType.Kind() == reflect.Ptr
-			if isPtrElem {
-				elemType = elemType.Elem()
-			}
-			if elemType.Kind() == reflect.Struct {
-				subMeta := cachedStructMeta(elemType)
-				for i := 0; i < subV.Len(); i++ {
-					elem := subV.Index(i)
-					if isPtrElem {
-						if elem.IsNil() {
-							continue
-						}
-						elem = elem.Elem()
-					}
-					// 数组元素内嵌于字段值（或其指针目标），地址稳定，非临时副本
-					if err := validateNonzeroWalk(elem, subMeta, visited, prefix+fm.name+".", false); err != nil {
-						return err
-					}
-				}
-			}
-		} else if subV.Kind() == reflect.Map {
+		case reflect.Map:
 			// map[string]Struct / map[string]*Struct：递归校验每个 value 的 nonzero 字段
 			valType := subV.Type().Elem()
 			isPtrVal := valType.Kind() == reflect.Ptr

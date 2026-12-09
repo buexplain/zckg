@@ -141,7 +141,7 @@ func DefaultResponseHandler(w http.ResponseWriter, r *http.Request, res any) {
 	if err == nil {
 		return
 	}
-	slog.Error("json encode failed in DefaultResponseHandler", "zckg", "zchttp", "error", err, "path", r.URL.Path)
+	slog.Default().Error("json encode failed in DefaultResponseHandler", "zckg", "zchttp", "error", err, "path", r.URL.Path)
 	if errors.Is(err, errJSONEncode) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -157,17 +157,15 @@ func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, err error) {
 	if IsResponseWritten(w) {
 		return
 	}
-	slog.Error("request failed with internal error", "zckg", "zchttp", "error", err, "method", r.Method, "path", r.URL.Path)
+	slog.Default().Error("request failed with internal error", "zckg", "zchttp", "error", err, "method", r.Method, "path", r.URL.Path)
 	if WantHtml(r) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("<h1>500 Internal Server Error</h1><p>internal server error</p>"))
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusInternalServerError)
-	if encErr := encodeJSON(w, Response{Data: nil, Code: http.StatusInternalServerError, Message: "internal server error"}); encErr != nil {
-		slog.Error("json encode failed in DefaultErrorHandler", "zckg", "zchttp", "error", encErr, "path", r.URL.Path)
+	if encErr := writeJSONErrorResponse(w, http.StatusInternalServerError, "internal server error"); encErr != nil {
+		slog.Default().Error("json encode failed in DefaultErrorHandler", "zckg", "zchttp", "error", encErr, "path", r.URL.Path)
 	}
 }
 
@@ -188,7 +186,7 @@ func DefaultValidationErrorHandler(w http.ResponseWriter, r *http.Request, err e
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
 	if encErr := encodeJSON(w, Response{Data: nil, Code: http.StatusBadRequest, Message: err.Error()}); encErr != nil {
-		slog.Error("json encode failed in DefaultValidationErrorHandler", "zckg", "zchttp", "error", encErr, "path", r.URL.Path)
+		slog.Default().Error("json encode failed in DefaultValidationErrorHandler", "zckg", "zchttp", "error", encErr, "path", r.URL.Path)
 	}
 }
 
@@ -196,7 +194,7 @@ func DefaultValidationErrorHandler(w http.ResponseWriter, r *http.Request, err e
 // 响应体仅包含 "internal server error" 通用消息，不向客户端暴露完整堆栈，防止泄露服务端内部结构。
 func DefaultPanicHandler(w http.ResponseWriter, r *http.Request, recovered any) {
 	stack := debug.Stack()
-	slog.Error("panic recovered",
+	slog.Default().Error("panic recovered",
 		"zckg", "zchttp",
 		"method", r.Method,
 		"path", r.URL.Path,
@@ -212,10 +210,8 @@ func DefaultPanicHandler(w http.ResponseWriter, r *http.Request, recovered any) 
 		_, _ = w.Write([]byte("<h1>500 Internal Server Error</h1><p>internal server error</p>"))
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusInternalServerError)
-	if encErr := encodeJSON(w, Response{Data: nil, Code: http.StatusInternalServerError, Message: "internal server error"}); encErr != nil {
-		slog.Error("json encode failed in DefaultPanicHandler", "zckg", "zchttp", "error", encErr, "path", r.URL.Path)
+	if encErr := writeJSONErrorResponse(w, http.StatusInternalServerError, "internal server error"); encErr != nil {
+		slog.Default().Error("json encode failed in DefaultPanicHandler", "zckg", "zchttp", "error", encErr, "path", r.URL.Path)
 	}
 }
 
@@ -231,17 +227,21 @@ func DefaultNotFoundHandler(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("<h1>404 Not Found</h1><p>" + html.EscapeString(r.URL.Path) + "</p>"))
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusNotFound)
-	if encErr := encodeJSON(w, Response{Data: nil, Code: http.StatusNotFound, Message: "not found"}); encErr != nil {
-		slog.Error("json encode failed in DefaultNotFoundHandler", "zckg", "zchttp", "error", encErr, "path", r.URL.Path)
+	if encErr := writeJSONErrorResponse(w, http.StatusNotFound, "not found"); encErr != nil {
+		slog.Default().Error("json encode failed in DefaultNotFoundHandler", "zckg", "zchttp", "error", encErr, "path", r.URL.Path)
 	}
+}
+
+func writeJSONErrorResponse(w http.ResponseWriter, statusCode int, message string) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	return encodeJSON(w, Response{Data: nil, Code: statusCode, Message: message})
 }
 
 func invokePanicHandler(handler PanicHandler, w http.ResponseWriter, r *http.Request, recovered any) {
 	defer func() {
 		if handlerPanic := recover(); handlerPanic != nil {
-			slog.Error("panic handler panicked",
+			slog.Default().Error("panic handler panicked",
 				"zckg", "zchttp",
 				"method", r.Method,
 				"path", r.URL.Path,
@@ -320,8 +320,7 @@ func (e *HttpEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 2. 命中路由后立即构造 Req 并绑定请求数据（不做参数校验），
 	//    使中间件可通过 BoundReqFromContext 提前检查请求数据
 	//    使用注册阶段预计算的 reqElemType 与 reqMeta，始终创建指向结构体的指针用于参数绑定
-	var reqPtr reflect.Value
-	reqPtr = reflect.New(entry.reqElemType)
+	reqPtr := reflect.New(entry.reqElemType)
 	reqPtr.Elem().Set(entry.defaultReq)
 	if entry.needsDeepCopy {
 		// 模板中存在非 nil 引用类型字段（指针/切片/map），

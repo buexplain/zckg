@@ -104,11 +104,6 @@ func bindBody(r *http.Request, reqPtr reflect.Value, meta structMeta, multipartM
 	}
 
 	switch contentType {
-	case "application/json":
-		if !meta.hasJSON {
-			return nil
-		}
-		return decodeJSONIntoReq(r.Body, reqPtr, meta)
 	case "application/x-www-form-urlencoded":
 		if !meta.hasFormText {
 			return nil
@@ -133,7 +128,7 @@ func bindBody(r *http.Request, reqPtr reflect.Value, meta structMeta, multipartM
 		r.PostForm = fake.PostForm
 		return bindValues(reqPtr, r.MultipartForm.Value, r.MultipartForm.File, meta)
 	default:
-		// 未知 Content-Type：若有请求体则尝试按 JSON 解析，否则不绑定
+		// application/json 与未知 Content-Type 均尝试按 JSON 解析；空请求体不绑定
 		if !meta.hasJSON {
 			return nil
 		}
@@ -290,7 +285,7 @@ func bindValuesMode(reqPtr reflect.Value, values map[string][]string, files map[
 
 // bindPathParams 将捕获的路由路径参数值按注册顺序写入 Req 字段。
 // 路径参数覆盖同名 query/body 值，必须在 bindRequestData 之后调用。
-// 单个参数转换失败立即返回错误（区别于 bindValues 的尽力绑定策略）；
+// 单个参数转换失败立即返回错误，与 query/body 的严格绑定策略一致；
 // 通配零段命中时无捕获值，跳过绑定以保留模板默认值或零值。
 func bindPathParams(reqPtr reflect.Value, params []pathParamBinding, values []string) error {
 	elem := reqPtr.Elem()
@@ -482,10 +477,11 @@ func isScalarType(t reflect.Type) bool {
 		}
 		t = t.Elem()
 	}
-	if t == timeType {
-		return true
-	}
-	switch t.Kind() {
+	return t == timeType || isPrimitiveScalar(t.Kind())
+}
+
+func isPrimitiveScalar(kind reflect.Kind) bool {
+	switch kind {
 	case reflect.String, reflect.Bool,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
@@ -527,17 +523,7 @@ func setTime(fieldValue reflect.Value, value, timeFormat string, loc *time.Locat
 	case "unixnano":
 		return setUnix(fieldValue, value, time.Nanosecond, loc)
 	case "":
-		// 自动探测：纯数字视为时间戳，否则尝试常见字符串布局
-		if isAllDigits(value) {
-			return setUnixAuto(fieldValue, value, loc)
-		}
-		for _, layout := range defaultTimeLayouts {
-			if tv, err := time.ParseInLocation(layout, value, loc); err == nil {
-				fieldValue.Set(reflect.ValueOf(tv))
-				return nil
-			}
-		}
-		return fmt.Errorf("cannot parse %q as time.Time", value)
+		return setTimeAuto(fieldValue, value, loc)
 	default:
 		// 将 timeFormat 作为 Go layout 解析
 		tv, err := time.ParseInLocation(timeFormat, value, loc)
@@ -547,6 +533,19 @@ func setTime(fieldValue reflect.Value, value, timeFormat string, loc *time.Locat
 		fieldValue.Set(reflect.ValueOf(tv))
 		return nil
 	}
+}
+
+func setTimeAuto(fieldValue reflect.Value, value string, loc *time.Location) error {
+	if isAllDigits(value) {
+		return setUnixAuto(fieldValue, value, loc)
+	}
+	for _, layout := range defaultTimeLayouts {
+		if tv, err := time.ParseInLocation(layout, value, loc); err == nil {
+			fieldValue.Set(reflect.ValueOf(tv))
+			return nil
+		}
+	}
+	return fmt.Errorf("cannot parse %q as time.Time", value)
 }
 
 // setUnix 按给定精度将时间戳字符串解析为 time.Time，避免先统一换算为纳秒导致溢出。
