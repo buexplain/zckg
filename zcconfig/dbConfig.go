@@ -44,7 +44,7 @@ import (
 //
 //	// 建池前由调用方导入驱动；本例需 import _ "github.com/go-sql-driver/mysql" 注册 "mysql"。
 //	// Driver 必须是实际的 database/sql 注册名；生成 DSN 不注册驱动，也不回填 Driver。
-//	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+//	pool, err := zcdb.NewPool(ctx, zcdb.PoolConfig{
 //		DriverName: testDB.Driver,
 //		DSN:        masterDSN,
 //		SlaveDSNs:  slaveDSNs,

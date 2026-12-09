@@ -6,7 +6,7 @@ zcdb 是 `database/sql` 之上的查询构造与执行层：**Builder 累积查�
 
 ```go
 func example() {
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{DriverName: "sqlite", DSN: "file::memory:?cache=shared"})
+	pool, err := zcdb.NewPool(ctx, zcdb.PoolConfig{DriverName: "sqlite", DSN: "file::memory:?cache=shared"})
 	if err != nil {
 		panic(err)
 	}

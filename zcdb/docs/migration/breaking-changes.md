@@ -10,6 +10,7 @@
 - `ErrPluckColumns` 已移除，替换为 `ErrPluckDest` / `ErrPluckMapDest` / `ErrKeyByDest`。
 - 写语句携带 `ORDER BY` / `LIMIT` 时，方言或语句形态不支持会在编译期返回 `ErrWriteOrderLimitUnsupported`，不再静默忽略。
 - `NewDBDao` 的第五参数启用后，Builder 编译出的 SQL 末尾会自动追加默认注释。
+- `NewPool` / `AddSlave` / `PickReadDB` 首位新增 `ctx`，`SlaveStrategy.Pick` 首位新增 `ctx`；`PickWriteDB` 签名不变。
 
 ## 版本矩阵
 
@@ -22,6 +23,7 @@
 | `SlowSQLCallback` 增加 `grammar` 参数 | v1.5.1 及更早 | v1.6.0 |
 | 写语句 `ORDER BY` / `LIMIT` 编译期拒绝 | v1.6.1 及更早 | v1.7.0 |
 | `Pluck` 拆分与错误哨兵调整 | v1.7.0 及更早 | v1.8.0 |
+| `NewPool` / `AddSlave` / `PickReadDB` / `SlaveStrategy.Pick` 增加 `ctx` | v1.11.0 及更早 | 当前代码 |
 
 > 版本边界以仓库 tag 为准（`git tag --contains <commit>` 可确认某提交进入的最早 tag）；尚未发版的变更先写「当前代码」，发版后必须替换为对应版本号。示例统一包在 `func example()` 中，仅用于语法检查（`db`、`pool`、`ctx` 等是外部变量）。
 
@@ -295,6 +297,50 @@ func example() {
 - 只影响 Builder 的编译出口；DAO 原生 `Exec` / `Query` / `QueryPrimary`、Schema 查询、直接调用 `Grammar` 都不会自动追加。SQLite `Truncate` 的辅助语句也不会自动追加。
 - `Comment(text)` 可覆盖或清空；`Clone` 保留当前注释状态（包括显式清空）。
 
+## NewPool / AddSlave / PickReadDB / SlaveStrategy：增加 ctx 参数
+
+连接池层的建连与路由入口补上 `ctx`，让调用方能取消、能用自己的 deadline 约束，全程不再内部 `context.Background()`。
+
+```go
+func example() {
+	// 旧（v1.11.0 及更早）：无 ctx，调用方只能等满 ConnectTimeout
+	pool, err := zcdb.NewPool(zcdb.PoolConfig{DriverName: "mysql", DSN: dsn})
+	_ = pool.AddSlave(slaveDSN)
+	_ = pool.PickReadDB()
+	_, _ = err
+}
+```
+
+```go
+func example() {
+	// 新：首位补 ctx
+	pool, err := zcdb.NewPool(ctx, zcdb.PoolConfig{DriverName: "mysql", DSN: dsn})
+	_ = pool.AddSlave(ctx, slaveDSN)
+	_ = pool.PickReadDB(ctx)
+	_, _ = err
+}
+```
+
+自定义从库策略的实现签名同步变化：
+
+```go
+type myStrategy struct{}
+
+func (myStrategy) Pick(ctx context.Context, slaves []*sql.DB) *sql.DB {
+	return slaves[0]
+}
+```
+
+影响：
+
+- 所有旧调用都因参数个数不足而无法编译，属于「必然被发现」的破坏性变更。
+- `ConnectTimeout` 语义变化：从「绝对超时」变为「单次 Ping 的上限」，与 `ctx` 取交集。调用方 deadline 更短时以来访者为准。
+- **它只在驱动遵守 `PingContext` 的 ctx 时有效**：驱动在连接握手阶段无视 ctx 时，`NewPool` / `AddSlave` 仍会阻塞到驱动自行返回，此时只能靠调用方 ctx 的 deadline 表达意图。
+- ctx 必须非 nil（与 `database/sql` 的约定一致），zcdb 不做 nil 防御。
+- `PickWriteDB()` 签名不变：它固定返回主库、不经过 `SlaveStrategy`，没有可传播 ctx 的环节。
+- `Pool.Close()` / `DBDao.Close()` 签名不变（`sql.DB.Close` 没有 ctx 版本），但锁粒度已改：驱动的 `Close` 移出写锁，不再阻塞读路由。
+- `Pool.Ping(ctx)` 签名不变，但从库列表改为锁内快照、锁外逐个 Ping，不再挡住 `AddSlave` / `Close` 的写锁。
+
 ## 迁移对照总表
 
 | # | 变更 | 旧写法 | 新写法 | 失败形态 |
@@ -308,6 +354,8 @@ func example() {
 | 7 | 默认注释 | 无注释 | 第五参数传 `""` 保持基线，或传固定短标识 | 无编译错误；SQL 文本变化 |
 | 8 | 写语句 ORDER BY/LIMIT（PG/SQLite） | 静默忽略、扩大写范围 | 先取主键再写，或删掉子句 | `ErrWriteOrderLimitUnsupported` |
 | 9 | 写语句 ORDER BY/LIMIT（MySQL 多表/DeleteJoin） | 执行期 1221 / 静默忽略 | 去掉子句或改「先取主键 + WhereIn」 | `ErrWriteOrderLimitUnsupported` |
+| 10 | `NewPool` / `AddSlave` / `PickReadDB` 增加 ctx | `NewPool(cfg)` / `AddSlave(dsn)` / `PickReadDB()` | `NewPool(ctx, cfg)` / `AddSlave(ctx, dsn)` / `PickReadDB(ctx)` | 编译错误 |
+| 11 | `SlaveStrategy.Pick` 增加 ctx | `Pick(slaves []*sql.DB) *sql.DB` | `Pick(ctx context.Context, slaves []*sql.DB) *sql.DB` | 自定义策略编译错误 |
 
 ## 按版本升级的检查清单
 
@@ -341,6 +389,16 @@ func example() {
 - [ ] 检查是否有「把 map 传给 `Pluck`」的旧代码：现在返回 `ErrPluckDest`。
 - [ ] 检查复用同一 Builder 的调用点：`Pluck` / `PluckMap` / `KeyBy` 都会覆盖 SELECT 列，必要时先 `Clone()`。
 - [ ] 跑 `go test ./zcdb/... -count=1`，并确认新增的 map 列序用例真实覆盖了键值方向。
+
+### 从 v1.11.0 升级到当前代码（连接池 ctx）
+
+- [ ] 搜索所有 `zcdb.NewPool(` / `NewPool(` 调用，首位补 `ctx`。
+- [ ] 搜索所有 `.AddSlave(` 调用，首位补 `ctx`。
+- [ ] 搜索所有 `.PickReadDB()` 调用，补 `ctx`；`PickWriteDB()` 不变。
+- [ ] 搜索自定义 `SlaveStrategy` 实现，`Pick` 首位补 `ctx context.Context`。
+- [ ] 复核依赖 `ConnectTimeout` 作为「整体建池超时」的调用方：它现在只是单次 Ping 上限，整体 deadline 要靠自己的 ctx。
+- [ ] 确认驱动是否遵守 `PingContext` 的 ctx；不遵守时改用自己的 ctx deadline 兜底。
+- [ ] `go build ./...` 确认没有遗漏的调用点。
 
 ### 通用验收
 

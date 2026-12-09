@@ -96,7 +96,7 @@ import (
 )
 
 func main() {
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(context.Background(), zcdb.PoolConfig{
 		DriverName: "mysql",
 		DSN:        "user:pass@tcp(127.0.0.1:3306)/test?parseTime=true",
 	})

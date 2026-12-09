@@ -58,7 +58,7 @@ func main() {
 
 	// 1. 建池 + DAO。SQLite 的 :memory: 是「每连接一个独立内存库」，
 	//    必须把最大连接数限制为 1，否则建表连接与查询连接看到的不是同一个库。
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(ctx, zcdb.PoolConfig{
 		DriverName:   "sqlite",
 		DSN:          ":memory:",
 		MaxOpenConns: 1,

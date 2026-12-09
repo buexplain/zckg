@@ -5,8 +5,8 @@
 ## 创建顺序
 
 ```
-PoolConfig{DriverName, DSN, SlaveDSNs, 池参数, ConnectTimeout, SlaveStrategy}
-        │ NewPool：sql.Open → SetMaxOpenConns/SetMaxIdleConns/SetConnMaxLifetime → Ping（带超时）
+ctx + PoolConfig{DriverName, DSN, SlaveDSNs, 池参数, ConnectTimeout, SlaveStrategy}
+        │ NewPool：sql.Open → SetMaxOpenConns/SetMaxIdleConns/SetConnMaxLifetime → Ping（ctx ∩ ConnectTimeout）
         ▼
       Pool（master *sql.DB + slaves []*sql.DB + SlaveStrategy）
         │ NewDBDao(pool, dialect, onSQL, tagName, comment)
@@ -14,7 +14,10 @@ PoolConfig{DriverName, DSN, SlaveDSNs, 池参数, ConnectTimeout, SlaveStrategy}
      DBDao（pool + grammar + tagName + comment + onSQL）
 ```
 
-- `NewPool` 打开主库并 Ping；每个从库 DSN 也各自 `sql.Open` + Ping，任一失败则关闭已建连接并返回 `ErrPoolConnect`（底层错误用 `%w` 包装）。
+- `NewPool(ctx, cfg)` 打开主库并 Ping；每个从库 DSN 也各自 `sql.Open` + Ping，任一失败则关闭已建连接并返回 `ErrPoolConnect`（底层错误用 `%w` 包装）。
+- `ctx` 控制建池全程的取消与截止时间，必须非 nil。ctx 已取消时立即返回，`errors.Is(err, context.Canceled / context.DeadlineExceeded)` 仍可匹配。
+- `ConnectTimeout` 是**单次 Ping 的上限**，与 `ctx` 取交集而不是覆盖它：调用方 deadline 更短时以来访者为准。
+- **`ConnectTimeout` 只在驱动遵守 `PingContext` 的 ctx 时有效**：驱动在连接握手阶段无视 ctx 时，`NewPool`/`AddSlave` 仍会阻塞到驱动自行返回，此时只能靠调用方 ctx 的 deadline 表达意图。
 - 默认值：`MaxOpenConns=50`、`MaxIdleConns=50`、`ConnMaxLifetimeSecond=600`、`ConnectTimeout=5s`、`SlaveStrategy=RandomStrategy`；`<=0` 取默认值。
 - `dialect` 决定 Grammar：`mysql`；`postgresql`/`postgres`/`pgsql`；`sqlite`/`sqlite3`。空值 `ErrDialectRequired`，未知 `ErrUnknownDialect`，pool 为 nil `ErrPoolRequired`。
 - `tagName` 空串使用 `db`；`comment` 在 DAO 创建时规范化并保存，之后不可变。
@@ -34,7 +37,9 @@ PoolConfig{DriverName, DSN, SlaveDSNs, 池参数, ConnectTimeout, SlaveStrategy}
 
 Builder 的 `query` 内部入口只判断「锁子句非空或 `usePrimary`」；事务检测在 `DBDao` 层。因此 `Primary()` 只影响路由、不改变 SQL。
 
-`PickReadDB` 的从库选择由 `SlaveStrategy` 决定：内置 `RandomStrategy`（默认）与 `RoundRobinStrategy`；`Pick` 返回 nil 时降级主库。`AddSlave` 可在运行期热加载，失败不影响已建连接。
+`PickReadDB(ctx)` 的从库选择由 `SlaveStrategy` 决定：内置 `RandomStrategy`（默认）与 `RoundRobinStrategy`；`Pick` 返回 nil 时降级主库。`AddSlave(ctx, dsn)` 可在运行期热加载，失败不影响已建连接。
+
+`SlaveStrategy.Pick(ctx, slaves)` 收到 `PickReadDB` 原样透传的调用方 ctx，供需要 I/O 的策略（健康探测、读权重等）传播取消与截止时间；两个内置策略是纯内存操作，不使用该参数。`PickWriteDB()` 固定返回主库、不经过策略，没有可传播 ctx 的环节，故不接收 ctx。
 
 ## 事务
 
@@ -87,6 +92,20 @@ func example() {
 - 关闭后 `AddSlave` 返回 `ErrPoolClosed`；`PickReadDB`/`PickWriteDB` 仍返回已关闭的连接（签名所限不做快速失败），后续查询报 `sql: database is closed`；
 - `Ping(ctx)` 依次 Ping 主库与全部从库，任一失败返回该错误；
 - `db.Close()` 委托给池；推荐在进程退出流程（如 zcquit 的高级别清理 handler）调用一次。
+
+### 锁粒度
+
+`Pool` 的三处网络 I/O 都在锁外执行，避免慢驱动或不可达从库挡住读路由：
+
+| 操作 | 锁内 | 锁外 |
+|---|---|---|
+| `AddSlave(ctx, dsn)` | 短暂持写锁 append（并复检 `closed`） | `sql.Open` + `Ping` |
+| `Close()` | 短暂持写锁摘除 `slaves` | 主库与全部从库的 `Close` |
+| `Ping(ctx)` | 短暂持读锁快照 `slaves` | 逐个 `PingContext` |
+
+`Close()` 不可取消（`database/sql` 的 `sql.DB.Close` 没有 ctx 版本），但它不再阻塞 `PickReadDB`/`PickWriteDB`——旧实现在写锁内 `Close`，驱动 Close 慢时已取消 ctx 的查询会卡在路由层的读锁上、走不到 `QueryContext`，ctx 取消被吞掉。
+
+`Ping(ctx)` 与 `Close()` 并发时可能 Ping 到已关闭的从库，此时返回 `sql: database is closed`。
 
 ## 相关阅读
 

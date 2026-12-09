@@ -56,7 +56,7 @@ type User struct {
 func main() {
 	// 1. 数据库：内存 SQLite。":memory:" 的每个连接是独立的内存库，
 	// 连接池限制为单连接，保证所有查询共享同一份数据
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(context.Background(), zcdb.PoolConfig{
 		DriverName:   "sqlite",
 		DSN:          ":memory:",
 		MaxOpenConns: 1,

@@ -279,7 +279,7 @@ type User struct {
 
 func main() {
 	ctx := context.Background()
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(ctx, zcdb.PoolConfig{
 		DriverName:   "sqlite",
 		DSN:          ":memory:",
 		MaxOpenConns: 1,
