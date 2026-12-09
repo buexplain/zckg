@@ -73,6 +73,27 @@ func findDocExample(t *testing.T, examples []docExample, want string, match func
 	return found[0]
 }
 
+func formatQuitDocExample(t *testing.T, source, name string) string {
+	t.Helper()
+	formatted, err := format.Source([]byte("package main\n\n" + source))
+	if err != nil {
+		t.Fatalf("格式化%s示例: %v", name, err)
+	}
+	return string(formatted)
+}
+
+func assertQuitDocSequence(t *testing.T, source, name string, fragments ...string) {
+	t.Helper()
+	previous := -1
+	for _, want := range fragments {
+		position := strings.Index(source, want)
+		if strings.Count(source, want) != 1 || position <= previous {
+			t.Fatalf("%s示例缺少唯一且顺序正确的 %q\n%.4096s", name, want, source)
+		}
+		previous = position
+	}
+}
+
 // buildQuitDocExample 在独立临时 module 内编译真实示例，产物仅用于本次测试。
 func buildQuitDocExample(t *testing.T, source string) string {
 	t.Helper()
@@ -138,28 +159,17 @@ func TestDocExamples_BasicWaitsForWorker(t *testing.T) {
 	example := findDocExample(t, quitDocExamples(t), "基本用法", func(ex docExample) bool {
 		return strings.Contains(ex.source, "<-workerDone") && strings.Contains(ex.source, "zcquit.AddSigHandler(0")
 	})
-	source, err := format.Source([]byte("package main\n\n" + example.source))
-	if err != nil {
-		t.Fatalf("格式化基本示例: %v", err)
-	}
-	got := string(source)
+	got := formatQuitDocExample(t, example.source, "基本")
 	// 精确匹配完整注册调用，不能由注释中提及 workerDone 或 main 中独立等待冒充。
 	waitHandler := "zcquit.AddSigHandler(0, func(sig os.Signal) {\n\t\t<-workerDone\n\t\tslog.Info(\"业务协程已结束\", \"signal\", sig)\n\t})"
-	previous := -1
-	for _, want := range []string{
+	assertQuitDocSequence(t, got, "基本",
 		"workerDone := make(chan struct{})",
 		"go runServer(workerStart, workerDone)",
 		waitHandler,
 		"zcquit.AddSigHandler(1, func(sig os.Signal) {",
 		"close(workerStart)",
 		"zcquit.Listen()",
-	} {
-		position := strings.Index(got, want)
-		if strings.Count(got, want) != 1 || position <= previous {
-			t.Fatalf("基本示例缺少唯一且顺序正确的 %q\n%.4096s", want, got)
-		}
-		previous = position
-	}
+	)
 	for _, want := range []string{
 		"func runServer(start <-chan struct{}, done chan<- struct{}) {\n\tdefer close(done)",
 		"select {\n\tcase <-zcquit.GetCtx().Done():\n\t\treturn // 尚未放行就退出，无业务需要收尾\n\tcase <-start:\n\t}",
@@ -176,29 +186,18 @@ func TestDocExamples_CommandEntry(t *testing.T) {
 	example := findDocExample(t, quitDocExamples(t), "命令式程序入口", func(ex docExample) bool {
 		return strings.Contains(ex.source, "zcquit.TriggeredSignal()")
 	})
-	source, err := format.Source([]byte("package main\n\n" + example.source))
-	if err != nil {
-		t.Fatalf("格式化命令式入口示例: %v", err)
-	}
-	got := string(source)
+	got := formatQuitDocExample(t, example.source, "命令式入口")
 	if strings.Contains(got, "signal.Notify(") {
 		t.Fatalf("命令式入口示例不得自订阅 signal.Notify\n%.4096s", got)
 	}
-	previous := -1
-	for _, want := range []string{
+	assertQuitDocSequence(t, got, "命令式入口",
 		"zcquit.AddSigHandler(1,",
 		"zcquit.Start()",
 		"runCommand(zcquit.GetCtx())",
 		"zcquit.TriggeredSignal()",
 		"zcquit.Shutdown()",
 		"zcquit.Listen()",
-	} {
-		position := strings.Index(got, want)
-		if strings.Count(got, want) != 1 || position <= previous {
-			t.Fatalf("命令式入口示例缺少唯一且顺序正确的 %q\n%.4096s", want, got)
-		}
-		previous = position
-	}
+	)
 }
 
 // TestDocExamples_HTTPPortConflict 用随机本机占用端口运行真实示例，验证启动失败后全部级别恰好清理一次并正常返回。
@@ -243,6 +242,11 @@ func TestDocExamples_HTTPPortConflict(t *testing.T) {
 	if want := "listen tcp " + listener.Addr().String() + ": bind:"; !strings.Contains(string(output), want) {
 		t.Fatalf("未观察到占用地址的 bind 错误 %q\n%.4096s", want, output)
 	}
+	assertQuitDocHTTPLogs(t, output)
+}
+
+func assertQuitDocHTTPLogs(t *testing.T, output []byte) {
+	t.Helper()
 	messages := []string{
 		"HTTP 服务器异常退出",
 		"通知网关摘除本节点...",
@@ -253,7 +257,7 @@ func TestDocExamples_HTTPPortConflict(t *testing.T) {
 	}
 	positions := make([]int, len(messages))
 	for i, message := range messages {
-		// 示例沿用默认 slog/log 输出；按行匹配完整消息，允许后接结构化属性。
+		// 示例沿用默认 slog 输出；按行匹配完整消息，允许后接结构化属性。
 		pattern := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (?:INFO|ERROR) ` + regexp.QuoteMeta(message) + `(?: [a-zA-Z_][a-zA-Z0-9_]*=[^\r\n]*)?\r?$`)
 		matches := pattern.FindAllIndex(output, -1)
 		if len(matches) != 1 {
