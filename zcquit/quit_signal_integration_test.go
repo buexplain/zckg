@@ -101,6 +101,16 @@ func TestSignalHelperProcess(t *testing.T) {
 		t.Fatalf("未知信号测试场景: %q", mode)
 	}
 
+	switch mode {
+	case "start-no-handlers", "start-second-signal":
+		runStartSignalHelper(t, mode)
+	default:
+		runRegisteredSignalHelper(t, mode)
+	}
+}
+
+func runStartSignalHelper(t *testing.T, mode string) {
+	t.Helper()
 	// Start 起步的场景：监听在注册 handler 之前已由 Start 启动，单独处理。
 	switch mode {
 	case "start-no-handlers":
@@ -135,7 +145,10 @@ func TestSignalHelperProcess(t *testing.T) {
 		signalHelperLine(t, "LISTEN_RETURNED")
 		return
 	}
+}
 
+func runRegisteredSignalHelper(t *testing.T, mode string) {
+	t.Helper()
 	// 独立订阅仅用于 notify-block 场景，不能影响默认终止/主动退出场景的信号行为。
 	extraSignals := make(chan os.Signal, 2)
 	if mode == "notify-block" {
@@ -301,32 +314,35 @@ func startSignalHelper(t *testing.T, mode string) *signalHelperProcess {
 		child.waitErr = cmd.Wait()
 		close(child.exited)
 	}()
-	t.Cleanup(func() {
-		// Wait 也会关闭 StdinPipe；因此仅容忍其已关闭错误，其他 I/O 错误均报告。
-		if err := child.stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-			t.Errorf("关闭父进程 stdin 管道失败: %v", err)
-		}
-		select {
-		case <-child.exited:
-			return
-		default:
-		}
-		// Kill 与子进程自然退出可能并发；Windows 会偶发 TerminateProcess: Access denied。
-		// 以 Wait 在窗口内完成为准，真正无法回收时才报告 Kill 错误或超时。
-		killErr := cmd.Process.Kill()
-		select {
-		case <-child.exited:
-			// 提前失败/跳过时主动 Kill 的退出错误已由清理行为解释，无需再次报告。
-		case <-time.After(5 * time.Second):
-			if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
-				t.Errorf("清理信号子进程失败: %v，输出: %s", killErr, buf.String())
-			} else {
-				t.Errorf("清理后等待信号子进程退出超时，输出: %s", buf.String())
-			}
-		}
-	})
+	t.Cleanup(func() { child.cleanup(t) })
 	child.awaitLine(t, "READY")
 	return child
+}
+
+func (p *signalHelperProcess) cleanup(t *testing.T) {
+	t.Helper()
+	// Wait 也会关闭 StdinPipe；因此仅容忍其已关闭错误，其他 I/O 错误均报告。
+	if err := p.stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		t.Errorf("关闭父进程 stdin 管道失败: %v", err)
+	}
+	select {
+	case <-p.exited:
+		return
+	default:
+	}
+	// Kill 与子进程自然退出可能并发；Windows 会偶发 TerminateProcess: Access denied。
+	// 以 Wait 在窗口内完成为准，真正无法回收时才报告 Kill 错误或超时。
+	killErr := p.cmd.Process.Kill()
+	select {
+	case <-p.exited:
+		// 提前失败/跳过时主动 Kill 的退出错误已由清理行为解释，无需再次报告。
+	case <-time.After(5 * time.Second):
+		if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			t.Errorf("清理信号子进程失败: %v，输出: %s", killErr, p.output.String())
+		} else {
+			t.Errorf("清理后等待信号子进程退出超时，输出: %s", p.output.String())
+		}
+	}
 }
 
 // awaitLine 以输出通知等待精确握手行，同时监测实际进程退出与独立超时。

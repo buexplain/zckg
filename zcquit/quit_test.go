@@ -186,11 +186,7 @@ func TestExecuteShutdown_LevelSequential(t *testing.T) {
 		close(shutdownDone)
 	}()
 
-	select {
-	case <-level0Started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("等待 level 0 handler 启动超时")
-	}
+	waitQuitDone(t, level0Started, 5*time.Second, "等待 level 0 handler 启动超时")
 
 	// 负向窗口：level 0 仍阻塞时 level 1 不应启动。
 	select {
@@ -210,11 +206,7 @@ func TestExecuteShutdown_LevelSequential(t *testing.T) {
 		t.Fatal("放行后等待 level 1 启动超时")
 	}
 
-	select {
-	case <-shutdownDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("等待退出流程完成超时")
-	}
+	waitQuitDone(t, shutdownDone, 5*time.Second, "等待退出流程完成超时")
 }
 
 // TestExecuteShutdown_PanicRecovery 测试单个 handler panic 不影响其他 handler
@@ -280,12 +272,7 @@ func TestExecuteShutdown_WaitChanClosed(t *testing.T) {
 
 	executeShutdown(nil)
 
-	select {
-	case <-waitChan:
-		// 期望：waitChan 已关闭
-	case <-time.After(time.Second):
-		t.Fatal("executeShutdown 之后 waitChan 应已关闭")
-	}
+	waitQuitDone(t, waitChan, time.Second, "executeShutdown 之后 waitChan 应已关闭")
 }
 
 // TestExecuteShutdown_SignalPassedToHandler 测试信号值正确传递给 handler：
@@ -366,12 +353,7 @@ func TestExecuteShutdown_NoHandlers(t *testing.T) {
 	// 不应 panic 或死锁
 	executeShutdown(nil)
 
-	select {
-	case <-GetCtx().Done():
-		// 上下文应已取消
-	case <-time.After(time.Second):
-		t.Fatal("无 handler 时 executeShutdown 应仍能正常完成")
-	}
+	waitQuitDone(t, GetCtx().Done(), time.Second, "无 handler 时 executeShutdown 应仍能正常完成")
 
 	select {
 	case <-waitChan:
@@ -497,11 +479,7 @@ func TestTriggeredSignal_ConcurrentReadDuringShutdown(t *testing.T) {
 		close(done)
 	}()
 
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("等待退出流程开始超时")
-	}
+	waitQuitDone(t, started, 5*time.Second, "等待退出流程开始超时")
 
 	var readers sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -519,11 +497,7 @@ func TestTriggeredSignal_ConcurrentReadDuringShutdown(t *testing.T) {
 	readers.Wait()
 	close(release)
 
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("等待退出流程完成超时")
-	}
+	waitQuitDone(t, done, 5*time.Second, "等待退出流程完成超时")
 }
 
 // TestStart_DoesNotRegisterOrShutdown 验证 Start 只启动监听：不写 handler 表、不取消 ctx、不关闭 waitChan。
@@ -656,7 +630,7 @@ func TestExecuteShutdown_AllHandlersPanic(t *testing.T) {
 
 	select {
 	case <-GetCtx().Done():
-		// 期望：handler 全部 panic 不影响上下文取消（退出流程步骤 1 照常完成）
+		// handler 全部 panic 不影响退出开始时的上下文取消。
 	default:
 		t.Fatal("全部 handler panic 后上下文仍应被取消")
 	}
@@ -704,7 +678,7 @@ func TestListen_DeadlocksInsideHandler(t *testing.T) {
 	}
 }
 
-// TestShutdown_FullFlow 依赖幂等标记与 listenOnce 的完整退出路径测试（声明在文件末尾）。
+// TestShutdown_FullFlow 验证幂等标记与 listenOnce 参与的完整退出路径。
 // 覆盖：Shutdown 幂等、doShutdown(SIGTERM) 模拟的信号触发与 Shutdown 在 CAS 处并发收敛、
 // handler 内调用 Shutdown/AddSigHandler（无死锁）、多协程并发 Listen 解除阻塞。
 // 信号接收与 signal.Stop 退订时点由 quit_signal_integration_test.go 中的真实信号用例覆盖。
@@ -756,11 +730,7 @@ func TestShutdown_FullFlow(t *testing.T) {
 		listenDone.Wait()
 		close(waitListenDone)
 	}()
-	select {
-	case <-waitListenDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Shutdown 后并发 Listen 未在超时内返回")
-	}
+	waitQuitDone(t, waitListenDone, 5*time.Second, "Shutdown 后并发 Listen 未在超时内返回")
 
 	// 显式断言 waitChan 已关闭：Listen 返回仅是间接证据，此处直接验证退出流程收尾步骤
 	select {
@@ -799,11 +769,7 @@ func TestListen_AfterShutdownReturnsImmediately(t *testing.T) {
 		close(done)
 	}()
 
-	select {
-	case <-done: // 期望：立即返回
-	case <-time.After(time.Second):
-		t.Fatal("Shutdown 完成后 Listen 应立即返回")
-	}
+	waitQuitDone(t, done, time.Second, "Shutdown 完成后 Listen 应立即返回")
 }
 
 func isolatedQuitTest(t *testing.T) bool {
@@ -834,10 +800,15 @@ func isolatedQuitTest(t *testing.T) bool {
 
 func waitQuitTest(t *testing.T, done <-chan struct{}) {
 	t.Helper()
+	waitQuitDone(t, done, 5*time.Second, "等待退出测试同步点超时")
+}
+
+func waitQuitDone(t *testing.T, done <-chan struct{}, timeout time.Duration, message string) {
+	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("等待退出测试同步点超时")
+	case <-time.After(timeout):
+		t.Fatal(message)
 	}
 }
 
@@ -985,7 +956,10 @@ func TestShutdown_FirstTriggerWins(t *testing.T) {
 				}
 				close(firstDone)
 			}()
-			go func() { Listen(); close(listenDone) }()
+			go func() {
+				Listen()
+				close(listenDone)
+			}()
 			select {
 			case sig := <-entered:
 				if sig != tc.sig {
@@ -1041,11 +1015,20 @@ func TestListen_WaitsForJoinedWorker(t *testing.T) {
 		close(workerDone)
 	}()
 	joining, resourcesClosed := make(chan struct{}), make(chan struct{})
-	AddSigHandler(0, func(os.Signal) { close(joining); <-workerDone })
+	AddSigHandler(0, func(os.Signal) {
+		close(joining)
+		<-workerDone
+	})
 	AddSigHandler(1, func(os.Signal) { close(resourcesClosed) })
 	shutdownDone, listenDone := make(chan struct{}), make(chan struct{})
-	go func() { Shutdown(); close(shutdownDone) }()
-	go func() { Listen(); close(listenDone) }()
+	go func() {
+		Shutdown()
+		close(shutdownDone)
+	}()
+	go func() {
+		Listen()
+		close(listenDone)
+	}()
 	waitQuitTest(t, workerCancelled)
 	waitQuitTest(t, joining)
 	assertQuitBlocked(t, resourcesClosed)

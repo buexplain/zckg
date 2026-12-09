@@ -75,7 +75,7 @@ func TriggeredSignal() os.Signal {
 var cancel context.CancelFunc
 
 // listenOnce 确保信号监听 goroutine 只启动一次，由 [doListen] 函数内部使用。
-var listenOnce = sync.Once{}
+var listenOnce sync.Once
 
 // waitChan 用于同步：退出流程完成后关闭此通道，从而解除 [Listen] 的阻塞。
 // 该通道在 [executeShutdown] 中关闭。
@@ -154,30 +154,23 @@ func Listen() {
 // 它阻塞等待操作系统信号，收到非 SIGHUP 信号后执行退出流程；
 // 若退出流程已由 [Shutdown] 完成（stopListenCh 被关闭），则直接退出，避免 goroutine 泄漏。
 func listen(signalCH chan os.Signal) {
-	var sig os.Signal
 	// 停止通知只在清理完成后就绪；handler 的 sig 已由 CAS 获胜路径决定。
-loop:
 	for {
 		select {
 		case <-stopListenCh:
-			// 退出流程已完成（如 Shutdown 先于信号到达），无需继续监听
 			signal.Stop(signalCH)
 			return
-		case s := <-signalCH:
-			sig = s
+		case sig := <-signalCH:
 			if sig == syscall.SIGHUP {
 				// SIGHUP 仅表示终端会话断开，不代表程序需要终止，忽略该信号
 				continue
 			}
-			break loop
+			// 只撤销本通道的订阅；其他 Notify 订阅仍会阻止该信号恢复默认退出行为。
+			signal.Stop(signalCH)
+			doShutdown(sig)
+			return
 		}
 	}
-
-	// 只撤销本通道的订阅；其他 Notify 订阅仍会阻止该信号恢复默认退出行为。
-	signal.Stop(signalCH)
-
-	// 触发退出流程（shutdownStarted CAS 保证与 Shutdown 互斥，只执行一次）
-	doShutdown(sig)
 }
 
 // doShutdown 执行退出流程的核心逻辑，通过 shutdownStarted CAS 保证全局仅执行一次。
@@ -194,37 +187,49 @@ func doShutdown(sig os.Signal) {
 // executeShutdown 是退出流程的实际执行逻辑，不依赖幂等标记，可被测试直接调用。
 // 参数 sig 为触发退出的信号：OS 信号到达时传入具体信号值，[Shutdown] 调用时传入 nil。
 func executeShutdown(sig os.Signal) {
-	// 步骤 1：记录取得执行权的信号，供 TriggeredSignal 查询。
 	// 必须早于 cancel()：等待 GetCtx().Done() 的协程醒来后读到的一定是最终值。
 	triggeredSignal.Store(&sig)
-
-	// 步骤 2：取消全局上下文，通知所有业务协程准备退出
 	cancel()
+	executeSigHandlers(sig)
 
-	// 步骤 3：按 level 升序分批执行 handler
-	// 先快照 handler 映射（持读锁），释放锁后再执行，避免长时间持锁
+	// stopListenCh 由包初始化创建一次、不重建，故用 select 守卫防止重复关闭导致 double close panic。
+	// 该守卫仅覆盖 stopListenCh 自身的重复关闭、非并发安全；本函数整体不支持重复调用。
+	select {
+	case <-stopListenCh:
+	default:
+		close(stopListenCh)
+	}
+
+	// waitChan 无防二次关闭守卫：本函数不支持重复调用（重复调用会 double close panic）。
+	// 生产路径经 shutdownStarted CAS 保证本函数仅执行一次；测试路径由 resetState 重建 waitChan 规避。
+	close(waitChan)
+}
+
+func snapshotSigHandlers() map[int][]SigHandler {
 	signalHandlerMux.RLock()
 	snapshot := make(map[int][]SigHandler, len(signalHandlerMap))
 	for level, handlers := range signalHandlerMap {
 		snapshot[level] = handlers
 	}
 	signalHandlerMux.RUnlock()
+	return snapshot
+}
 
-	// 收集所有级别并升序排序
+func executeSigHandlers(sig os.Signal) {
+	snapshot := snapshotSigHandlers()
 	levels := make([]int, 0, len(snapshot))
 	for level := range snapshot {
 		levels = append(levels, level)
 	}
 	sort.Ints(levels)
 
-	// 按级别从小到大分批执行：同级别内 handler 并发执行，级别间串行等待
 	for _, level := range levels {
 		handlers := snapshot[level]
 		slog.Default().Info("开始执行退出处理函数", "zckg", "zcquit", "shutdownLevel", level, "count", len(handlers))
-		wg := sync.WaitGroup{}
+		var wg sync.WaitGroup
 		for _, handler := range handlers {
 			wg.Add(1)
-			h := handler // Go 1.22+ 循环变量自动独立，此处显式捕获以兼容旧版本阅读习惯
+
 			go func() {
 				defer wg.Done()
 				defer func() {
@@ -232,27 +237,12 @@ func executeShutdown(sig os.Signal) {
 						slog.Default().Error("退出处理函数运行时发生 panic", "zckg", "zcquit", "shutdownLevel", level, "panicErr", panicErr)
 					}
 				}()
-				h(sig)
+				handler(sig)
 			}()
 		}
-		// 等待当前级别所有 handler 执行完毕，再进入下一级别
 		wg.Wait()
 		slog.Default().Info("退出处理函数执行完成", "zckg", "zcquit", "shutdownLevel", level)
 	}
-
-	// 步骤 4：通知 listen goroutine 退出，避免退出流程完成后其永久阻塞造成泄漏。
-	// stopListenCh 由包初始化创建一次、不重建，故用 select 守卫防止重复关闭导致 double close panic。
-	// 该守卫仅覆盖 stopListenCh 自身的重复关闭、非并发安全；本函数整体不支持重复调用（见步骤 5）。
-	select {
-	case <-stopListenCh:
-	default:
-		close(stopListenCh)
-	}
-
-	// 步骤 5：关闭 waitChan，解除 Listen 的阻塞。
-	// waitChan 无防二次关闭守卫：本函数不支持重复调用（重复调用会 double close panic）。
-	// 生产路径经 shutdownStarted CAS 保证本函数仅执行一次；测试路径由 resetState 重建 waitChan 规避。
-	close(waitChan)
 }
 
 // doListen 同步完成首次信号注册；sync.Once 保证并发调用返回前初始化已经完成。
@@ -274,7 +264,7 @@ func doListen() {
 // 主动清理期间到达的首个终止信号可被消费并取消订阅，不重复清理；其他 Notify 订阅仍可能阻止默认退出。
 // [Listen] 返回不保证监听协程已经完成取消订阅。
 func Shutdown() {
-	// 确保信号监听已启动（若此前未调用 AddSigHandler 或 Listen）
+	// 确保信号监听已启动（若此前未调用 Start、AddSigHandler 或 Listen）
 	doListen()
 	// 传入 nil：handler 中可通过判断 sig == nil 区分主动退出和信号退出
 	doShutdown(nil)

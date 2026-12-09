@@ -73,12 +73,12 @@ func runServer(start <-chan struct{}, done chan<- struct{}) {
 
 这个程序按下 Ctrl+C 后的实际顺序：
 
-1. `AddSigHandler` 首次返回时，`signal.Notify` 已同步完成，信号已能送达（[quit.go:302-313](../quit.go#L302-L313)、[quit.go:259-266](../quit.go#L259-L266)）。
+1. `AddSigHandler` 首次返回时，`signal.Notify` 已同步完成，信号已能送达（[quit.go:292-303](../quit.go#L292-L303)、[quit.go:249-256](../quit.go#L249-L256)）。
 2. `Listen()` 先执行首次监听初始化，再阻塞在 `waitChan` 上（[quit.go:148-151](../quit.go#L148-L151)）。
-3. SIGINT 到达 → `listen` 停掉自身订阅 → 取得执行权 → 记录信号（`TriggeredSignal` 可查）→ `cancel()` 取消 `GetCtx()`（[quit.go:156-181](../quit.go#L156-L181)、[quit.go:196-202](../quit.go#L196-L202)）。
+3. SIGINT 到达 → `listen` 停掉自身订阅 → 取得执行权 → 记录信号（`TriggeredSignal` 可查）→ `cancel()` 取消 `GetCtx()`（[quit.go:156-174](../quit.go#L156-L174)、[quit.go:189-192](../quit.go#L189-L192)）。
 4. `runServer` 看到 `Done()`，完成收尾后 `close(workerDone)`。
-5. level 0 handler 等到 `workerDone` 后返回；随后 level 1 handler 关闭资源（[quit.go:220-241](../quit.go#L220-L241)）。
-6. `close(waitChan)`，`Listen()` 返回，`main` 打印最后一行（[quit.go:255](../quit.go#L255)）。
+5. level 0 handler 等到 `workerDone` 后返回；随后 level 1 handler 关闭资源（[quit.go:226-245](../quit.go#L226-L245)）。
+6. `close(waitChan)`，`Listen()` 返回，`main` 打印最后一行（[quit.go:205](../quit.go#L205)）。
 
 注意这里没有「Listen 自动等业务协程」这一步：等待被显式写在 level 0 handler 里。这是 zcquit 的核心用法——**用 handler 的级别表达资源依赖，用 handler 内部的等待表达业务收尾**。
 
@@ -86,7 +86,7 @@ func runServer(start <-chan struct{}, done chan<- struct{}) {
 
 ### 3.1 一次退出只有五个动作
 
-无论从哪条路径触发，取得执行权的一方依次做五件事（`executeShutdown`，[quit.go:196-256](../quit.go#L196-L256)）：
+无论从哪条路径触发，取得执行权的一方依次做五件事（`executeShutdown`，[quit.go:189-206](../quit.go#L189-L206)）：
 
 ```text
 ⓪ 记录取得执行权的信号            写入 TriggeredSignal（早于 ①，保证 Done 后可读）
@@ -126,7 +126,7 @@ listen goroutine 收到信号                         doListen()（已初始化�
 | 维度 | 信号路径 | 主动路径 |
 |---|---|---|
 | 谁执行清理 | 监听 goroutine 自己 | `Shutdown` 的调用方 |
-| `signal.Stop` 时点 | 收到信号后、清理开始前（[quit.go:177](../quit.go#L177)） | 无并发信号时，清理完成后 `close(stopListenCh)`（[quit.go:246-250](../quit.go#L246-L250)），监听 goroutine 收到后才执行 `signal.Stop`（[quit.go:162-164](../quit.go#L162-L164)）；若清理期间收到首个终止信号，监听 goroutine 立即消费并退订（[quit.go:166-180](../quit.go#L166-L180)）；`Shutdown` 返回不保证已执行 |
+| `signal.Stop` 时点 | 收到信号后、清理开始前（[quit.go:169](../quit.go#L169)） | 无并发信号时，清理完成后 `close(stopListenCh)`（[quit.go:197-201](../quit.go#L197-L201)），监听 goroutine 收到后才执行 `signal.Stop`（[quit.go:160-161](../quit.go#L160-L161)）；若清理期间收到首个终止信号，监听 goroutine 立即消费并退订（[quit.go:163-171](../quit.go#L163-L171)）；`Shutdown` 返回不保证已执行 |
 | `stopListenCh` 的关闭 | 无人接收，仅满足统一收尾 | 唤醒监听 goroutine 去停订阅 |
 | handler 收到的 `sig` | 该信号值 | `nil` |
 | `TriggeredSignal()` 返回 | 该信号值 | `nil` |
@@ -163,8 +163,8 @@ stopListenCh    open ──close──▶ closed：监听 goroutine 停止，之
 
 由此得到两条硬性结论：
 
-- **handler 内不能调用 `Listen()`**：handler 正在清理流程中，`Listen` 等 `waitChan`，而 `waitChan` 要等全部 handler（含当前这个）返回，必然死锁。`Shutdown()` 可以重入，因为 CAS 已置位会立即返回（[quit.go:187-192](../quit.go#L187-L192)）。
-- **`Listen` 不 join 监听 goroutine**：主动路径下 `Listen` 可能在监听 goroutine 执行 `signal.Stop` 之前返回（[quit.go:276-281](../quit.go#L276-L281)）。
+- **handler 内不能调用 `Listen()`**：handler 正在清理流程中，`Listen` 等 `waitChan`，而 `waitChan` 要等全部 handler（含当前这个）返回，必然死锁。`Shutdown()` 可以重入，因为 CAS 已置位会立即返回（[quit.go:180-185](../quit.go#L180-L185)）。
+- **`Listen` 不 join 监听 goroutine**：主动路径下 `Listen` 可能在监听 goroutine 执行 `signal.Stop` 之前返回（[quit.go:266-271](../quit.go#L266-L271)）。
 
 ### 3.5 不变式清单
 
@@ -200,7 +200,7 @@ stopListenCh    open ──close──▶ closed：监听 goroutine 停止，之
 
 **签名**：`func TriggeredSignal() os.Signal`
 
-**语义**：返回**取得退出执行权**的那条路径携带的信号，与本轮传给所有 `SigHandler` 的 `sig` 恒等（[quit.go:66-71](../quit.go#L66-L71)）。值在 `executeShutdown` 开头、`cancel()` 之前写入（[quit.go:197-199](../quit.go#L197-L199)）。
+**语义**：返回**取得退出执行权**的那条路径携带的信号，与本轮传给所有 `SigHandler` 的 `sig` 恒等（[quit.go:66-71](../quit.go#L66-L71)）。值在 `executeShutdown` 开头、`cancel()` 之前写入（[quit.go:190-191](../quit.go#L190-L191)）。
 
 **保证**：
 
@@ -257,7 +257,7 @@ stopListenCh    open ──close──▶ closed：监听 goroutine 停止，之
 
 **签名**：`func Shutdown()`
 
-**语义**：主动触发与信号相同的清理流程（[quit.go:276-281](../quit.go#L276-L281)）。先 `doListen()` 确保订阅存在，再 `doShutdown(nil)`。
+**语义**：主动触发与信号相同的清理流程（[quit.go:266-271](../quit.go#L266-L271)）。先 `doListen()` 确保订阅存在，再 `doShutdown(nil)`。
 
 **保证**：
 
@@ -272,7 +272,7 @@ stopListenCh    open ──close──▶ closed：监听 goroutine 停止，之
 
 **签名**：`func AddSigHandler(level int, handler ...SigHandler)`
 
-**语义**：把一批 handler 追加到指定级别（[quit.go:302-313](../quit.go#L302-L313)）。`level` 可以是任意整数（含负数），没有预设常量，升序执行。
+**语义**：把一批 handler 追加到指定级别（[quit.go:292-303](../quit.go#L292-L303)）。`level` 可以是任意整数（含负数），没有预设常量，升序执行。
 
 **保证**：
 
@@ -305,7 +305,7 @@ stopListenCh    open ──close──▶ closed：监听 goroutine 停止，之
 
 ### 5.1 被接管的四个信号
 
-`doListen` 一次性注册这四个信号（[quit.go:263](../quit.go#L263)）：
+`doListen` 一次性注册这四个信号（[quit.go:253](../quit.go#L253)）：
 
 | 信号 | Unix 来源 | Unix 默认处置 | zcquit 接管后 | Windows |
 |---|---|---|---|---|
@@ -345,7 +345,7 @@ zcquit 只退订自己的 channel，且两条路径的退订时点不同（3.2 �
 
 ## 6. 日志与可观测性
 
-zcquit 用 `slog.Default()` 输出三类日志（[quit.go:223](../quit.go#L223)、[quit.go:232](../quit.go#L232)、[quit.go:240](../quit.go#L240)），框架自身日志统一带 `"zckg", "zcquit"`：
+zcquit 用 `slog.Default()` 输出三类日志（[quit.go:228](../quit.go#L228)、[quit.go:237](../quit.go#L237)、[quit.go:244](../quit.go#L244)），框架自身日志统一带 `"zckg", "zcquit"`：
 
 | 时机 | 级别 | 消息 | 关键字段 |
 |---|---|---|---|
@@ -635,7 +635,7 @@ zcquit 首信号后只 `Stop` 自己的 channel；只要进程内还有其他订
 
 ### 10.1 为什么用 `atomic.Bool` CAS，而不是 `sync.Once`
 
-`sync.Once.Do` 对**所有**调用方都会阻塞到函数返回；如果 handler 内部再次调用 `Shutdown()`，内层会等外层清理完成，而外层正等 handler 返回，形成死锁。`atomic.Bool` 的 CAS 让未取得执行权的调用**立即返回**，只让赢得 CAS 的调用同步执行（[quit.go:102](../quit.go#L102)、[quit.go:187-192](../quit.go#L187-L192)）。代价是调用方不能假设「`Shutdown()` 返回 = 清理完成」，文档必须反复强调等待边界。
+`sync.Once.Do` 对**所有**调用方都会阻塞到函数返回；如果 handler 内部再次调用 `Shutdown()`，内层会等外层清理完成，而外层正等 handler 返回，形成死锁。`atomic.Bool` 的 CAS 让未取得执行权的调用**立即返回**，只让赢得 CAS 的调用同步执行（[quit.go:102](../quit.go#L102)、[quit.go:180-185](../quit.go#L180-L185)）。代价是调用方不能假设「`Shutdown()` 返回 = 清理完成」，文档必须反复强调等待边界。
 
 ### 10.2 为什么 `waitChan` 与 `stopListenCh` 分开
 
@@ -643,11 +643,11 @@ zcquit 首信号后只 `Stop` 自己的 channel；只要进程内还有其他订
 
 ### 10.3 为什么 handler 执行期间不持锁
 
-快照时持读锁复制 map，随后立即释放，handler 在锁外执行（[quit.go:206-211](../quit.go#L206-L211)）。这样 handler 内调用 `AddSigHandler` 不会死锁，长耗时 handler 也不会阻塞注册。代价是快照之后注册的 handler 不参与本次退出——这被明确写进契约，而不是缺陷。
+快照时持读锁复制 map，随后立即释放，handler 在锁外执行（[quit.go:209-214](../quit.go#L209-L214)）。这样 handler 内调用 `AddSigHandler` 不会死锁，长耗时 handler 也不会阻塞注册。代价是快照之后注册的 handler 不参与本次退出——这被明确写进契约，而不是缺陷。
 
 ### 10.4 为什么 `stopListenCh` 防二次关闭、`waitChan` 不防
 
-生产路径上 `executeShutdown` 由 CAS 保证只执行一次，两者都不需要守卫。`stopListenCh` 多一层 `select` 守卫（[quit.go:246-250](../quit.go#L246-L250)）的直接理由是防止重复关闭导致 double close panic；包内测试依赖该守卫，但守卫并非只为测试存在。`waitChan` 保持无守卫（[quit.go:255](../quit.go#L255)），因为重复调用 `executeShutdown` 本身就是违反不变量，测试用 `resetState` 重建通道来规避。这不是遗漏，而是「不给错误用法兜底」的取舍。
+生产路径上 `executeShutdown` 由 CAS 保证只执行一次，两者都不需要守卫。`stopListenCh` 多一层 `select` 守卫（[quit.go:197-201](../quit.go#L197-L201)）的直接理由是防止重复关闭导致 double close panic；包内测试依赖该守卫，但守卫并非只为测试存在。`waitChan` 保持无守卫（[quit.go:205](../quit.go#L205)），因为重复调用 `executeShutdown` 本身就是违反不变量，测试用 `resetState` 重建通道来规避。这不是遗漏，而是「不给错误用法兜底」的取舍。
 
 ### 10.5 为什么 `SigHandler` 带 `os.Signal`
 
@@ -655,7 +655,7 @@ zcquit 首信号后只 `Stop` 自己的 channel；只要进程内还有其他订
 
 ### 10.6 为什么没有超时与强制终止
 
-zcquit 无法知道每个 handler 的合理耗时，也无法安全地中断任意 goroutine（Go 没有抢占式取消）。加一个全局超时只会把「卡死」变成「超时后进程仍卡死，但日志说超时了」。因此设计上要求 handler 自己带超时（如 `context.WithTimeout`），并把「单个 handler 卡死会阻塞整个退出」写成显式契约（[quit.go:301](../quit.go#L301)）。
+zcquit 无法知道每个 handler 的合理耗时，也无法安全地中断任意 goroutine（Go 没有抢占式取消）。加一个全局超时只会把「卡死」变成「超时后进程仍卡死，但日志说超时了」。因此设计上要求 handler 自己带超时（如 `context.WithTimeout`），并把「单个 handler 卡死会阻塞整个退出」写成显式契约（[quit.go:291](../quit.go#L291)）。
 
 ### 10.7 为什么先 `cancel` 再执行 handler
 
@@ -665,29 +665,29 @@ zcquit 无法知道每个 handler 的合理耗时，也无法安全地中断任�
 
 | 行为 | 实现 | 锁死测试 |
 |---|---|---|
-| 全局上下文只取消一次、先于 handler | [quit.go:187-192](../quit.go#L187-L192)、[quit.go:196-202](../quit.go#L196-L202) | `TestExecuteShutdown_ContextCancelled`、`TestExecuteShutdown_CancelBeforeHandlers` |
-| handler 按 level 升序、同级并发、跨级串行 | [quit.go:220-241](../quit.go#L220-L241) | `TestExecuteShutdown_LevelOrder`、`TestExecuteShutdown_ConcurrentWithinLevel`、`TestExecuteShutdown_LevelSequential`、`TestExecuteShutdown_NegativeLevel` |
-| 单个 handler panic 不影响其他 handler | [quit.go:228-236](../quit.go#L228-L236) | `TestExecuteShutdown_PanicRecovery`、`TestExecuteShutdown_AllHandlersPanic` |
-| nil handler 注册即 panic，且不部分写入 | [quit.go:304-308](../quit.go#L304-L308) | `TestAddSigHandler_NilHandlerPanics` |
-| 空批次被接受并参与编排 | [quit.go:309-310](../quit.go#L309-L310)、[quit.go:220-241](../quit.go#L220-L241) | `TestAddSigHandler_EmptyBatchAccepted` |
-| 首次注册返回前 `signal.Notify` 已生效 | [quit.go:259-266](../quit.go#L259-L266) | `TestAddSigHandler_ListenerReady`、`TestAddSigHandler_ConcurrentFirstRegistrations` |
-| 注册先入表、再初始化监听 | [quit.go:309-312](../quit.go#L309-L312) | `TestAddSigHandler_RegistersBeforeListening` |
-| 退出后注册仍校验并写表，但永不执行 | [quit.go:302-313](../quit.go#L302-L313) | `TestAddSigHandler_AfterShutdownStillValidates` |
-| `Shutdown` 后 `Listen` 立即返回 | [quit.go:148-151](../quit.go#L148-L151)、[quit.go:255](../quit.go#L255) | `TestListen_AfterShutdownReturnsImmediately` |
-| 退出只执行一次（信号与 `Shutdown` 并发） | [quit.go:187-192](../quit.go#L187-L192) | `TestShutdown_FullFlow`、`TestShutdown_FirstTriggerWins` |
-| handler 内可重入 `Shutdown`、可 `AddSigHandler` | [quit.go:187-192](../quit.go#L187-L192)、[quit.go:206-211](../quit.go#L206-L211) | `TestShutdown_FullFlow`、`TestExecuteShutdown_HandlerCallsAddSigHandler` |
-| 快照后新增的 handler 不执行 | [quit.go:206-211](../quit.go#L206-L211) | `TestExecuteShutdown_HandlerCallsAddSigHandler` |
-| 无 handler 时也能正常完成 | [quit.go:220-255](../quit.go#L220-L255) | `TestExecuteShutdown_NoHandlers` |
+| 全局上下文只取消一次、先于 handler | [quit.go:180-185](../quit.go#L180-L185)、[quit.go:189-192](../quit.go#L189-L192) | `TestExecuteShutdown_ContextCancelled`、`TestExecuteShutdown_CancelBeforeHandlers` |
+| handler 按 level 升序、同级并发、跨级串行 | [quit.go:226-245](../quit.go#L226-L245) | `TestExecuteShutdown_LevelOrder`、`TestExecuteShutdown_ConcurrentWithinLevel`、`TestExecuteShutdown_LevelSequential`、`TestExecuteShutdown_NegativeLevel` |
+| 单个 handler panic 不影响其他 handler | [quit.go:233-241](../quit.go#L233-L241) | `TestExecuteShutdown_PanicRecovery`、`TestExecuteShutdown_AllHandlersPanic` |
+| nil handler 注册即 panic，且不部分写入 | [quit.go:294-298](../quit.go#L294-L298) | `TestAddSigHandler_NilHandlerPanics` |
+| 空批次被接受并参与编排 | [quit.go:299-300](../quit.go#L299-L300)、[quit.go:226-245](../quit.go#L226-L245) | `TestAddSigHandler_EmptyBatchAccepted` |
+| 首次注册返回前 `signal.Notify` 已生效 | [quit.go:249-256](../quit.go#L249-L256) | `TestAddSigHandler_ListenerReady`、`TestAddSigHandler_ConcurrentFirstRegistrations` |
+| 注册先入表、再初始化监听 | [quit.go:299-302](../quit.go#L299-L302) | `TestAddSigHandler_RegistersBeforeListening` |
+| 退出后注册仍校验并写表，但永不执行 | [quit.go:292-303](../quit.go#L292-L303) | `TestAddSigHandler_AfterShutdownStillValidates` |
+| `Shutdown` 后 `Listen` 立即返回 | [quit.go:148-151](../quit.go#L148-L151)、[quit.go:205](../quit.go#L205) | `TestListen_AfterShutdownReturnsImmediately` |
+| 退出只执行一次（信号与 `Shutdown` 并发） | [quit.go:180-185](../quit.go#L180-L185) | `TestShutdown_FullFlow`、`TestShutdown_FirstTriggerWins` |
+| handler 内可重入 `Shutdown`、可 `AddSigHandler` | [quit.go:180-185](../quit.go#L180-L185)、[quit.go:209-214](../quit.go#L209-L214) | `TestShutdown_FullFlow`、`TestExecuteShutdown_HandlerCallsAddSigHandler` |
+| 快照后新增的 handler 不执行 | [quit.go:209-214](../quit.go#L209-L214) | `TestExecuteShutdown_HandlerCallsAddSigHandler` |
+| 无 handler 时也能正常完成 | [quit.go:189-206](../quit.go#L189-L206)、[quit.go:218-246](../quit.go#L218-L246) | `TestExecuteShutdown_NoHandlers` |
 | `sig` 由执行权路径决定 | [quit.go:109-111](../quit.go#L109-L111) | `TestExecuteShutdown_SignalPassedToHandler`、`TestShutdown_FirstTriggerWins` |
-| SIGHUP 忽略、继续等待 | [quit.go:168-170](../quit.go#L168-L170) | `TestListen_SIGHUPIgnored`（Unix） |
-| 第二个信号按平台默认终止 / 其它订阅者场景（含主动路径首信号退订后） | [quit.go:174-181](../quit.go#L174-L181) | `TestListen_SecondSignalDefaultTerminates`、`TestListen_SecondSignalWithIndependentNotify`、`TestShutdown_SecondSignalAfterFirstDuringBlockedHandler` |
-| 主动路径清理期间的首个信号不重复清理 | [quit.go:156-181](../quit.go#L156-L181)、[quit.go:187-191](../quit.go#L187-L191) | `TestShutdown_FirstSignalDuringBlockedHandler` |
+| SIGHUP 忽略、继续等待 | [quit.go:164-166](../quit.go#L164-L166) | `TestListen_SIGHUPIgnored`（Unix） |
+| 第二个信号按平台默认终止 / 其它订阅者场景（含主动路径首信号退订后） | [quit.go:168-171](../quit.go#L168-L171) | `TestListen_SecondSignalDefaultTerminates`、`TestListen_SecondSignalWithIndependentNotify`、`TestShutdown_SecondSignalAfterFirstDuringBlockedHandler` |
+| 主动路径清理期间的首个信号不重复清理 | [quit.go:156-174](../quit.go#L156-L174)、[quit.go:180-184](../quit.go#L180-L184) | `TestShutdown_FirstSignalDuringBlockedHandler` |
 | 通过低级别 handler 等待业务收尾 | 使用方模式，示例 1 | `TestListen_WaitsForJoinedWorker` |
-| 并发注册与退出无竞争 | [quit.go:309-311](../quit.go#L309-L311) | `TestConcurrent_AddSigHandlerAndShutdown`（配合 `-race`） |
+| 并发注册与退出无竞争 | [quit.go:299-301](../quit.go#L299-L301) | `TestConcurrent_AddSigHandlerAndShutdown`（配合 `-race`） |
 | `Start` 幂等、返回前订阅已就绪 | [quit.go:128-130](../quit.go#L128-L130) | `TestStart_ListenerReady`、`TestStart_ConcurrentFirstCalls` |
 | `Start` 不注册 handler、不触发退出、退出后 no-op | [quit.go:128-130](../quit.go#L128-L130) | `TestStart_DoesNotRegisterOrShutdown`、`TestStart_SignalCancelsCtxWithoutHandlers` |
-| `TriggeredSignal` 与 handler 的 `sig` 恒等 | [quit.go:66-71](../quit.go#L66-L71)、[quit.go:197-199](../quit.go#L197-L199) | `TestTriggeredSignal_MatchesHandlerSig` |
-| `TriggeredSignal` 写入早于 `cancel()` | [quit.go:197-202](../quit.go#L197-L202) | `TestTriggeredSignal_VisibleWhenCtxCancelled`、`TestTriggeredSignal_ConcurrentReadDuringShutdown` |
+| `TriggeredSignal` 与 handler 的 `sig` 恒等 | [quit.go:66-71](../quit.go#L66-L71)、[quit.go:190-191](../quit.go#L190-L191) | `TestTriggeredSignal_MatchesHandlerSig` |
+| `TriggeredSignal` 写入早于 `cancel()` | [quit.go:190-192](../quit.go#L190-L192) | `TestTriggeredSignal_VisibleWhenCtxCancelled`、`TestTriggeredSignal_ConcurrentReadDuringShutdown` |
 | `Start` 起的监听保留第二信号逃生阀、忽略 SIGHUP | [quit.go:128-130](../quit.go#L128-L130) | `TestStart_SecondSignalStillDefaultTerminates`、`TestStart_SIGHUPStillIgnored`（Unix） |
 | handler 内 `Listen` 必然阻塞（设计结论） | [quit.go:148-151](../quit.go#L148-L151) | `TestListen_DeadlocksInsideHandler` |
 
