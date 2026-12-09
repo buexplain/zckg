@@ -1,8 +1,12 @@
 package zcconfig
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -34,4 +38,44 @@ func loadTestEnv(t *testing.T, content string) string {
 		t.Fatalf("LoadEnv 失败: %v", err)
 	}
 	return path
+}
+
+// assertTypeMismatchPanic 断言 fn panic 出 *TypeMismatchError，且 Key / Expected / Actual
+// 与错误消息三要素（key、期望类型、实际类型）均符合预期。
+func assertTypeMismatchPanic(t *testing.T, key string, expected, actual reflect.Type, fn func()) {
+	t.Helper()
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatalf("期望 panic(*TypeMismatchError)，实际正常返回")
+		}
+		err, ok := r.(error)
+		if !ok {
+			t.Fatalf("panic 值期望实现 error，实际 %T(%v)", r, r)
+		}
+		var mismatch *TypeMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("panic 值期望可 errors.As 为 *TypeMismatchError，实际 %T(%v)", err, err)
+		}
+		if mismatch.Key != key {
+			t.Errorf("Key 期望 %q，实际 %q", key, mismatch.Key)
+		}
+		if mismatch.Expected != expected {
+			t.Errorf("Expected 期望 %v，实际 %v", expected, mismatch.Expected)
+		}
+		if mismatch.Actual != actual {
+			t.Errorf("Actual 期望 %v，实际 %v", actual, mismatch.Actual)
+		}
+		msg := mismatch.Error()
+		actualName := "<nil>"
+		if actual != nil {
+			actualName = actual.String()
+		}
+		for _, want := range []string{"zcconfig: key", fmt.Sprintf("%q", key), expected.String(), actualName} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("错误消息 %q 期望包含 %q", msg, want)
+			}
+		}
+	}()
+	fn()
 }
