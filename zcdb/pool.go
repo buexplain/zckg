@@ -46,9 +46,14 @@ type PoolConfig struct {
 // DriverName 用于 sql.Open 打开主库连接。
 // SlaveDSNs 中的每个 DSN 都会创建一个独立的从库 *sql.DB。
 //
-// ctx 控制建池全程的取消与截止时间；ConnectTimeout 仍作为单次 Ping 的上限与 ctx 取交集，
-// 调用方 deadline 更短时以来访者为准。ctx 已取消时立即返回，底层错误以 %w 包装，
-// errors.Is(err, context.Canceled / context.DeadlineExceeded) 仍可匹配。ctx 必须非 nil。
+// ctx 控制建池全程的取消与截止时间，必须非 nil。ctx 已取消时立即返回，底层错误以 %w 包装，
+// errors.Is(err, context.Canceled / context.DeadlineExceeded) 仍可匹配。
+//
+// ConnectTimeout 是单次 PingContext 的上限，不是整个 NewPool 的总超时。每次 Ping 各自执行
+// context.WithTimeout(ctx, ConnectTimeout)，子 ctx 的 deadline 取
+// min(ctx deadline, now+ConnectTimeout)：调用方 deadline 更短时以来访者为准，更长时仍受
+// ConnectTimeout 约束，ctx 无 deadline 时行为与旧版一致。1 主 + N 从串行 Ping，各算各的，
+// 总时长上限约 (1+N)×ConnectTimeout；要限制整体建池时长请用 ctx 自身的 deadline。
 //
 // ConnectTimeout 只在驱动遵守 PingContext 的 ctx 时有效：驱动在连接握手阶段无视 ctx 时，
 // NewPool 仍会阻塞到驱动自行返回，此时只能靠调用方 ctx 的 deadline 表达意图。
@@ -130,7 +135,9 @@ func NewPool(ctx context.Context, cfg PoolConfig) (*Pool, error) {
 // 连接验证成功后才短暂持锁 append——运行期 AddSlave 失败不影响已建连接，
 // 且不阻塞 PickReadDB/Ping 的读锁；Ping 失败时 Close 新连接防止泄漏。
 //
-// ctx 语义同 NewPool：控制本次建连的取消与截止时间，与池的 connectTimeout 取交集。ctx 必须非 nil。
+// ctx 语义同 NewPool：控制本次建连的取消与截止时间，必须非 nil。本方法只 Ping 一次，
+// 子 ctx 的 deadline 取 min(ctx deadline, now+connectTimeout)；要限制多次 AddSlave 的
+// 总时长请用 ctx 自身的 deadline。
 func (p *Pool) AddSlave(ctx context.Context, dsn string) error {
 	// 已关闭的池拒绝新增从库，避免形成“池已关闭但持有活从库”的不一致状态
 	if p.closed.Load() {

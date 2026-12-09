@@ -22,6 +22,30 @@ ctx + PoolConfig{DriverName, DSN, SlaveDSNs, 池参数, ConnectTimeout, SlaveStr
 - `dialect` 决定 Grammar：`mysql`；`postgresql`/`postgres`/`pgsql`；`sqlite`/`sqlite3`。空值 `ErrDialectRequired`，未知 `ErrUnknownDialect`，pool 为 nil `ErrPoolRequired`。
 - `tagName` 空串使用 `db`；`comment` 在 DAO 创建时规范化并保存，之后不可变。
 
+### ConnectTimeout 与 ctx 的精确关系
+
+每次 Ping 各自执行 `context.WithTimeout(ctx, ConnectTimeout)`，子 ctx 的 deadline 取 `min(ctx deadline, now + ConnectTimeout)`。
+
+| 调用方 ctx | ConnectTimeout | 实际 Ping deadline |
+|---|---|---|
+| 无 deadline | 5s | 5s（与旧版一致） |
+| deadline 剩 100ms | 5s | **100ms**（调用方更短，来访者为准） |
+| deadline 剩 30s | 5s | **5s**（ConnectTimeout 仍约束得住） |
+| 已取消 | 任意 | 立即返回，`context.Canceled` 可 `errors.Is` 匹配 |
+
+它**不是整个 `NewPool` 的总超时**：主库 Ping 一次、每个从库 Ping 一次，串行执行且各算各的，总时长上限约 `(1+N) × ConnectTimeout`。要限制整体建池时长，用 ctx 自己的 deadline：
+
+```go
+func example() {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	pool, err := zcdb.NewPool(ctx, zcdb.PoolConfig{ConnectTimeout: 5 * time.Second})
+	_, _ = pool, err
+}
+```
+
+`AddSlave(ctx, dsn)` 同理：单次建连只 Ping 一次，多个从库串行热加载的总时长同样靠 ctx 自身的 deadline 约束。
+
 ## 路由规则
 
 `DBDao` 的每个执行入口都遵循同一套判定：
