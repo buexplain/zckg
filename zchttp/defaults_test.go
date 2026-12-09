@@ -1353,33 +1353,6 @@ func TestApplyDefaults_PointerCycleTerminates(t *testing.T) {
 
 // ========== 默认值端到端绑定测试（经 HTTP 引擎完整链路验证） ==========
 
-// defaultReq 通过 default 标签为字段设置默认值
-type defaultReq struct {
-	Keyword  string   `json:"keyword" default:"all"`
-	Page     int      `json:"page" default:"1"`
-	PageSize int      `json:"page_size" default:"20"`
-	Sort     string   `json:"sort" default:"created_at"`
-	Tags     []string `json:"tags" default:"a,b,c"`
-}
-
-type defaultRes struct {
-	Keyword  string   `json:"keyword"`
-	Page     int      `json:"page"`
-	PageSize int      `json:"page_size"`
-	Sort     string   `json:"sort"`
-	Tags     []string `json:"tags"`
-}
-
-func defaultHandler(_ context.Context, req defaultReq) (defaultRes, error) {
-	return defaultRes{
-		Keyword:  req.Keyword,
-		Page:     req.Page,
-		PageSize: req.PageSize,
-		Sort:     req.Sort,
-		Tags:     req.Tags,
-	}, nil
-}
-
 // TestBindDefaultsAllMissing 验证无任何参数时所有带 default 的字段都被填充默认值
 func TestBindDefaultsAllMissing(t *testing.T) {
 	router := NewRouter()
@@ -1431,27 +1404,6 @@ func TestBindDefaultsPartial(t *testing.T) {
 	}
 	if len(res.Tags) != 3 {
 		t.Fatalf("tags default not applied: %v", res.Tags)
-	}
-}
-
-// TestBindDefaultsParseErrorQueryReturns400 验证 query 严格绑定：page=abc 无法解析为 int
-// 时返回 400，而不是保留默认值；默认值保留只适用于表单 body 的尽力绑定。
-func TestBindDefaultsParseErrorQueryReturns400(t *testing.T) {
-	router := NewRouter()
-	router.GET("/list", defaultHandler)
-
-	engine := NewEngine()
-	engine.Router = router
-
-	req := httptest.NewRequest(http.MethodGet, "/list?page=abc", nil)
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid query, got %d; body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "invalid query") {
-		t.Fatalf("400 body should mention invalid query: %s", rec.Body.String())
 	}
 }
 
@@ -2570,4 +2522,127 @@ func TestApplyDefaults_KeepRawBodyEmbedded(t *testing.T) {
 			t.Fatalf("nil pointer should be filled with 'ok' in request phase, got %v", req.Status)
 		}
 	})
+}
+
+// TestBind_JSONNullWithPointerDefault 锁死 PB-01 方案 A：显式 JSON null 与字段未传等价，
+// 指针字段存在 default 时会在请求阶段回填默认值，显式 null 不能清除默认值。
+func TestBind_JSONNullWithPointerDefault(t *testing.T) {
+	type req struct {
+		Age *int `json:"age" default:"18"`
+	}
+	type res struct {
+		Age *int `json:"age"`
+	}
+	e := NewEngine()
+	e.Router.POST("/null-default", func(_ context.Context, q req) (res, error) { return res(q), nil })
+
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"explicit null refills default", `{"age":null}`, 18},
+		{"absent refills default", `{}`, 18},
+		{"explicit zero overrides default", `{"age":0}`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/null-default", strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", "application/json")
+			e.ServeHTTP(rec, request)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var got res
+			decodeData(t, rec, &got)
+			if got.Age == nil || *got.Age != tc.want {
+				t.Fatalf("Age = %v, want %d", got.Age, tc.want)
+			}
+		})
+	}
+}
+
+// TestEmbed_UnexportedValueEmbedBindAndDefault 未导出「值」嵌入仍能绑定 + 填默认值（防误伤）：
+// 值字段已在内存中，内部导出字段的 json 绑定与注册期 default 填充均应生效。
+func TestEmbed_UnexportedValueEmbedBindAndDefault(t *testing.T) {
+	type unexportedBase struct {
+		Name string `json:"name" default:"default-name"`
+	}
+	type req struct {
+		unexportedBase
+		Note string `json:"note"`
+	}
+	type res struct {
+		Name string `json:"name"`
+		Note string `json:"note"`
+	}
+
+	router := NewRouter()
+	router.POST("/t", func(_ context.Context, r req) (res, error) {
+		return res{Name: r.Name, Note: r.Note}, nil
+	})
+	engine := NewEngine()
+	engine.Router = router
+
+	// name 未传 → 注册期 default 填充；note 传入 → JSON 覆盖
+	rec := httptest.NewRecorder()
+	httpReq := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(`{"note":"x"}`))
+	httpReq.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, httpReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d; body: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Data res `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if out.Data.Name != "default-name" {
+		t.Fatalf("name = %q, want default 'default-name'", out.Data.Name)
+	}
+	if out.Data.Note != "x" {
+		t.Fatalf("note = %q, want 'x'", out.Data.Note)
+	}
+}
+
+// TestEmbed_ExportedPtrEmbedBindAndDefault 导出「指针」嵌入仍能绑定 + 填默认值（现状不回归）。
+func TestEmbed_ExportedPtrEmbedBindAndDefault(t *testing.T) {
+	type ExportedBase struct {
+		Page int `json:"page" default:"5"`
+	}
+	type req struct {
+		*ExportedBase
+		Note string `json:"note"`
+	}
+	type res struct {
+		Page int    `json:"page"`
+		Note string `json:"note"`
+	}
+
+	router := NewRouter()
+	router.POST("/t", func(_ context.Context, r req) (res, error) {
+		return res{Page: r.Page, Note: r.Note}, nil
+	})
+	engine := NewEngine()
+	engine.Router = router
+
+	// 空 body：Page 应被注册期 default 填充为 5（嵌入指针被 fieldByIndex 物化）
+	rec := httptest.NewRecorder()
+	httpReq := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(`{}`))
+	httpReq.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, httpReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d; body: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Data res `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if out.Data.Page != 5 {
+		t.Fatalf("page = %d, want default 5", out.Data.Page)
+	}
 }

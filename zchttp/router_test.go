@@ -2,26 +2,13 @@ package zchttp
 
 import (
 	"context"
-	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 )
-
-type helloReq struct {
-	Name string `json:"name"`
-}
-type helloRes struct {
-	Message string `json:"message"`
-}
-
-func hello(_ context.Context, req helloReq) (helloRes, error) {
-	return helloRes{Message: "Hello, " + req.Name}, nil
-}
 
 // TestBasic 验证根路径 "/" 静态路由的最小可用链路：GET / 命中 hello handler，
 // 返回 HTTP 200，且 Name 未传时 Res 为 Message="Hello, "（确认空 Req 也走完整绑定与响应流程）。
@@ -40,194 +27,7 @@ func TestBasic(t *testing.T) {
 	}
 }
 
-// helloPtr 使用结构体指针作为参数与返回值，验证指针类型支持
-func helloPtr(_ context.Context, req *helloReq) (*helloRes, error) {
-	return &helloRes{Message: "Hello, " + req.Name}, nil
-}
-
-// TestPointerHandler 验证 handler 可使用结构体指针作为 Req/Res
-func TestPointerHandler(t *testing.T) {
-	router := NewRouter()
-	router.POST("/ptr", helloPtr)
-
-	engine := NewEngine()
-	engine.Router = router
-
-	body := strings.NewReader(`{"name":"world"}`)
-	req := httptest.NewRequest(http.MethodPost, "/ptr", body)
-	rec := httptest.NewRecorder()
-
-	engine.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", rec.Code)
-	}
-	var res helloRes
-	decodeData(t, rec, &res)
-	if res.Message != "Hello, world" {
-		t.Fatalf("unexpected response message: %s", res.Message)
-	}
-}
-
-// TestOnionMiddlewareOrder 验证洋葱模型中间件的执行顺序：
-// 前置逻辑按注册顺序执行，handler 在最内层，后置逻辑按逆序执行
-func TestOnionMiddlewareOrder(t *testing.T) {
-	var order []string
-
-	mwA := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
-		order = append(order, "A-before")
-		err := next(w, r)
-		order = append(order, "A-after")
-		return err
-	}
-
-	mwB := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
-		order = append(order, "B-before")
-		err := next(w, r)
-		order = append(order, "B-after")
-		return err
-	}
-
-	router := NewRouter()
-	router.Use(mwA, mwB)
-	router.POST("/test", func(ctx context.Context, req helloReq) (helloRes, error) {
-		order = append(order, "handler")
-		return helloRes{Message: "Hello, " + req.Name}, nil
-	})
-
-	engine := NewEngine()
-	engine.Router = router
-
-	body := strings.NewReader(`{"name":"world"}`)
-	req := httptest.NewRequest(http.MethodPost, "/test", body)
-	rec := httptest.NewRecorder()
-
-	engine.ServeHTTP(rec, req)
-
-	expected := []string{"A-before", "B-before", "handler", "B-after", "A-after"}
-	if len(order) != len(expected) {
-		t.Fatalf("execution order length mismatch: got %v, want %v", order, expected)
-	}
-	for i, v := range expected {
-		if order[i] != v {
-			t.Fatalf("execution order mismatch at index %d: got %q, want %q", i, order[i], v)
-		}
-	}
-
-	var res helloRes
-	decodeData(t, rec, &res)
-	if res.Message != "Hello, world" {
-		t.Fatalf("unexpected response message: %s", res.Message)
-	}
-}
-
-// TestOnionMiddlewareShortCircuit 验证中间件不调用 next 时短路，后续中间件与 handler 不执行
-func TestOnionMiddlewareShortCircuit(t *testing.T) {
-	var order []string
-
-	mwA := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
-		order = append(order, "A-before")
-		// 不调用 next，直接短路
-		order = append(order, "A-after")
-		return nil
-	}
-
-	mwB := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
-		order = append(order, "B-before")
-		err := next(w, r)
-		order = append(order, "B-after")
-		return err
-	}
-
-	router := NewRouter()
-	router.Use(mwA, mwB)
-	router.POST("/test", func(ctx context.Context, req helloReq) (helloRes, error) {
-		order = append(order, "handler")
-		return helloRes{Message: "Hello, " + req.Name}, nil
-	})
-
-	engine := NewEngine()
-	engine.Router = router
-
-	body := strings.NewReader(`{"name":"world"}`)
-	req := httptest.NewRequest(http.MethodPost, "/test", body)
-	rec := httptest.NewRecorder()
-
-	engine.ServeHTTP(rec, req)
-
-	// mwA 不调用 next，所以 mwB 和 handler 不应执行
-	expected := []string{"A-before", "A-after"}
-	if len(order) != len(expected) {
-		t.Fatalf("execution order length mismatch: got %v, want %v", order, expected)
-	}
-	for i, v := range expected {
-		if order[i] != v {
-			t.Fatalf("execution order mismatch at index %d: got %q, want %q", i, order[i], v)
-		}
-	}
-}
-
-// TestOnionMiddlewareErrorPropagation 验证 handler 错误通过洋葱链向上传播，
-// 中间件可拦截错误，未被拦截的错误最终由引擎返回 500
-func TestOnionMiddlewareErrorPropagation(t *testing.T) {
-	var capturedErr error
-
-	mwA := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
-		err := next(w, r)
-		if err != nil {
-			capturedErr = err
-		}
-		return err
-	}
-
-	router := NewRouter()
-	router.Use(mwA)
-	router.POST("/test", func(ctx context.Context, req helloReq) (helloRes, error) {
-		return helloRes{}, fmt.Errorf("handler error")
-	})
-
-	engine := NewEngine()
-	engine.Router = router
-
-	body := strings.NewReader(`{"name":"world"}`)
-	req := httptest.NewRequest(http.MethodPost, "/test", body)
-	rec := httptest.NewRecorder()
-
-	engine.ServeHTTP(rec, req)
-
-	if capturedErr == nil {
-		t.Fatal("middleware should have captured the handler error")
-	}
-	if capturedErr.Error() != "handler error" {
-		t.Fatalf("unexpected captured error: %v", capturedErr)
-	}
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected status 500, got %d", rec.Code)
-	}
-}
-
 // ======== P0 补充测试 ========
-
-// TestRouteConflictPanic 验证同一 method+path 注册两次时 panic 并包含冲突信息
-func TestRouteConflictPanic(t *testing.T) {
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("expected panic on route conflict, got none")
-		}
-		msg := fmt.Sprintf("%v", r)
-		if !strings.Contains(msg, "route conflict") {
-			t.Fatalf("panic message should contain 'route conflict', got: %s", msg)
-		}
-		if !strings.Contains(msg, "POST") || !strings.Contains(msg, "/dup") {
-			t.Fatalf("panic message should contain method and path, got: %s", msg)
-		}
-	}()
-
-	router := NewRouter()
-	router.POST("/dup", hello)
-	router.POST("/dup", hello) // 重复注册，应 panic
-}
 
 // TestSamePathDifferentMethodNoConflict 验证相同路径不同方法不冲突
 func TestSamePathDifferentMethodNoConflict(t *testing.T) {
@@ -596,31 +396,6 @@ func TestRouteWithoutLeadingSlash(t *testing.T) {
 	}
 }
 
-// TestInvalidHandlerPanic 验证注册无效签名的 handler 时 panic
-func TestInvalidHandlerPanic(t *testing.T) {
-	cases := []struct {
-		name    string
-		handler any
-	}{
-		{"nil handler", nil},
-		{"string handler", "not a func"},
-		{"wrong args count", func() {}},
-		{"wrong return count", func(ctx context.Context, req helloReq) helloRes { return helloRes{} }},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			defer func() {
-				if r := recover(); r == nil {
-					t.Fatalf("expected panic for handler %v, got none", c.name)
-				}
-			}()
-			router := NewRouter()
-			router.POST("/bad", c.handler)
-		})
-	}
-}
-
 // TestUseChainingRouter 验证 Router.Use 链式调用返回 *Router
 func TestUseChainingRouter(t *testing.T) {
 	mw := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
@@ -881,28 +656,6 @@ func TestRouteMiddlewareAny(t *testing.T) {
 	}
 }
 
-// TestRouteMiddlewareShortCircuit 验证路由级中间件不调用 next 时可短路：
-// handler 不执行，响应由该中间件写出。
-func TestRouteMiddlewareShortCircuit(t *testing.T) {
-	handlerCalls := 0
-	router := NewRouter()
-	router.GET("/short", func(_ context.Context, _ helloReq) (helloRes, error) {
-		handlerCalls++
-		return helloRes{}, nil
-	}, func(_ context.Context, w http.ResponseWriter, _ *http.Request, _ NextFunc) error {
-		w.WriteHeader(http.StatusUnauthorized)
-		return nil
-	})
-
-	rec := serveRequest(t, router, http.MethodGet, "/short", "")
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 written by route middleware, got %d", rec.Code)
-	}
-	if handlerCalls != 0 {
-		t.Fatalf("handler executed %d times, want 0 (route middleware short-circuited)", handlerCalls)
-	}
-}
-
 // TestRouteMiddlewareEquivalentToEmptyPrefixGroup 验证路由级中间件与"空前缀分组中间件"等价：
 // 两种注册方式产生相同的执行序列与响应，说明路由级中间件位于与分组中间件相同的位置。
 func TestRouteMiddlewareEquivalentToEmptyPrefixGroup(t *testing.T) {
@@ -969,43 +722,6 @@ func TestRouterGroupAllHTTPMethods(t *testing.T) {
 	}
 }
 
-// TestMiddlewareNextCalledTwice 验证中间件重复调用 next(w, r) 时下游链与 handler 只执行一次：
-// 若无保护，handler 会被重复执行，写库等业务副作用重复触发且完全静默
-func TestMiddlewareNextCalledTwice(t *testing.T) {
-	var handlerCalls int
-	var secondErr error
-
-	mw := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
-		if err := next(w, r); err != nil {
-			return err
-		}
-		// 模拟误写：重复调用 next(w, r)
-		secondErr = next(w, r)
-		return nil
-	}
-
-	router := NewRouter()
-	router.Use(mw)
-	router.POST("/twice", func(ctx context.Context, req helloReq) (helloRes, error) {
-		handlerCalls++
-		return helloRes{Message: "ok"}, nil
-	})
-
-	engine := NewEngine()
-	engine.Router = router
-
-	req := httptest.NewRequest(http.MethodPost, "/twice", strings.NewReader(`{"name":"x"}`))
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, req)
-
-	if handlerCalls != 1 {
-		t.Fatalf("handler executed %d times, want 1 (duplicate next(w, r) re-runs downstream chain)", handlerCalls)
-	}
-	if secondErr == nil {
-		t.Fatal("second next(w, r) call should return error instead of silently re-running downstream")
-	}
-}
-
 // ======== 路由参数：注册期校验 ========
 
 // TestParamRouteInvalidSyntaxPanic 验证参数路由路径语法非法时注册 panic
@@ -1029,45 +745,6 @@ func TestParamRouteInvalidSyntaxPanic(t *testing.T) {
 			})
 		})
 	}
-}
-
-// TestParamRouteNoFieldPanic 验证参数名在 Req 中无对应字段时注册 panic
-func TestParamRouteNoFieldPanic(t *testing.T) {
-	expectPanicContains(t, []string{"{nope}", "no corresponding field", "helloReq"}, func() {
-		router := NewRouter()
-		router.GET("/p/{nope}", hello)
-	})
-}
-
-// TestCatchAllRouteNoFieldPanic 验证通配尾段与普通路径参数同样受字段强约束：
-// {nope...} 在 Req 中无对应字段时注册 panic，消息含参数名、路由模板与 Req 类型名
-func TestCatchAllRouteNoFieldPanic(t *testing.T) {
-	expectPanicContains(t, []string{"{nope}", "/p/{nope...}", "no corresponding field", "helloReq"}, func() {
-		router := NewRouter()
-		router.GET("/p/{nope...}", hello)
-	})
-}
-
-// TestKeepRawBodyFileFieldPanic 验证 Req 嵌入 KeepRawBody 同时声明上传文件字段
-// （*multipart.FileHeader 及其切片）时注册 panic：文件只能来自 multipart 请求体，与不读取请求体的声明矛盾
-func TestKeepRawBodyFileFieldPanic(t *testing.T) {
-	type rawFileReq struct {
-		KeepRawBody
-		File *multipart.FileHeader `json:"file"`
-	}
-	type rawFilesReq struct {
-		KeepRawBody
-		Files []*multipart.FileHeader `json:"files"`
-	}
-	type rawRes struct{}
-	expectPanicContains(t, []string{"KeepRawBody", "rawFileReq", `upload file field "File"`}, func() {
-		router := NewRouter()
-		router.POST("/raw", func(_ context.Context, _ rawFileReq) (rawRes, error) { return rawRes{}, nil })
-	})
-	expectPanicContains(t, []string{"KeepRawBody", "rawFilesReq", `upload file field "Files"`}, func() {
-		router := NewRouter()
-		router.POST("/raw", func(_ context.Context, _ rawFilesReq) (rawRes, error) { return rawRes{}, nil })
-	})
 }
 
 // TestMultiSlashRoutePanic 验证显式注册多斜杠路径时注册 panic：
@@ -1117,43 +794,6 @@ func TestParamRouteOptionalSyntaxPanic(t *testing.T) {
 		router := NewRouter()
 		router.GET("/opt/{id?}", h)
 	})
-}
-
-// TestParamRouteFileFieldPanic 验证参数绑定目标为文件字段时注册 panic
-func TestParamRouteFileFieldPanic(t *testing.T) {
-	type fileParamReq struct {
-		File *multipart.FileHeader `json:"file"`
-	}
-	type fileParamRes struct{}
-	handler := func(_ context.Context, req fileParamReq) (fileParamRes, error) {
-		return fileParamRes{}, nil
-	}
-	expectPanicContains(t, []string{"{file}", "cannot bind to file field"}, func() {
-		router := NewRouter()
-		router.GET("/p/{file}", handler)
-	})
-}
-
-// TestParamRouteEmptySegmentNotFound 端到端锁死参数段不匹配空段：注册 /c7/{x}/b（x 标注 nonzero）后，
-// 请求 /c7//b 返回 404 而非命中路由后以 x="" 进入校验返回 400；非空段 /c7/v/b 正常命中并绑定。
-func TestParamRouteEmptySegmentNotFound(t *testing.T) {
-	type emptySegReq struct {
-		X string `json:"x" nonzero:"true"`
-	}
-	type emptySegRes struct {
-		X string `json:"x"`
-	}
-	router := NewRouter()
-	router.GET("/c7/{x}/b", func(_ context.Context, req emptySegReq) (emptySegRes, error) {
-		return emptySegRes{X: req.X}, nil
-	})
-	if rec := serveRequest(t, router, http.MethodGet, "/c7//b", ""); rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /c7//b status = %d, want 404, body = %s", rec.Code, rec.Body.String())
-	}
-	rec := serveRequest(t, router, http.MethodGet, "/c7/v/b", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"x":"v"`) {
-		t.Fatalf("GET /c7/v/b status = %d, body = %s, want 200 with x=v", rec.Code, rec.Body.String())
-	}
 }
 
 // ======== splitPathSegments / parseRoutePath 单元测试 ========
@@ -1281,5 +921,38 @@ func TestJoinGroupPath(t *testing.T) {
 				t.Errorf("joinGroupPath(%q,%q)=%q want %q", tc.prefix, tc.path, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestPathParamE2E_GroupPrefix 验证分组前缀与参数路由组合
+func TestPathParamE2E_GroupPrefix(t *testing.T) {
+	router := NewRouter()
+	api := router.Group("/api")
+	api.GET("/items/{post_id}", e2ePathParamHandler)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	req := httptest.NewRequest(http.MethodGet, "/api/items/8", nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var res e2ePathParamRes
+	decodeData(t, rec, &res)
+	if res.PostID != 8 {
+		t.Fatalf("post_id = %d, want 8", res.PostID)
+	}
+}
+
+// TestMatchNilTree 覆盖零值 Router（该 method 的基数树根节点为 nil）时 match 的提前返回分支：
+// 直接返回 nil entry 与 nil 参数值，不进入 matchPath。
+func TestMatchNilTree(t *testing.T) {
+	r := &Router{}
+	entry, values := r.match(http.MethodGet, "/x")
+	if entry != nil || values != nil {
+		t.Fatalf("expected nil entry and values, got %v / %v", entry, values)
 	}
 }

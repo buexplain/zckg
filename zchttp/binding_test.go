@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -18,20 +19,6 @@ import (
 	"testing"
 	"time"
 )
-
-// decodeData 从统一响应结构 {data,code,message} 中解析 data 字段到 v
-func decodeData(t *testing.T, rec *httptest.ResponseRecorder, v any) {
-	t.Helper()
-	var env struct {
-		Data json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-		t.Fatalf("unmarshal envelope: %v", err)
-	}
-	if err := json.Unmarshal(env.Data, v); err != nil {
-		t.Fatalf("unmarshal data: %v", err)
-	}
-}
 
 // searchReq 用于 query / 表单绑定测试，覆盖字符串、整型、布尔与切片
 type searchReq struct {
@@ -500,45 +487,6 @@ func TestPostQueryBodyMergedBinding(t *testing.T) {
 			res := do(t, method, "/merge?source=web", "name=alice&page=7", "application/x-www-form-urlencoded")
 			if res.Source != "web" || res.Name != "alice" || res.Page != 7 {
 				t.Fatalf("form merged binding: got %+v", res)
-			}
-		})
-	}
-}
-
-// TestBind_JSONNullWithPointerDefault 锁死 PB-01 方案 A：显式 JSON null 与字段未传等价，
-// 指针字段存在 default 时会在请求阶段回填默认值，显式 null 不能清除默认值。
-func TestBind_JSONNullWithPointerDefault(t *testing.T) {
-	type req struct {
-		Age *int `json:"age" default:"18"`
-	}
-	type res struct {
-		Age *int `json:"age"`
-	}
-	e := NewEngine()
-	e.Router.POST("/null-default", func(_ context.Context, q req) (res, error) { return res(q), nil })
-
-	cases := []struct {
-		name string
-		body string
-		want int
-	}{
-		{"explicit null refills default", `{"age":null}`, 18},
-		{"absent refills default", `{}`, 18},
-		{"explicit zero overrides default", `{"age":0}`, 0},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, "/null-default", strings.NewReader(tc.body))
-			request.Header.Set("Content-Type", "application/json")
-			e.ServeHTTP(rec, request)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-			}
-			var got res
-			decodeData(t, rec, &got)
-			if got.Age == nil || *got.Age != tc.want {
-				t.Fatalf("Age = %v, want %d", got.Age, tc.want)
 			}
 		})
 	}
@@ -1810,202 +1758,6 @@ func TestBindAnonymousEmbeddedQuery(t *testing.T) {
 	}
 	if result.Data.City != "shanghai" {
 		t.Fatalf("city = %q, want 'shanghai'", result.Data.City)
-	}
-}
-
-// ========== 匿名嵌入 struct 展开（问题1 回归锁死） ==========
-
-// TestEmbed_UnexportedValueEmbedBindAndDefault 未导出「值」嵌入仍能绑定 + 填默认值（防误伤）：
-// 值字段已在内存中，内部导出字段的 json 绑定与注册期 default 填充均应生效。
-func TestEmbed_UnexportedValueEmbedBindAndDefault(t *testing.T) {
-	type unexportedBase struct {
-		Name string `json:"name" default:"default-name"`
-	}
-	type req struct {
-		unexportedBase
-		Note string `json:"note"`
-	}
-	type res struct {
-		Name string `json:"name"`
-		Note string `json:"note"`
-	}
-
-	router := NewRouter()
-	router.POST("/t", func(_ context.Context, r req) (res, error) {
-		return res{Name: r.Name, Note: r.Note}, nil
-	})
-	engine := NewEngine()
-	engine.Router = router
-
-	// name 未传 → 注册期 default 填充；note 传入 → JSON 覆盖
-	rec := httptest.NewRecorder()
-	httpReq := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(`{"note":"x"}`))
-	httpReq.Header.Set("Content-Type", "application/json")
-	engine.ServeHTTP(rec, httpReq)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d; body: %s", rec.Code, rec.Body.String())
-	}
-	var out struct {
-		Data res `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("parse response: %v", err)
-	}
-	if out.Data.Name != "default-name" {
-		t.Fatalf("name = %q, want default 'default-name'", out.Data.Name)
-	}
-	if out.Data.Note != "x" {
-		t.Fatalf("note = %q, want 'x'", out.Data.Note)
-	}
-}
-
-// TestEmbed_UnexportedPtrEmbedNoPanicAndNotBound 未导出「指针」嵌入：注册不 panic，
-// 且其内部字段不进入可绑定集合（query 绑定路径经 meta.fields，字段被跳过）。
-func TestEmbed_UnexportedPtrEmbedNoPanicAndNotBound(t *testing.T) {
-	type unexportedBase struct {
-		Name string `form:"name"`
-	}
-	type req struct {
-		*unexportedBase
-		Note string `form:"note"`
-	}
-	type res struct {
-		Name string `json:"name"`
-		Note string `json:"note"`
-	}
-
-	router := NewRouter()
-	// 修复前此注册即 panic（reflect: Set using value obtained using unexported field）
-	router.GET("/t", func(_ context.Context, r req) (res, error) {
-		// 嵌入指针被跳过展开后保持 nil；r.Name 会解引用 nil 指针，故先判空
-		name := ""
-		if r.unexportedBase != nil {
-			name = r.Name
-		}
-		return res{Name: name, Note: r.Note}, nil
-	})
-	engine := NewEngine()
-	engine.Router = router
-
-	rec := httptest.NewRecorder()
-	httpReq := httptest.NewRequest(http.MethodGet, "/t?name=ignored&note=x", nil)
-	engine.ServeHTTP(rec, httpReq)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d; body: %s", rec.Code, rec.Body.String())
-	}
-	var out struct {
-		Data res `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("parse response: %v", err)
-	}
-	if out.Data.Name != "" {
-		t.Fatalf("unexported ptr embed fields must not be bound; name = %q, want empty", out.Data.Name)
-	}
-	if out.Data.Note != "x" {
-		t.Fatalf("note = %q, want 'x'", out.Data.Note)
-	}
-}
-
-// TestEmbed_ExportedPtrEmbedBindAndDefault 导出「指针」嵌入仍能绑定 + 填默认值（现状不回归）。
-func TestEmbed_ExportedPtrEmbedBindAndDefault(t *testing.T) {
-	type ExportedBase struct {
-		Page int `json:"page" default:"5"`
-	}
-	type req struct {
-		*ExportedBase
-		Note string `json:"note"`
-	}
-	type res struct {
-		Page int    `json:"page"`
-		Note string `json:"note"`
-	}
-
-	router := NewRouter()
-	router.POST("/t", func(_ context.Context, r req) (res, error) {
-		return res{Page: r.Page, Note: r.Note}, nil
-	})
-	engine := NewEngine()
-	engine.Router = router
-
-	// 空 body：Page 应被注册期 default 填充为 5（嵌入指针被 fieldByIndex 物化）
-	rec := httptest.NewRecorder()
-	httpReq := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(`{}`))
-	httpReq.Header.Set("Content-Type", "application/json")
-	engine.ServeHTTP(rec, httpReq)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d; body: %s", rec.Code, rec.Body.String())
-	}
-	var out struct {
-		Data res `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("parse response: %v", err)
-	}
-	if out.Data.Page != 5 {
-		t.Fatalf("page = %d, want default 5", out.Data.Page)
-	}
-}
-
-// TestEmbed_ExportedPtrEmbedNonzeroEnforced 锁死问题3：嵌入指针结构体的内部 nonzero 字段
-// 即使客户端完全不传嵌入对象，仍会强制校验（无「父字段判零」环节）。
-func TestEmbed_ExportedPtrEmbedNonzeroEnforced(t *testing.T) {
-	type ExportedBase struct {
-		Name string `json:"name" nonzero:"true"`
-	}
-	type req struct {
-		*ExportedBase
-		Note string `json:"note"`
-	}
-	type res struct {
-		Note string `json:"note"`
-	}
-
-	router := NewRouter()
-	router.POST("/t", func(_ context.Context, r req) (res, error) {
-		return res{Note: r.Note}, nil
-	})
-	engine := NewEngine()
-	engine.Router = router
-
-	rec := httptest.NewRecorder()
-	httpReq := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(`{}`))
-	httpReq.Header.Set("Content-Type", "application/json")
-	engine.ServeHTTP(rec, httpReq)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 (embedded nonzero enforced), got %d; body: %s", rec.Code, rec.Body.String())
-	}
-}
-
-// TestEmbed_UnexportedValueEmbedNonzeroEnforced 锁死：未导出「值」嵌入的内部 nonzero 字段
-// 同样无条件校验（与 buildStructMeta 的展开逻辑对齐），客户端不传时返回 400。
-func TestEmbed_UnexportedValueEmbedNonzeroEnforced(t *testing.T) {
-	type unexportedBase struct {
-		Name string `json:"name" nonzero:"true"`
-	}
-	type req struct {
-		unexportedBase
-		Note string `json:"note"`
-	}
-	type res struct {
-		Note string `json:"note"`
-	}
-
-	router := NewRouter()
-	router.POST("/t", func(_ context.Context, r req) (res, error) {
-		return res{Note: r.Note}, nil
-	})
-	engine := NewEngine()
-	engine.Router = router
-
-	rec := httptest.NewRecorder()
-	httpReq := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(`{"note":"x"}`))
-	httpReq.Header.Set("Content-Type", "application/json")
-	engine.ServeHTTP(rec, httpReq)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 (unexported value embed nonzero enforced), got %d; body: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -5095,4 +4847,300 @@ func TestBindBody_MultipartTextOnlyParsed(t *testing.T) {
 			t.Fatalf("响应应为绑定后的值，实际 %+v", res)
 		}
 	})
+}
+
+// TestBindDefaultsParseErrorQueryReturns400 验证 query 严格绑定：page=abc 无法解析为 int
+// 时返回 400，而不是保留默认值；默认值保留只适用于表单 body 的尽力绑定。
+func TestBindDefaultsParseErrorQueryReturns400(t *testing.T) {
+	router := NewRouter()
+	router.GET("/list", defaultHandler)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	req := httptest.NewRequest(http.MethodGet, "/list?page=abc", nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid query, got %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid query") {
+		t.Fatalf("400 body should mention invalid query: %s", rec.Body.String())
+	}
+}
+
+// TestPathParamE2E_BindShortAndFullRoutes 验证显式短路由与完整路由：完整路由绑定两个参数，
+// 短路由省略 comment_id 并保留 default；末尾斜杠归一化后命中短路由。
+func TestPathParamE2E_BindShortAndFullRoutes(t *testing.T) {
+	router := NewRouter()
+	registerE2EPathParamRoutes(router)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	cases := []struct {
+		path      string
+		wantPost  int
+		wantReply int
+	}{
+		{"/posts/1/comments/5", 1, 5},   // 完整路由提供两个参数
+		{"/posts/1/comments", 1, 99},    // 短路由省略 comment_id，保留 default
+		{"/posts/42/comments/", 42, 99}, // 末尾斜杠归一化后命中短路由
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodGet, c.path, nil)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d", c.path, rec.Code)
+		}
+		var res e2ePathParamRes
+		decodeData(t, rec, &res)
+		if res.PostID != c.wantPost || res.CommentID != c.wantReply {
+			t.Fatalf("GET %s = %+v, want post=%d comment=%d", c.path, res, c.wantPost, c.wantReply)
+		}
+	}
+}
+
+// TestPathParamE2E_InvalidValue400 验证必选参数类型转换失败返回 400（BindingError 通道）
+func TestPathParamE2E_InvalidValue400(t *testing.T) {
+	router := NewRouter()
+	registerE2EPathParamRoutes(router)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	req := httptest.NewRequest(http.MethodGet, "/posts/abc/comments", nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid int param, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid path parameter value") {
+		t.Fatalf("response should contain binding error detail, got: %s", rec.Body.String())
+	}
+}
+
+// TestPathParamE2E_OverridesQuery 验证路径参数覆盖同名 query 参数
+func TestPathParamE2E_OverridesQuery(t *testing.T) {
+	router := NewRouter()
+	registerE2EPathParamRoutes(router)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	req := httptest.NewRequest(http.MethodGet, "/posts/7/comments/5?post_id=999&comment_id=888", nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var res e2ePathParamRes
+	decodeData(t, rec, &res)
+	if res.PostID != 7 || res.CommentID != 5 {
+		t.Fatalf("path param should override query: got %+v, want post=7 comment=5", res)
+	}
+}
+
+// TestPathParamE2E_WithBody 验证 POST 请求体与路径参数同时绑定
+type e2eBodyParamReq struct {
+	PostID int    `json:"post_id"`
+	Body   string `json:"body"`
+}
+
+type e2eBodyParamRes struct {
+	PostID int    `json:"post_id"`
+	Body   string `json:"body"`
+}
+
+func TestPathParamE2E_WithBody(t *testing.T) {
+	router := NewRouter()
+	router.POST("/posts/{post_id}/comments", func(_ context.Context, req e2eBodyParamReq) (e2eBodyParamRes, error) {
+		return e2eBodyParamRes{PostID: req.PostID, Body: req.Body}, nil
+	})
+
+	engine := NewEngine()
+	engine.Router = router
+
+	req := httptest.NewRequest(http.MethodPost, "/posts/3/comments", strings.NewReader(`{"body":"hi"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var res e2eBodyParamRes
+	decodeData(t, rec, &res)
+	if res.PostID != 3 || res.Body != "hi" {
+		t.Fatalf("got %+v, want post=3 body=hi", res)
+	}
+}
+
+// TestCatchAllParamBindingE2E 经 ServeHTTP 验证通配捕获值绑定到 Req：多段与单段捕获原样写入；
+// /dify 与 /dify/ 归一化后零段命中，字段保留 default；分组前缀下注册同样生效；
+// 同名 query 被路径参数覆盖（path > query）。
+func TestCatchAllParamBindingE2E(t *testing.T) {
+	router := NewRouter()
+	router.GET("/dify/{rest...}", catchAllE2EHandler)
+	router.Group("/api").GET("/files/{rest...}", catchAllE2EHandler)
+	engine := NewEngine()
+	engine.Router = router
+
+	cases := []struct {
+		target string
+		want   string
+	}{
+		{"/dify/v1/chat-messages", "v1/chat-messages"},
+		{"/dify/health", "health"},
+		{"/dify", "none"},
+		{"/dify/", "none"},
+		{"/dify/a/b?rest=query", "a/b"},
+		{"/api/files/a/b.txt", "a/b.txt"},
+		{"/api/files", "none"},
+	}
+	for _, c := range cases {
+		t.Run(c.target, func(t *testing.T) {
+			rec := serveJSONOn(t, engine, http.MethodGet, c.target, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
+			}
+			var res catchAllE2ERes
+			decodeData(t, rec, &res)
+			if res.Rest != c.want {
+				t.Fatalf("rest = %q, want %q", res.Rest, c.want)
+			}
+		})
+	}
+}
+
+type rawBodyE2EReq struct {
+	KeepRawBody
+	Rest string `json:"rest"`
+	Sig  string `json:"sig" nonzero:"true"`
+}
+
+type rawBodyE2ERes struct {
+	Rest    string `json:"rest"`
+	Sig     string `json:"sig"`
+	Body    string `json:"body"`
+	ReadErr string `json:"read_err"`
+}
+
+func rawBodyE2EHandler(ctx context.Context, req rawBodyE2EReq) (rawBodyE2ERes, error) {
+	res := rawBodyE2ERes{Rest: req.Rest, Sig: req.Sig}
+	r, ok := RequestFromContext(ctx)
+	if !ok {
+		return res, errors.New("request not in context")
+	}
+	b, err := io.ReadAll(r.Body)
+	res.Body = string(b)
+	if err != nil {
+		res.ReadErr = err.Error()
+	}
+	return res, nil
+}
+
+// TestKeepRawBodyE2E 经 ServeHTTP 验证 KeepRawBody：handler 经 RequestFromContext 读到逐字节完整的原始请求体
+// （body 中的同名字段不参与绑定）；路径参数与 query 照常绑定、nonzero 照常校验（body 携带 sig 也不能满足）；
+// MaxBodyBytes 仍包裹请求体，超限时 handler 读取得到 "request body too large"；GET 路由嵌入无副作用。
+func TestKeepRawBodyE2E(t *testing.T) {
+	router := NewRouter()
+	router.POST("/hook/{rest...}", rawBodyE2EHandler)
+	router.GET("/hook/{rest...}", rawBodyE2EHandler)
+	engine := NewEngine()
+	engine.Router = router
+
+	t.Run("原始请求体完整可读", func(t *testing.T) {
+		body := `{"sig":"body","rest":"body"}`
+		rec := serveJSONOn(t, engine, http.MethodPost, "/hook/a/b?sig=query", body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
+		}
+		var res rawBodyE2ERes
+		decodeData(t, rec, &res)
+		if res.Rest != "a/b" || res.Sig != "query" {
+			t.Fatalf("path/query binding mismatch: %+v", res)
+		}
+		if res.Body != body || res.ReadErr != "" {
+			t.Fatalf("raw body = %q (err %q), want %q", res.Body, res.ReadErr, body)
+		}
+	})
+
+	t.Run("nonzero仅看query", func(t *testing.T) {
+		rec := serveJSONOn(t, engine, http.MethodPost, "/hook/a", `{"sig":"body"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 (sig only in body is not bound), got %d, body: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("超MaxBodyBytes读取报错", func(t *testing.T) {
+		small := NewEngine()
+		small.Router = router
+		small.MaxBodyBytes = 8
+		rec := serveJSONOn(t, small, http.MethodPost, "/hook/a?sig=q", `{"payload":"0123456789"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
+		}
+		var res rawBodyE2ERes
+		decodeData(t, rec, &res)
+		if !strings.Contains(res.ReadErr, "request body too large") {
+			t.Fatalf("read error should mention 'request body too large', got %q", res.ReadErr)
+		}
+	})
+
+	t.Run("GET嵌入无副作用", func(t *testing.T) {
+		rec := serveJSONOn(t, engine, http.MethodGet, "/hook/x?sig=q", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
+		}
+		var res rawBodyE2ERes
+		decodeData(t, rec, &res)
+		if res.Rest != "x" || res.Sig != "q" || res.Body != "" {
+			t.Fatalf("unexpected GET result: %+v", res)
+		}
+	})
+}
+
+// TestBindJSON_AcceptedKeysFollowTags 以混合键名的 JSON 请求体发起真实请求，确认运行时实际接受的键与标签声明一致：
+// keyword 绑定而 form 名 q 不绑定，json:"-" 字段 h 永不绑定，form:"-" 的 hidden 与 json:"-," 的 "-" 正常绑定，
+// 省略 base 时值嵌入的 default 生效。schema 侧公布的属性集合由 openapi_test.go 的
+// TestGenerateOpenAPI_JSONBodyUsesEncodingJSONNames 锁死，本用例只锁死运行时绑定。
+func TestBindJSON_AcceptedKeysFollowTags(t *testing.T) {
+	r := NewRouter()
+	r.POST("/oa-json/names", oaJSONNamePost)
+	rec := serveRequest(t, r, http.MethodPost, "/oa-json/names",
+		`{"keyword":"k","q":"form-name","h":"hh","hidden":"hd","-":"dash","Plain":"pl","nested":{"value":"nv","v":"form-v"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data oaJSONNameRes `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	want := oaJSONNameRes{Q: "k", Dash: "dash", Plain: "pl", Hidden: "hd", Inner: "x", Nested: "nv"}
+	if resp.Data != want {
+		t.Fatalf("绑定结果 = %+v, want %+v", resp.Data, want)
+	}
+}
+
+// TestInvalidPointerBindingDoesNotBypassNonzero 验证非法 query 值不会分配零值指针绕过必填校验。
+func TestInvalidPointerBindingDoesNotBypassNonzero(t *testing.T) {
+	type req struct {
+		Page *int `json:"page" nonzero:"true"`
+	}
+	type res struct {
+		OK bool `json:"ok"`
+	}
+	router := NewRouter()
+	router.GET("/", func(_ context.Context, _ req) (res, error) { return res{OK: true}, nil })
+	recorder := serveRequest(t, router, http.MethodGet, "/?page=bad", "")
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("invalid required pointer should return 400, got %d: %s", recorder.Code, recorder.Body.String())
+	}
 }

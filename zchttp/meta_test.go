@@ -2,9 +2,11 @@ package zchttp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
@@ -917,4 +919,52 @@ func TestRouter_RegisterIgnoreNonzeroConflictPanic(t *testing.T) {
 	NewRouter().POST("/conflict", func(_ context.Context, _ conflictReq) (struct{}, error) {
 		return struct{}{}, nil
 	})
+}
+
+// TestEmbed_UnexportedPtrEmbedNoPanicAndNotBound 未导出「指针」嵌入：注册不 panic，
+// 且其内部字段不进入可绑定集合（query 绑定路径经 meta.fields，字段被跳过）。
+func TestEmbed_UnexportedPtrEmbedNoPanicAndNotBound(t *testing.T) {
+	type unexportedBase struct {
+		Name string `form:"name"`
+	}
+	type req struct {
+		*unexportedBase
+		Note string `form:"note"`
+	}
+	type res struct {
+		Name string `json:"name"`
+		Note string `json:"note"`
+	}
+
+	router := NewRouter()
+	// 修复前此注册即 panic（reflect: Set using value obtained using unexported field）
+	router.GET("/t", func(_ context.Context, r req) (res, error) {
+		// 嵌入指针被跳过展开后保持 nil；r.Name 会解引用 nil 指针，故先判空
+		name := ""
+		if r.unexportedBase != nil {
+			name = r.Name
+		}
+		return res{Name: name, Note: r.Note}, nil
+	})
+	engine := NewEngine()
+	engine.Router = router
+
+	rec := httptest.NewRecorder()
+	httpReq := httptest.NewRequest(http.MethodGet, "/t?name=ignored&note=x", nil)
+	engine.ServeHTTP(rec, httpReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d; body: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Data res `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if out.Data.Name != "" {
+		t.Fatalf("unexported ptr embed fields must not be bound; name = %q, want empty", out.Data.Name)
+	}
+	if out.Data.Note != "x" {
+		t.Fatalf("note = %q, want 'x'", out.Data.Note)
+	}
 }

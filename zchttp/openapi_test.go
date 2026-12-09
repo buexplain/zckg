@@ -1993,9 +1993,6 @@ func TestGenerateOpenAPI_ShortFuncNameFallback(t *testing.T) {
 	}
 }
 
-// selfPtr 病态自引用指针类型：Elem() 返回自身，无限解引用
-type selfPtr *selfPtr
-
 // TestGenerateOpenAPI_MultiLayerContainerDefault 验证多层容器中指针字段的 default 不展示
 func TestGenerateOpenAPI_MultiLayerContainerDefault(t *testing.T) {
 	// 定义仅在多层容器中使用的结构体
@@ -4169,42 +4166,11 @@ func TestOpenAPIKeepRawBody(t *testing.T) {
 
 // ---- JSON 字段名与 encoding/json 一致（DOC-03） ----
 
-type oaJSONNameNested struct {
-	V string `form:"v" json:"value"`
-}
-
-type oaJSONNameBase struct {
-	Inner string `json:"inner" default:"x"`
-}
-
-// oaJSONNameReq 汇集 form 名与 json 名分歧的各种写法：双标签、json:"-"、json:"-,"、仅 form 标签、
-// 空 json 名、非法 json 名、form:"-"、带 json 名的嵌入。
-type oaJSONNameReq struct {
-	Q              string `form:"q" json:"keyword" nonzero:"true"`
-	H              string `form:"h" json:"-"`
-	Dash           string `json:"-,"`
-	Plain          string `form:"p"`
-	Opt            string `json:",omitempty"`
-	Bad            string `json:"a'b"`
-	Hidden         string `form:"-" json:"hidden"`
-	oaJSONNameBase `json:"base"`
-	Nested         oaJSONNameNested `json:"nested"`
-}
-
-type oaJSONNameRes struct {
-	Q, H, Dash, Plain, Hidden, Inner, Nested string
-}
-
 type oaJSONNameUploadReq struct {
 	Q    string                `form:"q" json:"keyword"`
 	File *multipart.FileHeader `form:"file"`
 	Skip string                `form:"-"`
 	Ign  string                `form:"ign" ignore:"true"`
-}
-
-func oaJSONNamePost(_ context.Context, req oaJSONNameReq) (oaJSONNameRes, error) {
-	return oaJSONNameRes{Q: req.Q, H: req.H, Dash: req.Dash, Plain: req.Plain, Hidden: req.Hidden,
-		Inner: req.Inner, Nested: req.Nested.V}, nil
 }
 
 func oaJSONNameGet(_ context.Context, _ oaJSONNameReq) (oaJSONNameRes, error) {
@@ -4289,29 +4255,6 @@ func TestGenerateOpenAPI_JSONBodyUsesEncodingJSONNames(t *testing.T) {
 		if queryNames[name] {
 			t.Errorf("query 参数不应出现 %q，实际: %v", name, queryNames)
 		}
-	}
-}
-
-// TestGenerateOpenAPI_JSONNamesMatchRuntimeBinding 以同一 Req 实际发起 JSON 请求，确认 schema 公布的
-// 名称正是运行时接受的键：keyword 绑定而 form 名 q 不绑定，json:"-" 字段 h 永不绑定，form:"-" 的 hidden
-// 与 json:"-," 的 "-" 正常绑定，省略 base 时值嵌入的 default 生效。
-func TestGenerateOpenAPI_JSONNamesMatchRuntimeBinding(t *testing.T) {
-	r := NewRouter()
-	r.POST("/oa-json/names", oaJSONNamePost)
-	rec := serveRequest(t, r, http.MethodPost, "/oa-json/names",
-		`{"keyword":"k","q":"form-name","h":"hh","hidden":"hd","-":"dash","Plain":"pl","nested":{"value":"nv","v":"form-v"}}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		Data oaJSONNameRes `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	want := oaJSONNameRes{Q: "k", Dash: "dash", Plain: "pl", Hidden: "hd", Inner: "x", Nested: "nv"}
-	if resp.Data != want {
-		t.Fatalf("绑定结果 = %+v, want %+v", resp.Data, want)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -173,30 +174,6 @@ func TestRunChainEmpty(t *testing.T) {
 	}); err != nil || !called {
 		t.Fatalf("empty chain failed: err=%v called=%v", err, called)
 	}
-}
-
-// TestResponseWriterPoolReuse 验证池化的 responseWriter 归还后状态被正确重置，
-// 下一次取出时不复用上一请求的 written 标记与底层 writer
-func TestResponseWriterPoolReuse(t *testing.T) {
-	w1 := httptest.NewRecorder()
-	rw := acquireResponseWriter(w1)
-	rw.WriteHeader(http.StatusOK)
-	if !IsResponseWritten(rw) {
-		t.Fatal("expected written=true after WriteHeader")
-	}
-	releaseResponseWriter(rw)
-
-	w2 := httptest.NewRecorder()
-	rw2 := acquireResponseWriter(w2)
-	if IsResponseWritten(rw2) {
-		t.Fatal("pooled responseWriter must reset written=false")
-	}
-	// 池化的基础包装器必须绑定新的底层 writer：写入后能到达 w2 即证明绑定正确
-	_, _ = rw2.Write([]byte("probe"))
-	if w2.Body.String() != "probe" {
-		t.Fatal("pooled responseWriter must bind the new underlying writer")
-	}
-	releaseResponseWriter(rw2)
 }
 
 // TestRunChainResponseWriterReplacement 验证中间件可通过 next(w, r) 替换下游的 ResponseWriter
@@ -506,5 +483,201 @@ func TestRunChainNilRequestUsesCurrentRequest(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestOnionMiddlewareOrder 验证洋葱模型中间件的执行顺序：
+// 前置逻辑按注册顺序执行，handler 在最内层，后置逻辑按逆序执行
+func TestOnionMiddlewareOrder(t *testing.T) {
+	var order []string
+
+	mwA := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+		order = append(order, "A-before")
+		err := next(w, r)
+		order = append(order, "A-after")
+		return err
+	}
+
+	mwB := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+		order = append(order, "B-before")
+		err := next(w, r)
+		order = append(order, "B-after")
+		return err
+	}
+
+	router := NewRouter()
+	router.Use(mwA, mwB)
+	router.POST("/test", func(ctx context.Context, req helloReq) (helloRes, error) {
+		order = append(order, "handler")
+		return helloRes{Message: "Hello, " + req.Name}, nil
+	})
+
+	engine := NewEngine()
+	engine.Router = router
+
+	body := strings.NewReader(`{"name":"world"}`)
+	req := httptest.NewRequest(http.MethodPost, "/test", body)
+	rec := httptest.NewRecorder()
+
+	engine.ServeHTTP(rec, req)
+
+	expected := []string{"A-before", "B-before", "handler", "B-after", "A-after"}
+	if len(order) != len(expected) {
+		t.Fatalf("execution order length mismatch: got %v, want %v", order, expected)
+	}
+	for i, v := range expected {
+		if order[i] != v {
+			t.Fatalf("execution order mismatch at index %d: got %q, want %q", i, order[i], v)
+		}
+	}
+
+	var res helloRes
+	decodeData(t, rec, &res)
+	if res.Message != "Hello, world" {
+		t.Fatalf("unexpected response message: %s", res.Message)
+	}
+}
+
+// TestOnionMiddlewareShortCircuit 验证中间件不调用 next 时短路，后续中间件与 handler 不执行
+func TestOnionMiddlewareShortCircuit(t *testing.T) {
+	var order []string
+
+	mwA := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+		order = append(order, "A-before")
+		// 不调用 next，直接短路
+		order = append(order, "A-after")
+		return nil
+	}
+
+	mwB := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+		order = append(order, "B-before")
+		err := next(w, r)
+		order = append(order, "B-after")
+		return err
+	}
+
+	router := NewRouter()
+	router.Use(mwA, mwB)
+	router.POST("/test", func(ctx context.Context, req helloReq) (helloRes, error) {
+		order = append(order, "handler")
+		return helloRes{Message: "Hello, " + req.Name}, nil
+	})
+
+	engine := NewEngine()
+	engine.Router = router
+
+	body := strings.NewReader(`{"name":"world"}`)
+	req := httptest.NewRequest(http.MethodPost, "/test", body)
+	rec := httptest.NewRecorder()
+
+	engine.ServeHTTP(rec, req)
+
+	// mwA 不调用 next，所以 mwB 和 handler 不应执行
+	expected := []string{"A-before", "A-after"}
+	if len(order) != len(expected) {
+		t.Fatalf("execution order length mismatch: got %v, want %v", order, expected)
+	}
+	for i, v := range expected {
+		if order[i] != v {
+			t.Fatalf("execution order mismatch at index %d: got %q, want %q", i, order[i], v)
+		}
+	}
+}
+
+// TestOnionMiddlewareErrorPropagation 验证 handler 错误通过洋葱链向上传播，
+// 中间件可拦截错误，未被拦截的错误最终由引擎返回 500
+func TestOnionMiddlewareErrorPropagation(t *testing.T) {
+	var capturedErr error
+
+	mwA := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+		err := next(w, r)
+		if err != nil {
+			capturedErr = err
+		}
+		return err
+	}
+
+	router := NewRouter()
+	router.Use(mwA)
+	router.POST("/test", func(ctx context.Context, req helloReq) (helloRes, error) {
+		return helloRes{}, fmt.Errorf("handler error")
+	})
+
+	engine := NewEngine()
+	engine.Router = router
+
+	body := strings.NewReader(`{"name":"world"}`)
+	req := httptest.NewRequest(http.MethodPost, "/test", body)
+	rec := httptest.NewRecorder()
+
+	engine.ServeHTTP(rec, req)
+
+	if capturedErr == nil {
+		t.Fatal("middleware should have captured the handler error")
+	}
+	if capturedErr.Error() != "handler error" {
+		t.Fatalf("unexpected captured error: %v", capturedErr)
+	}
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500, got %d", rec.Code)
+	}
+}
+
+// TestRouteMiddlewareShortCircuit 验证路由级中间件不调用 next 时可短路：
+// handler 不执行，响应由该中间件写出。
+func TestRouteMiddlewareShortCircuit(t *testing.T) {
+	handlerCalls := 0
+	router := NewRouter()
+	router.GET("/short", func(_ context.Context, _ helloReq) (helloRes, error) {
+		handlerCalls++
+		return helloRes{}, nil
+	}, func(_ context.Context, w http.ResponseWriter, _ *http.Request, _ NextFunc) error {
+		w.WriteHeader(http.StatusUnauthorized)
+		return nil
+	})
+
+	rec := serveRequest(t, router, http.MethodGet, "/short", "")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 written by route middleware, got %d", rec.Code)
+	}
+	if handlerCalls != 0 {
+		t.Fatalf("handler executed %d times, want 0 (route middleware short-circuited)", handlerCalls)
+	}
+}
+
+// TestMiddlewareNextCalledTwice 验证中间件重复调用 next(w, r) 时下游链与 handler 只执行一次：
+// 若无保护，handler 会被重复执行，写库等业务副作用重复触发且完全静默
+func TestMiddlewareNextCalledTwice(t *testing.T) {
+	var handlerCalls int
+	var secondErr error
+
+	mw := func(ctx context.Context, w http.ResponseWriter, r *http.Request, next NextFunc) error {
+		if err := next(w, r); err != nil {
+			return err
+		}
+		// 模拟误写：重复调用 next(w, r)
+		secondErr = next(w, r)
+		return nil
+	}
+
+	router := NewRouter()
+	router.Use(mw)
+	router.POST("/twice", func(ctx context.Context, req helloReq) (helloRes, error) {
+		handlerCalls++
+		return helloRes{Message: "ok"}, nil
+	})
+
+	engine := NewEngine()
+	engine.Router = router
+
+	req := httptest.NewRequest(http.MethodPost, "/twice", strings.NewReader(`{"name":"x"}`))
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	if handlerCalls != 1 {
+		t.Fatalf("handler executed %d times, want 1 (duplicate next(w, r) re-runs downstream chain)", handlerCalls)
+	}
+	if secondErr == nil {
+		t.Fatal("second next(w, r) call should return error instead of silently re-running downstream")
 	}
 }

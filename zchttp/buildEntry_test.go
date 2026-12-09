@@ -14,10 +14,6 @@ import (
 
 // ========== 测试辅助类型 ==========
 
-type testReq struct {
-	Name string `json:"name"`
-}
-
 type testRes struct {
 	Message string `json:"message"`
 }
@@ -1112,4 +1108,83 @@ func TestBuildEntry_WarnsOnInertEmbeddedInRes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestInvalidHandlerPanic 验证注册无效签名的 handler 时 panic
+func TestInvalidHandlerPanic(t *testing.T) {
+	cases := []struct {
+		name    string
+		handler any
+	}{
+		{"nil handler", nil},
+		{"string handler", "not a func"},
+		{"wrong args count", func() {}},
+		{"wrong return count", func(ctx context.Context, req helloReq) helloRes { return helloRes{} }},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r == nil {
+					t.Fatalf("expected panic for handler %v, got none", c.name)
+				}
+			}()
+			router := NewRouter()
+			router.POST("/bad", c.handler)
+		})
+	}
+}
+
+// TestParamRouteNoFieldPanic 验证参数名在 Req 中无对应字段时注册 panic
+func TestParamRouteNoFieldPanic(t *testing.T) {
+	expectPanicContains(t, []string{"{nope}", "no corresponding field", "helloReq"}, func() {
+		router := NewRouter()
+		router.GET("/p/{nope}", hello)
+	})
+}
+
+// TestCatchAllRouteNoFieldPanic 验证通配尾段与普通路径参数同样受字段强约束：
+// {nope...} 在 Req 中无对应字段时注册 panic，消息含参数名、路由模板与 Req 类型名
+func TestCatchAllRouteNoFieldPanic(t *testing.T) {
+	expectPanicContains(t, []string{"{nope}", "/p/{nope...}", "no corresponding field", "helloReq"}, func() {
+		router := NewRouter()
+		router.GET("/p/{nope...}", hello)
+	})
+}
+
+// TestKeepRawBodyFileFieldPanic 验证 Req 嵌入 KeepRawBody 同时声明上传文件字段
+// （*multipart.FileHeader 及其切片）时注册 panic：文件只能来自 multipart 请求体，与不读取请求体的声明矛盾
+func TestKeepRawBodyFileFieldPanic(t *testing.T) {
+	type rawFileReq struct {
+		KeepRawBody
+		File *multipart.FileHeader `json:"file"`
+	}
+	type rawFilesReq struct {
+		KeepRawBody
+		Files []*multipart.FileHeader `json:"files"`
+	}
+	type rawRes struct{}
+	expectPanicContains(t, []string{"KeepRawBody", "rawFileReq", `upload file field "File"`}, func() {
+		router := NewRouter()
+		router.POST("/raw", func(_ context.Context, _ rawFileReq) (rawRes, error) { return rawRes{}, nil })
+	})
+	expectPanicContains(t, []string{"KeepRawBody", "rawFilesReq", `upload file field "Files"`}, func() {
+		router := NewRouter()
+		router.POST("/raw", func(_ context.Context, _ rawFilesReq) (rawRes, error) { return rawRes{}, nil })
+	})
+}
+
+// TestParamRouteFileFieldPanic 验证参数绑定目标为文件字段时注册 panic
+func TestParamRouteFileFieldPanic(t *testing.T) {
+	type fileParamReq struct {
+		File *multipart.FileHeader `json:"file"`
+	}
+	type fileParamRes struct{}
+	handler := func(_ context.Context, req fileParamReq) (fileParamRes, error) {
+		return fileParamRes{}, nil
+	}
+	expectPanicContains(t, []string{"{file}", "cannot bind to file field"}, func() {
+		router := NewRouter()
+		router.GET("/p/{file}", handler)
+	})
 }

@@ -434,207 +434,6 @@ func TestDefaultValidationErrorHandler_SkipWhenWritten(t *testing.T) {
 	}
 }
 
-// ======== 路由参数 e2e ========
-
-// e2ePathParamReq 覆盖必选 int 参数与短路由保留 default 的字段
-type e2ePathParamReq struct {
-	PostID    int `json:"post_id"`
-	CommentID int `json:"comment_id" default:"99"`
-}
-type e2ePathParamRes struct {
-	PostID    int `json:"post_id"`
-	CommentID int `json:"comment_id"`
-}
-
-func e2ePathParamHandler(_ context.Context, req e2ePathParamReq) (e2ePathParamRes, error) {
-	return e2ePathParamRes{PostID: req.PostID, CommentID: req.CommentID}, nil
-}
-
-// registerE2EPathParamRoutes 用显式短路由 + 完整路由替代已移除的 {name?} 语法。
-func registerE2EPathParamRoutes(router *Router) {
-	router.GET("/posts/{post_id}/comments", e2ePathParamHandler)
-	router.GET("/posts/{post_id}/comments/{comment_id}", e2ePathParamHandler)
-}
-
-// TestPathParamE2E_BindShortAndFullRoutes 验证显式短路由与完整路由：完整路由绑定两个参数，
-// 短路由省略 comment_id 并保留 default；末尾斜杠归一化后命中短路由。
-func TestPathParamE2E_BindShortAndFullRoutes(t *testing.T) {
-	router := NewRouter()
-	registerE2EPathParamRoutes(router)
-
-	engine := NewEngine()
-	engine.Router = router
-
-	cases := []struct {
-		path      string
-		wantPost  int
-		wantReply int
-	}{
-		{"/posts/1/comments/5", 1, 5},   // 完整路由提供两个参数
-		{"/posts/1/comments", 1, 99},    // 短路由省略 comment_id，保留 default
-		{"/posts/42/comments/", 42, 99}, // 末尾斜杠归一化后命中短路由
-	}
-	for _, c := range cases {
-		req := httptest.NewRequest(http.MethodGet, c.path, nil)
-		rec := httptest.NewRecorder()
-		engine.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s expected 200, got %d", c.path, rec.Code)
-		}
-		var res e2ePathParamRes
-		decodeData(t, rec, &res)
-		if res.PostID != c.wantPost || res.CommentID != c.wantReply {
-			t.Fatalf("GET %s = %+v, want post=%d comment=%d", c.path, res, c.wantPost, c.wantReply)
-		}
-	}
-}
-
-// TestPathParamE2E_InvalidValue400 验证必选参数类型转换失败返回 400（BindingError 通道）
-func TestPathParamE2E_InvalidValue400(t *testing.T) {
-	router := NewRouter()
-	registerE2EPathParamRoutes(router)
-
-	engine := NewEngine()
-	engine.Router = router
-
-	req := httptest.NewRequest(http.MethodGet, "/posts/abc/comments", nil)
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid int param, got %d", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "invalid path parameter value") {
-		t.Fatalf("response should contain binding error detail, got: %s", rec.Body.String())
-	}
-}
-
-// TestPathParamE2E_NoMatch404 验证参数段数不匹配时返回 404
-func TestPathParamE2E_NoMatch404(t *testing.T) {
-	router := NewRouter()
-	registerE2EPathParamRoutes(router)
-
-	engine := NewEngine()
-	engine.Router = router
-
-	for _, path := range []string{"/posts", "/posts/1/extra/deep"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		engine.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("GET %s expected 404, got %d", path, rec.Code)
-		}
-	}
-}
-
-// TestPathParamE2E_OverridesQuery 验证路径参数覆盖同名 query 参数
-func TestPathParamE2E_OverridesQuery(t *testing.T) {
-	router := NewRouter()
-	registerE2EPathParamRoutes(router)
-
-	engine := NewEngine()
-	engine.Router = router
-
-	req := httptest.NewRequest(http.MethodGet, "/posts/7/comments/5?post_id=999&comment_id=888", nil)
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var res e2ePathParamRes
-	decodeData(t, rec, &res)
-	if res.PostID != 7 || res.CommentID != 5 {
-		t.Fatalf("path param should override query: got %+v, want post=7 comment=5", res)
-	}
-}
-
-// TestPathParamE2E_WithBody 验证 POST 请求体与路径参数同时绑定
-type e2eBodyParamReq struct {
-	PostID int    `json:"post_id"`
-	Body   string `json:"body"`
-}
-type e2eBodyParamRes struct {
-	PostID int    `json:"post_id"`
-	Body   string `json:"body"`
-}
-
-func TestPathParamE2E_WithBody(t *testing.T) {
-	router := NewRouter()
-	router.POST("/posts/{post_id}/comments", func(_ context.Context, req e2eBodyParamReq) (e2eBodyParamRes, error) {
-		return e2eBodyParamRes{PostID: req.PostID, Body: req.Body}, nil
-	})
-
-	engine := NewEngine()
-	engine.Router = router
-
-	req := httptest.NewRequest(http.MethodPost, "/posts/3/comments", strings.NewReader(`{"body":"hi"}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var res e2eBodyParamRes
-	decodeData(t, rec, &res)
-	if res.PostID != 3 || res.Body != "hi" {
-		t.Fatalf("got %+v, want post=3 body=hi", res)
-	}
-}
-
-// TestPathParamE2E_GroupPrefix 验证分组前缀与参数路由组合
-func TestPathParamE2E_GroupPrefix(t *testing.T) {
-	router := NewRouter()
-	api := router.Group("/api")
-	api.GET("/items/{post_id}", e2ePathParamHandler)
-
-	engine := NewEngine()
-	engine.Router = router
-
-	req := httptest.NewRequest(http.MethodGet, "/api/items/8", nil)
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rec.Code)
-	}
-	var res e2ePathParamRes
-	decodeData(t, rec, &res)
-	if res.PostID != 8 {
-		t.Fatalf("post_id = %d, want 8", res.PostID)
-	}
-}
-
-// TestPathParamE2E_StaticRoutePreferred 验证较短静态路由优先于同位置的必选参数路由。
-func TestPathParamE2E_StaticRoutePreferred(t *testing.T) {
-	router := NewRouter()
-	router.GET("/user", func(_ context.Context, _ helloReq) (helloRes, error) {
-		return helloRes{Message: "static"}, nil
-	})
-	router.GET("/user/{name}", hello)
-
-	engine := NewEngine()
-	engine.Router = router
-
-	// /user 命中静态路由
-	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
-	var res helloRes
-	decodeData(t, rec, &res)
-	if res.Message != "static" {
-		t.Fatalf("message = %q, want 'static' (static route preferred)", res.Message)
-	}
-
-	// /user/x 命中参数路由
-	rec = httptest.NewRecorder()
-	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user/x", nil))
-	decodeData(t, rec, &res)
-	if res.Message != "Hello, x" {
-		t.Fatalf("message = %q, want 'Hello, x'", res.Message)
-	}
-}
-
 // ======== Default*Handler 编码失败分支与 Run ========
 
 // failingWriter 的 Write 永远失败，用于触发各 Default*Handler 的 json 编码失败分支
@@ -1256,55 +1055,6 @@ func TestOnPanicPanicStillReleasesWriter(t *testing.T) {
 
 // ======== 通配尾段 {name...} 与 KeepRawBody 端到端 ========
 
-type catchAllE2EReq struct {
-	Rest string `json:"rest" default:"none"`
-}
-
-type catchAllE2ERes struct {
-	Rest string `json:"rest"`
-}
-
-func catchAllE2EHandler(_ context.Context, req catchAllE2EReq) (catchAllE2ERes, error) {
-	return catchAllE2ERes{Rest: req.Rest}, nil
-}
-
-// TestCatchAllParamBindingE2E 经 ServeHTTP 验证通配捕获值绑定到 Req：多段与单段捕获原样写入；
-// /dify 与 /dify/ 归一化后零段命中，字段保留 default；分组前缀下注册同样生效；
-// 同名 query 被路径参数覆盖（path > query）。
-func TestCatchAllParamBindingE2E(t *testing.T) {
-	router := NewRouter()
-	router.GET("/dify/{rest...}", catchAllE2EHandler)
-	router.Group("/api").GET("/files/{rest...}", catchAllE2EHandler)
-	engine := NewEngine()
-	engine.Router = router
-
-	cases := []struct {
-		target string
-		want   string
-	}{
-		{"/dify/v1/chat-messages", "v1/chat-messages"},
-		{"/dify/health", "health"},
-		{"/dify", "none"},
-		{"/dify/", "none"},
-		{"/dify/a/b?rest=query", "a/b"},
-		{"/api/files/a/b.txt", "a/b.txt"},
-		{"/api/files", "none"},
-	}
-	for _, c := range cases {
-		t.Run(c.target, func(t *testing.T) {
-			rec := serveJSONOn(t, engine, http.MethodGet, c.target, "")
-			if rec.Code != http.StatusOK {
-				t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-			}
-			var res catchAllE2ERes
-			decodeData(t, rec, &res)
-			if res.Rest != c.want {
-				t.Fatalf("rest = %q, want %q", res.Rest, c.want)
-			}
-		})
-	}
-}
-
 // TestCatchAllDecodedPathE2E 锁死捕获值来源为已百分号解码的 r.URL.Path 且不做路径清理：
 // %2F 还原为 /、%3F 还原为 ?（不被当作 query 分隔）、%2e%2e 还原为 .. 原样捕获、./ 原样保留。
 // 若改为按 RawPath 匹配或在路由层 path.Clean，此用例失败。
@@ -1336,117 +1086,6 @@ func TestCatchAllDecodedPathE2E(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestCatchAllZeroSegmentNonzeroE2E 验证通配字段带 nonzero 时，零段命中（字段保持零值）校验失败返回 400，
-// 有捕获值时正常 200。
-func TestCatchAllZeroSegmentNonzeroE2E(t *testing.T) {
-	type nonzeroCatchAllReq struct {
-		Rest string `json:"rest" nonzero:"true"`
-	}
-	router := NewRouter()
-	router.GET("/dify/{rest...}", func(_ context.Context, req nonzeroCatchAllReq) (catchAllE2ERes, error) {
-		return catchAllE2ERes{Rest: req.Rest}, nil
-	})
-	engine := NewEngine()
-	engine.Router = router
-
-	for _, target := range []string{"/dify", "/dify/"} {
-		if rec := serveJSONOn(t, engine, http.MethodGet, target, ""); rec.Code != http.StatusBadRequest {
-			t.Fatalf("%s: expected 400 for zero-segment nonzero field, got %d, body: %s", target, rec.Code, rec.Body.String())
-		}
-	}
-	if rec := serveJSONOn(t, engine, http.MethodGet, "/dify/x", ""); rec.Code != http.StatusOK {
-		t.Fatalf("/dify/x: expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-	}
-}
-
-type rawBodyE2EReq struct {
-	KeepRawBody
-	Rest string `json:"rest"`
-	Sig  string `json:"sig" nonzero:"true"`
-}
-
-type rawBodyE2ERes struct {
-	Rest    string `json:"rest"`
-	Sig     string `json:"sig"`
-	Body    string `json:"body"`
-	ReadErr string `json:"read_err"`
-}
-
-func rawBodyE2EHandler(ctx context.Context, req rawBodyE2EReq) (rawBodyE2ERes, error) {
-	res := rawBodyE2ERes{Rest: req.Rest, Sig: req.Sig}
-	r, ok := RequestFromContext(ctx)
-	if !ok {
-		return res, errors.New("request not in context")
-	}
-	b, err := io.ReadAll(r.Body)
-	res.Body = string(b)
-	if err != nil {
-		res.ReadErr = err.Error()
-	}
-	return res, nil
-}
-
-// TestKeepRawBodyE2E 经 ServeHTTP 验证 KeepRawBody：handler 经 RequestFromContext 读到逐字节完整的原始请求体
-// （body 中的同名字段不参与绑定）；路径参数与 query 照常绑定、nonzero 照常校验（body 携带 sig 也不能满足）；
-// MaxBodyBytes 仍包裹请求体，超限时 handler 读取得到 "request body too large"；GET 路由嵌入无副作用。
-func TestKeepRawBodyE2E(t *testing.T) {
-	router := NewRouter()
-	router.POST("/hook/{rest...}", rawBodyE2EHandler)
-	router.GET("/hook/{rest...}", rawBodyE2EHandler)
-	engine := NewEngine()
-	engine.Router = router
-
-	t.Run("原始请求体完整可读", func(t *testing.T) {
-		body := `{"sig":"body","rest":"body"}`
-		rec := serveJSONOn(t, engine, http.MethodPost, "/hook/a/b?sig=query", body)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-		}
-		var res rawBodyE2ERes
-		decodeData(t, rec, &res)
-		if res.Rest != "a/b" || res.Sig != "query" {
-			t.Fatalf("path/query binding mismatch: %+v", res)
-		}
-		if res.Body != body || res.ReadErr != "" {
-			t.Fatalf("raw body = %q (err %q), want %q", res.Body, res.ReadErr, body)
-		}
-	})
-
-	t.Run("nonzero仅看query", func(t *testing.T) {
-		rec := serveJSONOn(t, engine, http.MethodPost, "/hook/a", `{"sig":"body"}`)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 (sig only in body is not bound), got %d, body: %s", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("超MaxBodyBytes读取报错", func(t *testing.T) {
-		small := NewEngine()
-		small.Router = router
-		small.MaxBodyBytes = 8
-		rec := serveJSONOn(t, small, http.MethodPost, "/hook/a?sig=q", `{"payload":"0123456789"}`)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-		}
-		var res rawBodyE2ERes
-		decodeData(t, rec, &res)
-		if !strings.Contains(res.ReadErr, "request body too large") {
-			t.Fatalf("read error should mention 'request body too large', got %q", res.ReadErr)
-		}
-	})
-
-	t.Run("GET嵌入无副作用", func(t *testing.T) {
-		rec := serveJSONOn(t, engine, http.MethodGet, "/hook/x?sig=q", "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-		}
-		var res rawBodyE2ERes
-		decodeData(t, rec, &res)
-		if res.Rest != "x" || res.Sig != "q" || res.Body != "" {
-			t.Fatalf("unexpected GET result: %+v", res)
-		}
-	})
 }
 
 // upstreamCapture 记录反向代理上游收到的请求
@@ -2296,4 +1935,46 @@ func TestDefaultCallbacks_ContentNegotiation(t *testing.T) {
 			})
 		}
 	}
+}
+
+// helloPtr 使用结构体指针作为参数与返回值，验证指针类型支持
+func helloPtr(_ context.Context, req *helloReq) (*helloRes, error) {
+	return &helloRes{Message: "Hello, " + req.Name}, nil
+}
+
+// TestPointerHandler 验证 handler 可使用结构体指针作为 Req/Res
+func TestPointerHandler(t *testing.T) {
+	router := NewRouter()
+	router.POST("/ptr", helloPtr)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	body := strings.NewReader(`{"name":"world"}`)
+	req := httptest.NewRequest(http.MethodPost, "/ptr", body)
+	rec := httptest.NewRecorder()
+
+	engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", rec.Code)
+	}
+	var res helloRes
+	decodeData(t, rec, &res)
+	if res.Message != "Hello, world" {
+		t.Fatalf("unexpected response message: %s", res.Message)
+	}
+}
+
+// ---- handler 返回普通 error ----
+type plainErrRouteReq struct {
+	Name string `json:"name"`
+}
+
+type plainErrRouteRes struct {
+	OK bool `json:"ok"`
+}
+
+func plainErrRouteHandler(_ context.Context, _ plainErrRouteReq) (plainErrRouteRes, error) {
+	return plainErrRouteRes{}, errors.New("service unavailable")
 }

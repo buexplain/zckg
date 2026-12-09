@@ -1,13 +1,164 @@
-// 跨测试文件共享的请求执行辅助：以指定 Router 构造引擎并执行一次请求。
+// 跨测试文件共享的请求/响应类型、请求执行与 panic 断言辅助。
 package zchttp
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+type engineReq struct {
+	Name string `json:"name"`
+}
+
+type engineRes struct {
+	Message string `json:"message"`
+}
+
+type helloReq struct {
+	Name string `json:"name"`
+}
+
+type helloRes struct {
+	Message string `json:"message"`
+}
+
+func hello(_ context.Context, req helloReq) (helloRes, error) {
+	return helloRes{Message: "Hello, " + req.Name}, nil
+}
+
+// paramReq 覆盖参数路由测试所需的各类字段
+type paramReq struct {
+	PostID    int    `json:"post_id"`
+	CommentID int64  `json:"comment_id"`
+	ID        string `json:"id"`
+	X         string `json:"x"`
+	Y         string `json:"y"`
+}
+
+type paramRes struct {
+	Echo string `json:"echo"`
+}
+
+func paramEcho(_ context.Context, req paramReq) (paramRes, error) {
+	return paramRes{Echo: fmt.Sprintf("post=%d comment=%d id=%s x=%s", req.PostID, req.CommentID, req.ID, req.X)}, nil
+}
+
+// decodeData 从统一响应结构 {data,code,message} 中解析 data 字段到 v
+func decodeData(t *testing.T, rec *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	var env struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	if err := json.Unmarshal(env.Data, v); err != nil {
+		t.Fatalf("unmarshal data: %v", err)
+	}
+}
+
+// selfPtr 病态自引用指针类型：Elem() 返回自身，无限解引用
+type selfPtr *selfPtr
+
+// e2ePathParamReq 覆盖必选 int 参数与短路由保留 default 的字段
+type e2ePathParamReq struct {
+	PostID    int `json:"post_id"`
+	CommentID int `json:"comment_id" default:"99"`
+}
+
+type e2ePathParamRes struct {
+	PostID    int `json:"post_id"`
+	CommentID int `json:"comment_id"`
+}
+
+func e2ePathParamHandler(_ context.Context, req e2ePathParamReq) (e2ePathParamRes, error) {
+	return e2ePathParamRes{PostID: req.PostID, CommentID: req.CommentID}, nil
+}
+
+// registerE2EPathParamRoutes 用显式短路由 + 完整路由替代已移除的 {name?} 语法。
+func registerE2EPathParamRoutes(router *Router) {
+	router.GET("/posts/{post_id}/comments", e2ePathParamHandler)
+	router.GET("/posts/{post_id}/comments/{comment_id}", e2ePathParamHandler)
+}
+
+type catchAllE2EReq struct {
+	Rest string `json:"rest" default:"none"`
+}
+
+type catchAllE2ERes struct {
+	Rest string `json:"rest"`
+}
+
+func catchAllE2EHandler(_ context.Context, req catchAllE2EReq) (catchAllE2ERes, error) {
+	return catchAllE2ERes{Rest: req.Rest}, nil
+}
+
+type oaJSONNameNested struct {
+	V string `form:"v" json:"value"`
+}
+
+type oaJSONNameBase struct {
+	Inner string `json:"inner" default:"x"`
+}
+
+// oaJSONNameReq 汇集 form 名与 json 名分歧的各种写法：双标签、json:"-"、json:"-,"、仅 form 标签、
+// 空 json 名、非法 json 名、form:"-"、带 json 名的嵌入。
+type oaJSONNameReq struct {
+	Q              string `form:"q" json:"keyword" nonzero:"true"`
+	H              string `form:"h" json:"-"`
+	Dash           string `json:"-,"`
+	Plain          string `form:"p"`
+	Opt            string `json:",omitempty"`
+	Bad            string `json:"a'b"`
+	Hidden         string `form:"-" json:"hidden"`
+	oaJSONNameBase `json:"base"`
+	Nested         oaJSONNameNested `json:"nested"`
+}
+
+type oaJSONNameRes struct {
+	Q, H, Dash, Plain, Hidden, Inner, Nested string
+}
+
+func oaJSONNamePost(_ context.Context, req oaJSONNameReq) (oaJSONNameRes, error) {
+	return oaJSONNameRes{Q: req.Q, H: req.H, Dash: req.Dash, Plain: req.Plain, Hidden: req.Hidden,
+		Inner: req.Inner, Nested: req.Nested.V}, nil
+}
+
+type testReq struct {
+	Name string `json:"name"`
+}
+
+// defaultReq 通过 default 标签为字段设置默认值
+type defaultReq struct {
+	Keyword  string   `json:"keyword" default:"all"`
+	Page     int      `json:"page" default:"1"`
+	PageSize int      `json:"page_size" default:"20"`
+	Sort     string   `json:"sort" default:"created_at"`
+	Tags     []string `json:"tags" default:"a,b,c"`
+}
+
+type defaultRes struct {
+	Keyword  string   `json:"keyword"`
+	Page     int      `json:"page"`
+	PageSize int      `json:"page_size"`
+	Sort     string   `json:"sort"`
+	Tags     []string `json:"tags"`
+}
+
+func defaultHandler(_ context.Context, req defaultReq) (defaultRes, error) {
+	return defaultRes{
+		Keyword:  req.Keyword,
+		Page:     req.Page,
+		PageSize: req.PageSize,
+		Sort:     req.Sort,
+		Tags:     req.Tags,
+	}, nil
+}
 
 // serveJSONOn 在已构造好的 Handler 上执行一次请求并返回响应记录器：
 // body 非空时以 JSON 请求发送（Content-Type: application/json），body 为空时不带请求体。

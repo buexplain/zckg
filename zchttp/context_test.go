@@ -11,14 +11,6 @@ import (
 
 // ========== 测试辅助类型 ==========
 
-type engineReq struct {
-	Name string `json:"name"`
-}
-
-type engineRes struct {
-	Message string `json:"message"`
-}
-
 type currentObjectWriter struct {
 	http.ResponseWriter
 }

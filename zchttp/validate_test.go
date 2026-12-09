@@ -263,18 +263,6 @@ func nonzeroDefaultHandler(_ context.Context, req nonzeroDefaultReq) (nonzeroDef
 	return nonzeroDefaultRes{Level: req.Level}, nil
 }
 
-// ---- handler 返回普通 error ----
-type plainErrRouteReq struct {
-	Name string `json:"name"`
-}
-type plainErrRouteRes struct {
-	OK bool `json:"ok"`
-}
-
-func plainErrRouteHandler(_ context.Context, _ plainErrRouteReq) (plainErrRouteRes, error) {
-	return plainErrRouteRes{}, errors.New("service unavailable")
-}
-
 // ========== 基础 nonzero 校验 ==========
 
 // TestValidateRequiredPass 验证 required 字段传入非零值时校验通过
@@ -1664,18 +1652,87 @@ func TestValidateNonzero_ZeroArrayStillValidatesElements(t *testing.T) {
 	}
 }
 
-// TestInvalidPointerBindingDoesNotBypassNonzero 验证非法 query 值不会分配零值指针绕过必填校验。
-func TestInvalidPointerBindingDoesNotBypassNonzero(t *testing.T) {
+// TestEmbed_ExportedPtrEmbedNonzeroEnforced 锁死问题3：嵌入指针结构体的内部 nonzero 字段
+// 即使客户端完全不传嵌入对象，仍会强制校验（无「父字段判零」环节）。
+func TestEmbed_ExportedPtrEmbedNonzeroEnforced(t *testing.T) {
+	type ExportedBase struct {
+		Name string `json:"name" nonzero:"true"`
+	}
 	type req struct {
-		Page *int `json:"page" nonzero:"true"`
+		*ExportedBase
+		Note string `json:"note"`
 	}
 	type res struct {
-		OK bool `json:"ok"`
+		Note string `json:"note"`
+	}
+
+	router := NewRouter()
+	router.POST("/t", func(_ context.Context, r req) (res, error) {
+		return res{Note: r.Note}, nil
+	})
+	engine := NewEngine()
+	engine.Router = router
+
+	rec := httptest.NewRecorder()
+	httpReq := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(`{}`))
+	httpReq.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, httpReq)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 (embedded nonzero enforced), got %d; body: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestEmbed_UnexportedValueEmbedNonzeroEnforced 锁死：未导出「值」嵌入的内部 nonzero 字段
+// 同样无条件校验（与 buildStructMeta 的展开逻辑对齐），客户端不传时返回 400。
+func TestEmbed_UnexportedValueEmbedNonzeroEnforced(t *testing.T) {
+	type unexportedBase struct {
+		Name string `json:"name" nonzero:"true"`
+	}
+	type req struct {
+		unexportedBase
+		Note string `json:"note"`
+	}
+	type res struct {
+		Note string `json:"note"`
+	}
+
+	router := NewRouter()
+	router.POST("/t", func(_ context.Context, r req) (res, error) {
+		return res{Note: r.Note}, nil
+	})
+	engine := NewEngine()
+	engine.Router = router
+
+	rec := httptest.NewRecorder()
+	httpReq := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(`{"note":"x"}`))
+	httpReq.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, httpReq)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 (unexported value embed nonzero enforced), got %d; body: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestCatchAllZeroSegmentNonzeroE2E 验证通配字段带 nonzero 时，零段命中（字段保持零值）校验失败返回 400，
+// 有捕获值时正常 200。
+func TestCatchAllZeroSegmentNonzeroE2E(t *testing.T) {
+	type nonzeroCatchAllReq struct {
+		Rest string `json:"rest" nonzero:"true"`
 	}
 	router := NewRouter()
-	router.GET("/", func(_ context.Context, _ req) (res, error) { return res{OK: true}, nil })
-	recorder := serveRequest(t, router, http.MethodGet, "/?page=bad", "")
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("invalid required pointer should return 400, got %d: %s", recorder.Code, recorder.Body.String())
+	router.GET("/dify/{rest...}", func(_ context.Context, req nonzeroCatchAllReq) (catchAllE2ERes, error) {
+		return catchAllE2ERes{Rest: req.Rest}, nil
+	})
+	engine := NewEngine()
+	engine.Router = router
+
+	for _, target := range []string{"/dify", "/dify/"} {
+		if rec := serveJSONOn(t, engine, http.MethodGet, target, ""); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400 for zero-segment nonzero field, got %d, body: %s", target, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := serveJSONOn(t, engine, http.MethodGet, "/dify/x", ""); rec.Code != http.StatusOK {
+		t.Fatalf("/dify/x: expected 200, got %d, body: %s", rec.Code, rec.Body.String())
 	}
 }

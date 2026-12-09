@@ -47,6 +47,30 @@ func TestIsResponseWritten(t *testing.T) {
 	releaseResponseWriter(rw3)
 }
 
+// TestResponseWriterPoolReuse 验证池化的 responseWriter 归还后状态被正确重置，
+// 下一次取出时不复用上一请求的 written 标记与底层 writer
+func TestResponseWriterPoolReuse(t *testing.T) {
+	w1 := httptest.NewRecorder()
+	rw := acquireResponseWriter(w1)
+	rw.WriteHeader(http.StatusOK)
+	if !IsResponseWritten(rw) {
+		t.Fatal("expected written=true after WriteHeader")
+	}
+	releaseResponseWriter(rw)
+
+	w2 := httptest.NewRecorder()
+	rw2 := acquireResponseWriter(w2)
+	if IsResponseWritten(rw2) {
+		t.Fatal("pooled responseWriter must reset written=false")
+	}
+	// 池化的基础包装器必须绑定新的底层 writer：写入后能到达 w2 即证明绑定正确
+	_, _ = rw2.Write([]byte("probe"))
+	if w2.Body.String() != "probe" {
+		t.Fatal("pooled responseWriter must bind the new underlying writer")
+	}
+	releaseResponseWriter(rw2)
+}
+
 // statusRecordingWriter 记录底层实际收到的 WriteHeader 状态码序列，
 // 用于断言包装层是否真的把重复调用挡在了底层之外（而非仅看最终状态码）。
 type statusRecordingWriter struct {

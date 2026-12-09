@@ -13,22 +13,6 @@ import (
 
 // ======== 基数树注册与匹配 ========
 
-// paramReq 覆盖参数路由测试所需的各类字段
-type paramReq struct {
-	PostID    int    `json:"post_id"`
-	CommentID int64  `json:"comment_id"`
-	ID        string `json:"id"`
-	X         string `json:"x"`
-	Y         string `json:"y"`
-}
-type paramRes struct {
-	Echo string `json:"echo"`
-}
-
-func paramEcho(_ context.Context, req paramReq) (paramRes, error) {
-	return paramRes{Echo: fmt.Sprintf("post=%d comment=%d id=%s x=%s", req.PostID, req.CommentID, req.ID, req.X)}, nil
-}
-
 func TestTrieRequiredParamMatch(t *testing.T) {
 	router := NewRouter()
 	router.GET("/posts/{post_id}", paramEcho)
@@ -99,15 +83,6 @@ func TestTrieParamConflictPanics(t *testing.T) {
 		router.GET("/a/{x}/b", paramEcho)
 		router.GET("/a/{y}/c", paramEcho)
 	})
-}
-
-// TestMatchParamNilTree 覆盖基数树未初始化时 match 的提前返回分支
-func TestMatchParamNilTree(t *testing.T) {
-	r := &Router{}
-	entry, values := r.match(http.MethodGet, "/x")
-	if entry != nil || values != nil {
-		t.Fatalf("expected nil entry and values, got %v / %v", entry, values)
-	}
 }
 
 // TestTrieSharedStaticPrefix 覆盖两条路由共享静态前缀时中间节点复用的分支
@@ -994,4 +969,94 @@ func FuzzRouterTableShapes(f *testing.F) {
 		paths := append([]string{normalized}, refRequestPaths(rng, routes, 0)...)
 		assertTrieMatchesReference(t, router, routes, paths)
 	})
+}
+
+// TestPathParamE2E_NoMatch404 验证参数段数不匹配时返回 404
+func TestPathParamE2E_NoMatch404(t *testing.T) {
+	router := NewRouter()
+	registerE2EPathParamRoutes(router)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	for _, path := range []string{"/posts", "/posts/1/extra/deep"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s expected 404, got %d", path, rec.Code)
+		}
+	}
+}
+
+// TestPathParamE2E_StaticRoutePreferred 验证较短静态路由优先于同位置的必选参数路由。
+func TestPathParamE2E_StaticRoutePreferred(t *testing.T) {
+	router := NewRouter()
+	router.GET("/user", func(_ context.Context, _ helloReq) (helloRes, error) {
+		return helloRes{Message: "static"}, nil
+	})
+	router.GET("/user/{name}", hello)
+
+	engine := NewEngine()
+	engine.Router = router
+
+	// /user 命中静态路由
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user", nil))
+	var res helloRes
+	decodeData(t, rec, &res)
+	if res.Message != "static" {
+		t.Fatalf("message = %q, want 'static' (static route preferred)", res.Message)
+	}
+
+	// /user/x 命中参数路由
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/user/x", nil))
+	decodeData(t, rec, &res)
+	if res.Message != "Hello, x" {
+		t.Fatalf("message = %q, want 'Hello, x'", res.Message)
+	}
+}
+
+// TestRouteConflictPanic 验证同一 method+path 注册两次时 panic 并包含冲突信息
+func TestRouteConflictPanic(t *testing.T) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected panic on route conflict, got none")
+		}
+		msg := fmt.Sprintf("%v", r)
+		if !strings.Contains(msg, "route conflict") {
+			t.Fatalf("panic message should contain 'route conflict', got: %s", msg)
+		}
+		if !strings.Contains(msg, "POST") || !strings.Contains(msg, "/dup") {
+			t.Fatalf("panic message should contain method and path, got: %s", msg)
+		}
+	}()
+
+	router := NewRouter()
+	router.POST("/dup", hello)
+	router.POST("/dup", hello) // 重复注册，应 panic
+}
+
+// TestParamRouteEmptySegmentNotFound 端到端锁死参数段不匹配空段：注册 /c7/{x}/b（x 标注 nonzero）后，
+// 请求 /c7//b 返回 404 而非命中路由后以 x="" 进入校验返回 400；非空段 /c7/v/b 正常命中并绑定。
+func TestParamRouteEmptySegmentNotFound(t *testing.T) {
+	type emptySegReq struct {
+		X string `json:"x" nonzero:"true"`
+	}
+	type emptySegRes struct {
+		X string `json:"x"`
+	}
+	router := NewRouter()
+	router.GET("/c7/{x}/b", func(_ context.Context, req emptySegReq) (emptySegRes, error) {
+		return emptySegRes{X: req.X}, nil
+	})
+	if rec := serveRequest(t, router, http.MethodGet, "/c7//b", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /c7//b status = %d, want 404, body = %s", rec.Code, rec.Body.String())
+	}
+	rec := serveRequest(t, router, http.MethodGet, "/c7/v/b", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"x":"v"`) {
+		t.Fatalf("GET /c7/v/b status = %d, body = %s, want 200 with x=v", rec.Code, rec.Body.String())
+	}
 }
