@@ -44,11 +44,13 @@ type Grammar interface {
 	// 绝不允许把不可信输入（用户提交、请求体、密钥）当作 args 传入；Expression 参数同样
 	// 原样内嵌，安全责任归调用方。
 	//
-	// 占位符与参数按出现顺序一一对应，数量不一致返回 ErrRawPlaceholderMismatch；
+	// MySQL/SQLite 按出现顺序绑定，占位符数量须等于参数个数；PostgreSQL 按编号绑定，
+	// 编号须在 1..len(args) 内且最大编号等于参数个数，允许重复引用及区间内未引用的参数。
+	// 数量或编号不符合要求时返回 ErrRawPlaceholderMismatch；
 	// 参数值无法内联（类型不支持、NaN/Inf、Valuer 报错）返回 ErrRawValueNotInlinable，
 	// 值内联规则见 rawLiteral.go（nil→NULL、字符串加引号转义、数值裸写、bool/时间/字节按方言）。
-	// 占位符识别与数据库引擎的解析一致：只认代码区，字符串字面量、引号标识符、注释与
-	// PostgreSQL 美元引用中的 `?` / `$N` 都是字面内容（见 sqlScan.go 的已知未覆盖语法）。
+	// 只在扫描器识别的代码区处理占位符；字符串字面量、引号标识符、注释与
+	// PostgreSQL 美元引用中的 `?` / `$N` 都原样保留（支持范围与已知边界见 sqlScan.go）。
 	// 形态随方言而定：MySQL/SQLite 认 `?`；PostgreSQL 只认 `$N`——“`?` 在 PostgreSQL 里是
 	// jsonb 键存在操作符等运算符”，故 `?` 一律按普通字符处理。产物不追加 DAO 默认注释。
 	CompileRaw(sqlStr string, args []any) (string, error)

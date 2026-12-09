@@ -5,8 +5,8 @@ import "strings"
 // sqlScanSyntax 描述方言在「字符串、引号标识符、注释、美元引用」上的语法差异，
 // 供扫描器把 SQL 文本切成代码区与非代码区，使占位符识别与数据库引擎的解析一致。
 //
-// 已知未覆盖的语法（这些位置会被当作代码区处理）：SQLite 的 [...] 引号标识符、
-// MySQL 的 /*! ... */ 可执行注释（引擎会执行其内容）、PostgreSQL 的 U&'...' / U&"..."。
+// 已知边界：SQLite 的 [...] 引号标识符、PostgreSQL 的 U&'...' / U&"..." 未作专门解析；
+// MySQL 的 /*! ... */ 可执行注释整体按非代码区处理，不解析引擎会执行的注释内容。
 type sqlScanSyntax struct {
 	// plainStringBackslash 普通字符串（'...'，MySQL 下还有 "..."）内反斜杠转义下一个字符。
 	// MySQL 默认 sql_mode 如此；开启 NO_BACKSLASH_ESCAPES 时不成立。

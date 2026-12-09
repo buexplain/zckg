@@ -35,8 +35,8 @@ type WhereClause struct {
 	Min           any    // Between
 	Max           any    // Between
 	Boolean       string // "AND" / "OR"
-	SQL           string // NewExpression
-	Bindings      []any  // NewExpression 的绑定参数
+	SQL           string // Raw 条件的 SQL 文本
+	Bindings      []any  // Raw 条件的绑定参数，Expression 元素直接内嵌
 	Second        string // Column 类型的第二列
 	Nested        *Builder
 	Sub           *Builder // 子查询 (WhereSub / WhereInSub)

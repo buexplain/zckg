@@ -570,11 +570,11 @@ CompileRaw(sqlStr string, args []any) (string, error)
 
 ### 只识别代码区
 
-占位符识别与数据库引擎的解析一致，只认代码区：
+只在扫描器识别的代码区处理占位符，支持范围与已知边界如下：
 
 - 字符串字面量（`'...'`、MySQL 的 `"..."`）、引号标识符（`` `...` ``、PostgreSQL/SQLite 的 `"..."`）、行注释（`--`，MySQL 另有 `#`）、块注释（PostgreSQL 支持嵌套）与 PostgreSQL 美元引用（`$$...$$` / `$tag$...$tag$`）里的 `?` / `$N` 都是字面内容、原样保留——`name LIKE '%?%'` 不会被改写。
 - MySQL 字符串里的反斜杠按默认转义模式处理（`NO_BACKSLASH_ESCAPES` 未覆盖），PostgreSQL 的 `E'...'` 按转义字符串处理。
-- 已知未覆盖的语法（这些位置会被当作代码区处理）：SQLite 的 `[...]` 标识符、MySQL 的 `/*! ... */` 可执行注释、PostgreSQL 的 `U&'...'` / `U&"..."`。
+- 已知边界：SQLite 的 `[...]` 标识符、PostgreSQL 的 `U&'...'` / `U&"..."` 未作专门解析；MySQL 的 `/*! ... */` 可执行注释整体按非代码区处理，不解析引擎会执行的注释内容。
 - MySQL/SQLite 的连续 `??` 按**两个占位符**计；裸 `??` 在引擎侧本就是语法错误（只有 PostgreSQL 的 `?` 是运算符），写成 `??` 属于误用形态——PostgreSQL 下 `?` 是普通字符，jsonb 键存在操作符直接写 `?` 即可。编号模式（PostgreSQL）不做 `??` 转义。
 
 该判定由扫描器 `sqlScan.go` 实现，并由三方言集成测试（`crossDialectTestScanEngineParity` 及 `cross_dialect_{mysql,postgres,sqlite}_integration_test.go` 入口）逐构造比对「扫描器计数 vs 引擎要求参数个数」锁死。
