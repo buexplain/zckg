@@ -64,7 +64,7 @@ func Generate(input Input) error {
 
 	// 处理json tag的值
 	if input.JsonTagValueCase != "" {
-		if input.JsonTagValueCase.IsValid() == false {
+		if !input.JsonTagValueCase.IsValid() {
 			return fmt.Errorf("不支持的 json tag 命名风格: %s", input.JsonTagValueCase)
 		}
 		for i := range columns {

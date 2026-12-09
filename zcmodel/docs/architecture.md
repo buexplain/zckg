@@ -15,7 +15,11 @@
 |---|---|---|
 | `input.go` | 对外数据结构与枚举 | `Input`、`Column`、`StructFieldInfo`、`IndexInfo`、`NameCase`、`Dialect` |
 | `generate.go` | 入口、输入校验、列补全、字段名校验、输出路径与写文件调用 | `Generate`、`validateTableName`、`resolveFileName`、`goFileNameConflict`、`validateColumnTagName`、`validateColumnTagReservedConflict`、`isPathWithinDir`、`neededImportsOf` |
-| `build.go` | 代码文本组装 + 骨架保持式合并 + 原子写 | `buildStruct`、`assembleDDLFragment`、`buildIndexCommentBlock`、`formatStructTag`、`writeOrReplaceStruct`、`splitGeneratedCode`、`structSpecText`、`writeGeneratedFile`、`writeFileAtomic` |
+| `build.go` | 结构体、互转方法、tag、DDL 与索引注释的文本生成 | `buildStruct`、`buildToDOMethod`、`buildToEntityMethod`、`generatedLocalNames`、`assembleDDLFragment`、`buildIndexCommentBlock`、`formatStructTag` |
+| `build_ast.go` | 生成声明拆分、类型/方法识别、泛型骨架校验与引用分类 | `genKind`、`splitGeneratedCode`、`structSpecText`、`generatedTypeKind`、`receiverTypeName`、`validateGeneratedTypeParams`、`collectRegenerationRefs` |
+| `build_import.go` | import 文本生成、本地名推导、引用收集、增删规划与冲突预检 | `buildImportDecl`、`formatNeededImport`、`importLocalName`、`collectSelectorRefs`、`findUnusedGeneratedImports`、`findMissingImports`、`validateNeededImportLocals` |
+| `build_merge.go` | 骨架保持式合并、声明区间与注释保留、缺失声明落点、import 原文渲染 | `writeOrReplaceStruct`、`skeletonSlot`、`generatedInsertions` |
+| `build_file.go` | 新文件整体组装、包名推导、格式自校验与原子落盘 | `buildFileContent`、`packageNameOf`、`writeGeneratedFile`、`writeFileAtomic`、`writeFileAtomicWithOps` |
 | `toCase.go` | 命名风格转换 | `SplitWords`、`ToPascalCase`、`ToLowerCamel` 等六个风格函数、`formatJSONTag`、`lowerFirst` |
 | `columnTypeToGoType.go` | 列类型归一化与方言映射 | `normalizeColumnType`、`makeColumnTypeToGoTypeMap`、`formatStructFieldType` |
 | `*_test.go` | 单元、golden、编译级、集成、fuzz | 见 [测试与排障](testing.md) |
@@ -28,14 +32,14 @@ flowchart TD
     V --> C[复制列 + 补全<br/>字段名/类型/JSON tag/Import]
     C --> F[字段名合法性检查<br/>空/非标识符/未导出/同名/重复]
     F --> B[build.go 组装文本<br/>Entity/DO/ToDO/ToEntity]
-    B --> W[writeOrReplaceStruct]
-    W -->|文件不存在/空白| N[buildFileContent<br/>package + imports + 生成代码]
-    W -->|存量文件| P[parser.ParseFile + 预扫描<br/>声明区间/旧生成引用/用户引用]
-    P --> S[槽位分类 + import 处理<br/>+ 缺失声明落点]
-    S --> A[拼装 fileHeader/pkgClause/imports/slots/tail]
-    N --> G[writeGeneratedFile<br/>go/format.Source 自校验]
+    B --> W[build_merge.go<br/>writeOrReplaceStruct]
+    W -->|文件不存在/空白| N[build_file.go buildFileContent<br/>package + imports + 生成代码]
+    W -->|存量文件| P[build_merge.go + build_ast.go<br/>解析/声明区间/引用分类]
+    P --> S[build_merge.go + build_import.go<br/>槽位分类/import 处理/缺失声明落点]
+    S --> A[build_merge.go<br/>拼装 fileHeader/pkgClause/imports/slots/tail]
+    N --> G[build_file.go writeGeneratedFile<br/>go/format.Source 自校验]
     A --> G
-    G --> T[writeFileAtomic<br/>临时文件 + rename]
+    G --> T[build_file.go writeFileAtomic<br/>临时文件 + rename]
 ```
 
 ## 调用链（按执行顺序）

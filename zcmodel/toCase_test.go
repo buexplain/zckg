@@ -402,3 +402,68 @@ func assertFirstRuneNot(t *testing.T, name, caseName, got string, wantLower bool
 		t.Fatalf("name=%q case=%s: result starts with lowercase rune: %q", name, caseName, got)
 	}
 }
+
+// TestJoinCaseWords 验证按分隔符拼接并逐词转换：空词被跳过（不产生连续或首尾分隔符），
+// 空列表与全空词返回空串；分隔符为空串时直接拼接；convert 逐词应用且不改变分隔符。
+func TestJoinCaseWords(t *testing.T) {
+	tests := []struct {
+		name      string
+		words     []string
+		separator string
+		convert   func(string) string
+		want      string
+	}{
+		{"空列表", nil, "_", strings.ToLower, ""},
+		{"全空词", []string{"", ""}, "_", strings.ToLower, ""},
+		{"单个词", []string{"User"}, "_", strings.ToLower, "user"},
+		{"多个词", []string{"user", "id"}, "_", strings.ToLower, "user_id"},
+		{"跳过中间空词", []string{"user", "", "id"}, "_", strings.ToLower, "user_id"},
+		{"跳过首尾空词", []string{"", "user", "id", ""}, "_", strings.ToLower, "user_id"},
+		{"转大写并用连字符", []string{"user", "id"}, "-", strings.ToUpper, "USER-ID"},
+		{"空分隔符直接拼接", []string{"a", "b"}, "", strings.ToUpper, "AB"},
+		{
+			name:      "自定义转换逐词应用",
+			words:     []string{"a", "b"},
+			separator: "|",
+			convert:   func(s string) string { return "[" + s + "]" },
+			want:      "[a]|[b]",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := joinCaseWords(tt.words, tt.separator, tt.convert); got != tt.want {
+				t.Errorf("joinCaseWords(%q, %q) = %q, want %q", tt.words, tt.separator, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestUpperFirst 验证按 rune 语义大写首字符：ASCII 首字符正常大写，已是大写、数字与下划线开头保持不变；
+// 多字节首字符（带重音字母、希腊字母）按 rune 整体转换，中文等无大小写映射的字符原样保留，
+// 不被按字节截断产生残缺字节。
+// 三个调用方（ToPascalCase / ToLowerCamel / ToUpperCamel）只传入 SplitWords 产出的非空单词，
+// 故本用例不覆盖空串（空串会在 runes[0] 越界 panic，不属于契约）。
+func TestUpperFirst(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"小写首字母", "user", "User"},
+		{"已是首字母大写", "User", "User"},
+		{"首字母大写其余保留", "iD", "ID"},
+		{"单字符", "a", "A"},
+		{"数字开头", "1abc", "1abc"},
+		{"下划线开头", "_x", "_x"},
+		{"带重音的多字节首字符", "éa", "Éa"},
+		{"希腊字母首字符", "αβ", "Αβ"},
+		{"中文前缀", "订单", "订单"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := upperFirst(tt.in); got != tt.want {
+				t.Errorf("upperFirst(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}

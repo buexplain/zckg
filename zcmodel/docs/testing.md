@@ -4,18 +4,22 @@
 
 ## 测试文件布局
 
-按被测源码文件归属（遵循仓库 AGENTS.md）：
+按仓库 AGENTS.md 的约定，测试文件与被测源码文件一一对应。`build.go` 拆分后的既有用例已归位；通过 `writeOrReplaceStruct` 验证 import 生命周期、声明识别与权限保持的端到端用例归 `build_merge_test.go`，直接调用各 helper 的单元用例归对应源码测试文件：
 
 | 文件 | 覆盖对象 |
 |---|---|
 | `input_test.go` | 枚举常量与 `IsValid` |
 | `generate_test.go` | `Generate` 的校验、字段补全、端到端产物、golden、fuzz 入口 |
-| `build_test.go` | 代码组装、tag 转义、ddl、索引块、骨架合并、原子写、fuzz 入口 |
-| `toCase_test.go` | `SplitWords`、`ToPascalCase`、六种风格、`formatJSONTag`、fuzz |
+| `build_test.go` | 结构体与互转方法文本、tag 转义、ddl、索引块、`FuzzAssembleDDLFragment` 及专用参考模型 |
+| `build_ast_test.go` | `splitGeneratedCode`、`structSpecText` 的直接单元测试；生成类型/方法识别（`generatedTypeKind`、`isGeneratedTypeSpec`、`receiverTypeName`、`isGeneratedMethod`）、`unwrapParen`、泛型骨架拒绝 `validateGeneratedTypeParams`、再生成引用收集 `collectRegenerationRefs` |
+| `build_import_test.go` | `importLocalName`、`importPathLocalName`、`importPathNeedsExplicitAlias`、`formatNeededImport`、`buildImportDecl`、`collectSelectorRefs`、`findUnusedGeneratedImports`、`findMissingImports`、`validateNeededImportLocals` 的直接单元测试 |
+| `build_merge_test.go` | `writeOrReplaceStruct` 的骨架合并、import 生命周期、声明识别、文件安全端到端回归；缺失声明落点 `generatedInsertions` 的直接单元测试；`FuzzWriteOrReplaceStruct` 及专用 helper |
+| `build_file_test.go` | `packageNameOf`、`buildFileContent` 内容组装、`writeGeneratedFile` 语法自校验、`writeFileAtomic` 及故障注入 |
+| `toCase_test.go` | `SplitWords`、`ToPascalCase`、六种风格、`formatJSONTag`、`joinCaseWords`、`upperFirst`、fuzz |
 | `columnTypeToGoType_test.go` | 归一化、映射表、fuzz |
 | `integration_test.go` | 真实 MySQL/PostgreSQL/SQLite 的列类型与 Schema 桥接 |
 | `docs_examples_compile_test.go` | 文档示例的编译级镜像（手工收录，需随文档同步） |
-| `testhelpers_test.go` | 共享 helper：`writeAndVerify`、`typeCheckSingleFile`、`requireGoBuild`、断言、样例列/索引 |
+| `testhelpers_test.go` | 共享 helper：`writeAndVerify`、`typeCheckSingleFile`、`requireGoBuild`、`fieldTagOf`、`parseTestFile`、`sortedBoolKeys`、断言、样例字段/tag 期望 |
 
 ## 测试分层
 
@@ -80,6 +84,8 @@ go test ./zcmodel -run '^$' -fuzz '^FuzzNameConversion$' -fuzztime=10s
 | `assertDeclOrder` / `assertContains` / `assertNotContains` / `assertContainsAll` | 声明顺序与内容断言 |
 | `importPathsOf` | 从 AST 提取 import 路径 |
 | `fieldTagOf` | 从 AST 提取字段 tag 并按 `strconv.Unquote` 还原 |
+| `parseTestFile(t, src)` | 以保留注释、开启对象解析的默认模式解析测试源码；AST 断言类用例必须走它（`collectSelectorRefs` 依赖 `id.Obj` 区分包引用与被遮蔽标识符） |
+| `sortedBoolKeys(m)` | 返回引用集合的键升序切片，用于精确比对 `map[string]bool` 的键集合 |
 | `sampleFieldExpectations` | 端到端 golden 与集成测试共用的字段/tag 期望 |
 | `snapshotFiles(t, root)` | 递归收集目录下**文件路径集合**，用于检测生成文件逃逸；不读取也不比较文件字节 |
 | `assertFuzzNoTempFiles(t, dir)` | 扫描目录条目名是否含 `.tmp`，断言失败路径无临时文件残留；不比较目标文件内容 |

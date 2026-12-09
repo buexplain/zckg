@@ -85,5 +85,5 @@ func generateUserModel() error {
 ## 文档约定
 
 - 文档中的 `go` 代码块应保持可被 `gofmt -e` 解析；整文件示例由 `docs_examples_compile_test.go` 做编译级核对。
-- 代码引用使用**符号名**（如 `build.go` `writeOrReplaceStruct`），不写易漂移的行号；章节末尾的「实现/测试」给出源码符号与锁死测试名，完整对照见 [代码地图](code-map.md)。
+- 代码引用使用**符号名**（如 `build_merge.go` `writeOrReplaceStruct`），不写易漂移的行号；章节末尾的「实现/测试」给出源码符号与锁死测试名，完整对照见 [代码地图](code-map.md)。
 - 发现文档与实现不一致时：先按 [测试与排障](testing.md) 复现，再同步代码/注释/文档/测试四处。

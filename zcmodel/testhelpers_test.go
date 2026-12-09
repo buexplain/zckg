@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -294,4 +295,60 @@ func assertDeclOrder(t *testing.T, got string, subs []string, desc string) {
 		}
 		last = idx
 	}
+}
+
+// fieldTagOf 从解析后的文件中提取指定结构体字段的 tag 内容（解码字面量外层引号），找不到返回空串。
+// tag 可能是反引号原始字符串，也可能是含反引号时使用的双引号解释型字符串，统一经 strconv.Unquote 取内容。
+func fieldTagOf(file *ast.File, fieldName string) string {
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok || st.Fields == nil {
+				continue
+			}
+			for _, f := range st.Fields.List {
+				for _, name := range f.Names {
+					if name.Name == fieldName && f.Tag != nil {
+						tag, err := strconv.Unquote(f.Tag.Value)
+						if err != nil {
+							return ""
+						}
+						return tag
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// parseTestFile 以默认模式（保留注释、开启对象解析）解析测试用源码，解析失败即 Fatal。
+// 开启对象解析是 collectSelectorRefs 区分「包引用」与「被局部变量遮蔽的标识符」的前提，
+// 因此 AST 断言类用例必须走本 helper，不能改用 parser.ImportsOnly 或跳过解析的模式。
+func parseTestFile(t *testing.T, src string) *ast.File {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), "test.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("解析测试源码失败: %v\n%s", err, truncateForLog(src))
+	}
+	return f
+}
+
+// sortedBoolKeys 返回引用集合的键升序切片，用于精确比对 map[string]bool 的键集合
+// （只比 len 会漏掉「键不同但数量相同」的替换缺陷）。
+func sortedBoolKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

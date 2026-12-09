@@ -17,7 +17,7 @@
 - 合并 = 生成槽位在原位替换为新文本，用户槽位原样输出（最终经 gofmt，行尾统一为 LF），缺失的生成声明按规则插入；
 - 最后统一 `go/format` 格式化（缩进/对齐/import 排序），因此首次再生成可能同时出现用户区的格式类变更，之后稳定。
 
-> 实现：`build.go` `writeOrReplaceStruct`；测试：`TestWriteOrReplaceStruct_SkeletonKeepsUserDeclPosition`、`TestWriteOrReplaceStruct_KeepDeclLevelComments`。
+> 实现：`build_merge.go` `writeOrReplaceStruct`；测试：`TestWriteOrReplaceStruct_SkeletonKeepsUserDeclPosition`、`TestWriteOrReplaceStruct_KeepDeclLevelComments`。
 
 ## 2. 数据模型
 
@@ -61,7 +61,7 @@ func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
 
 `structSpecText` 进一步把结构体文本转成块内 Spec 形态：按 AST 定位 `type` 关键字与类型名，删除 `type` 及其后的空白，保留 Doc。**不能用子串搜索**——Doc 注释或 tag 值里可能出现 `type <结构体名>` 字样，子串搜索会删错位置。
 
-> 实现：`build.go` `splitGeneratedCode`、`structSpecText`；测试：`TestSplitGeneratedCode`、`TestStructSpecText`、`TestWriteOrReplaceStruct_BlockSpecTextWithKeywordInComment`。
+> 实现：`build_ast.go` `splitGeneratedCode`、`structSpecText`；测试：`TestSplitGeneratedCode`、`TestStructSpecText`、`TestWriteOrReplaceStruct_BlockSpecTextWithKeywordInComment`。
 
 ## 4. 阶段 B：解析与区间计算
 
@@ -74,7 +74,7 @@ func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
 - 每个声明：`lead = 上一声明结束 → 本声明起点`（声明之间的游离注释），`body = 本声明起点 → 本声明结束（含同行尾注释）`；
 - `fileHeader` = package 之前的原文；`pkgClause` = 原 package 行（含同行尾注释）；`tail` = 最后一个声明之后的内容 + 未被认领的 `pending`。
 
-> 实现：`build.go` `writeOrReplaceStruct` 中的区间计算；测试：`TestWriteOrReplaceStruct_KeepDeclLevelComments`、`TestWriteOrReplaceStruct_SemicolonSeparatedDecls`、`TestWriteOrReplaceStruct_SingleImportDocAndComment`、`TestWriteOrReplaceStruct_RemoveUnusedImports`（CRLF/同行 import 行删除）。
+> 实现：`build_merge.go` `writeOrReplaceStruct` 中的区间计算；测试：`TestWriteOrReplaceStruct_KeepDeclLevelComments`、`TestWriteOrReplaceStruct_SemicolonSeparatedDecls`、`TestWriteOrReplaceStruct_SingleImportDocAndComment`、`TestWriteOrReplaceStruct_RemoveUnusedImports`（CRLF/同行 import 行删除）。
 
 ## 5. 阶段 C：槽位分类
 
@@ -95,7 +95,7 @@ func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
 
 **重复生成声明**：同一 `genKind` 只认首个槽位（块内为首个 Spec），其余重复声明/重复 Spec 移除；被移除声明前的游离注释经 `pending` 顺延给下一个保留声明。生成声明的**自身** Doc 与行尾注释属于被替换区间，随之丢弃。
 
-> 实现：`build.go` `renderTypeBlock`、`generatedTypeKind`、`isGeneratedTypeSpec`、`isGeneratedMethod`、`receiverTypeName`；测试：`TestWriteOrReplaceStruct_MixedBlockDocAndTrailing`、`TestWriteOrReplaceStruct_KeepFreeFloatingCommentInMixedBlock`、`TestWriteOrReplaceStruct_SingleSpecTypeBlockNormalized`、`TestWriteOrReplaceStruct_SingleSpecTypeBlockTrailingComment`、`TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls`、`TestWriteOrReplaceStruct_RemoveValueReceiverToDO`。
+> 实现：`build_merge.go` `writeOrReplaceStruct` 内的 `renderTypeBlock`；`build_ast.go` `generatedTypeKind`、`isGeneratedTypeSpec`、`isGeneratedMethod`、`receiverTypeName`；测试：`TestWriteOrReplaceStruct_MixedBlockDocAndTrailing`、`TestWriteOrReplaceStruct_KeepFreeFloatingCommentInMixedBlock`、`TestWriteOrReplaceStruct_SingleSpecTypeBlockNormalized`、`TestWriteOrReplaceStruct_SingleSpecTypeBlockTrailingComment`、`TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls`、`TestWriteOrReplaceStruct_RemoveValueReceiverToDO`。
 
 ## 6. 阶段 D：import 生命周期
 
@@ -120,7 +120,7 @@ func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
 | `_`、`.` 导入、`"C"`、路径段无法推导包名 | 不做移除（包名不可知，无法安全判断）；新增时按生成代码 selector 显式写别名 |
 | 缺失 import | 合并进**第一个保留的 import 块**；没有 import 声明时新建一条 |
 
-> 实现：`generate.go` `neededImportsOf`、`importLocalNameOfType`；`build.go` `importPathLocalName`、`importPathNeedsExplicitAlias`、`importLocalName`、`collectSelectorRefs`、`formatNeededImport`、`validateNeededImportLocals`、`writeOrReplaceStruct` 的 import 段、`renderImport`；测试：`TestNeededImportsOf`、`TestImportLocalName`、`TestWriteOrReplaceStruct_RemoveUnusedImports`、`TestWriteOrReplaceStruct_ExistingFile_AliasImport`、`TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport`、`TestWriteOrReplaceStruct_VersionedImportLocalName`、`TestWriteOrReplaceStruct_VersionedImportCustomSelector`、`TestWriteOrReplaceStruct_PendingImportLocalConflict`、`TestWriteOrReplaceStruct_VersionedImportLocalNameConflict`、`TestWriteOrReplaceStruct_ImportLocalNameConflict`、`TestGenerate_VersionedPackageImport`。
+> 实现：`generate.go` `neededImportsOf`、`importLocalNameOfType`；`build_import.go` `importPathLocalName`、`importPathNeedsExplicitAlias`、`importLocalName`、`collectSelectorRefs`、`formatNeededImport`、`findUnusedGeneratedImports`、`findMissingImports`、`validateNeededImportLocals`；`build_ast.go` `collectRegenerationRefs`；`build_merge.go` `writeOrReplaceStruct` 的 import 段与内部 `renderImport`；测试：`TestNeededImportsOf`、`TestImportLocalName`、`TestWriteOrReplaceStruct_RemoveUnusedImports`、`TestWriteOrReplaceStruct_ExistingFile_AliasImport`、`TestWriteOrReplaceStruct_ExistingFile_SameNameAliasImport`、`TestWriteOrReplaceStruct_VersionedImportLocalName`、`TestWriteOrReplaceStruct_VersionedImportCustomSelector`、`TestWriteOrReplaceStruct_PendingImportLocalConflict`、`TestWriteOrReplaceStruct_VersionedImportLocalNameConflict`、`TestWriteOrReplaceStruct_ImportLocalNameConflict`、`TestGenerate_VersionedPackageImport`。
 
 ## 7. 阶段 E：缺失声明的落点与顺序
 
@@ -147,7 +147,7 @@ func (e *UserEntity) ToDO() ...
 func (d *UserDO) ToEntity() ...
 ```
 
-> 实现：`build.go` `beforeMap`、`unpaired`、`base`、排序段；测试：`TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion`、`TestWriteOrReplaceStruct_MissingGenDeclsInMixedBlock`、`TestWriteOrReplaceStruct_MissingGenDeclsUnpairedFallback`、`TestWriteOrReplaceStruct_SharedInsertionOrder`。
+> 实现：`build_merge.go` `generatedInsertions`（`beforeMap`、`unpaired`、`base` 与排序段）；测试：`TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion`、`TestWriteOrReplaceStruct_MissingGenDeclsInMixedBlock`、`TestWriteOrReplaceStruct_MissingGenDeclsUnpairedFallback`、`TestWriteOrReplaceStruct_SharedInsertionOrder`。
 
 ## 8. 阶段 F：组装与落盘
 
@@ -162,7 +162,7 @@ fileHeader + pkgClause + "\n"
 
 槽位之间统一一个空行；随后 `writeGeneratedFile` 执行 `go/format.Source` 自校验与格式化，`writeFileAtomic` 临时文件 + rename。完整产物必须能通过 `go/format`，否则报 `生成代码存在语法错误` 且不落盘。
 
-> 实现：`build.go` `writeOrReplaceStruct` 尾部、`renderTypeBlock`、`droppedBlockOrphanComments`、`writeGeneratedFile`、`writeFileAtomic`；测试：`TestWriteOrReplaceStruct_NewFile`、`TestWriteOrReplaceStruct_EmptyFile`、`TestWriteOrReplaceStruct_DroppedTypeBlockKeepsOrphanComments`、`TestWriteGeneratedFile_SyntaxError`、`TestWriteFileAtomic_*`。
+> 实现：`build_merge.go` `writeOrReplaceStruct` 尾部及其内部 `renderTypeBlock`、`droppedBlockOrphanComments`；`build_file.go` `writeGeneratedFile`、`writeFileAtomic`；测试：`TestWriteOrReplaceStruct_NewFile`、`TestWriteOrReplaceStruct_EmptyFile`、`TestWriteOrReplaceStruct_DroppedTypeBlockKeepsOrphanComments`、`TestWriteGeneratedFile_SyntaxError`、`TestWriteFileAtomic_*`。
 
 ## 9. 失败与不变量
 

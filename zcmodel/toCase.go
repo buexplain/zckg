@@ -42,9 +42,7 @@ func ToPascalCase(s string) string {
 		if lower == "id" {
 			buf.WriteString("ID")
 		} else {
-			runes := []rune(lower)
-			runes[0] = unicode.ToUpper(runes[0])
-			buf.WriteString(string(runes))
+			buf.WriteString(upperFirst(lower))
 		}
 	}
 	return buf.String()
@@ -64,9 +62,7 @@ func ToLowerCamel(words []string) string {
 		if i == 0 {
 			buf.WriteString(lower)
 		} else {
-			runes := []rune(lower)
-			runes[0] = unicode.ToUpper(runes[0])
-			buf.WriteString(string(runes))
+			buf.WriteString(upperFirst(lower))
 		}
 	}
 	return buf.String()
@@ -79,60 +75,46 @@ func ToUpperCamel(words []string) string {
 		if w == "" {
 			continue
 		}
-		lower := strings.ToLower(w)
-		runes := []rune(lower)
-		runes[0] = unicode.ToUpper(runes[0])
-		buf.WriteString(string(runes))
+		buf.WriteString(upperFirst(strings.ToLower(w)))
 	}
 	return buf.String()
 }
 
 // ToLowerSnake 将单词列表转换为 lower_snake 风格，如 user_id
 func ToLowerSnake(words []string) string {
-	parts := make([]string, 0, len(words))
-	for _, w := range words {
-		if w == "" {
-			continue
-		}
-		parts = append(parts, strings.ToLower(w))
-	}
-	return strings.Join(parts, "_")
+	return joinCaseWords(words, "_", strings.ToLower)
 }
 
 // ToUpperSnake 将单词列表转换为 UPPER_SNAKE 风格，如 USER_ID
 func ToUpperSnake(words []string) string {
-	parts := make([]string, 0, len(words))
-	for _, w := range words {
-		if w == "" {
-			continue
-		}
-		parts = append(parts, strings.ToUpper(w))
-	}
-	return strings.Join(parts, "_")
+	return joinCaseWords(words, "_", strings.ToUpper)
 }
 
 // ToLowerKebab 将单词列表转换为 lower-kebab 风格，如 user-id
 func ToLowerKebab(words []string) string {
-	parts := make([]string, 0, len(words))
-	for _, w := range words {
-		if w == "" {
-			continue
-		}
-		parts = append(parts, strings.ToLower(w))
-	}
-	return strings.Join(parts, "-")
+	return joinCaseWords(words, "-", strings.ToLower)
 }
 
 // ToUpperKebab 将单词列表转换为 UPPER-KEBAB 风格，如 USER-ID
 func ToUpperKebab(words []string) string {
+	return joinCaseWords(words, "-", strings.ToUpper)
+}
+
+func joinCaseWords(words []string, separator string, convert func(string) string) string {
 	parts := make([]string, 0, len(words))
-	for _, w := range words {
-		if w == "" {
+	for _, word := range words {
+		if word == "" {
 			continue
 		}
-		parts = append(parts, strings.ToUpper(w))
+		parts = append(parts, convert(word))
 	}
-	return strings.Join(parts, "-")
+	return strings.Join(parts, separator)
+}
+
+func upperFirst(s string) string {
+	runes := []rune(s)
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes)
 }
 
 // lowerFirst 将名称首字符转为小写，用于由结构体名推导互转方法的参数名。
@@ -169,8 +151,7 @@ func SplitWords(s string) []string {
 			continue
 		}
 		if current.Len() > 0 {
-			prev := []rune(current.String())
-			last := prev[len(prev)-1]
+			last := runes[i-1]
 			if unicode.IsLower(last) && unicode.IsUpper(r) {
 				words = append(words, current.String())
 				current.Reset()

@@ -11,7 +11,7 @@
 | 2 字段名检查 | `Generate` 中段 | 补全后的列 → 通过/报错 | 无 |
 | 3 组装生成文本 | `build.go` `buildStruct`、`buildToDOMethod`、`buildToEntityMethod` | 列 → Entity/DO/方法文本 + import 列表 | 无 |
 | 4 输出路径 | `Generate` 后段 | `OutputDir`/`FileName` → 目标路径 | `OutputDir` 为空报错；`MkdirAll` 可能创建目录 |
-| 5 合并与落盘 | `writeOrReplaceStruct` → `writeGeneratedFile` → `writeFileAtomic` | 目标文件 → 新内容 | 既有文件不被覆盖；临时文件被清理 |
+| 5 合并与落盘 | `build_merge.go` `writeOrReplaceStruct` → `build_file.go` `writeGeneratedFile` → `writeFileAtomic` | 目标文件 → 新内容 | 既有文件不被覆盖；临时文件被清理 |
 
 **首错即返回**：阶段 0—3 的检查按固定顺序执行，遇到第一个错误立即返回；因此错误优先级是稳定的，且不会产生部分产物。
 
