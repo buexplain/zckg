@@ -31,8 +31,10 @@ type readmeUser struct {
 }
 
 func readmeQuickStart() {
+	ctx := context.Background()
+
 	// 1. 创建连接池（主库 + 可选从库，创建时即 Ping 验证）
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(ctx, zcdb.PoolConfig{
 		DriverName: "mysql",
 		DSN:        "user:pass@tcp(127.0.0.1:3306)/test?parseTime=true",
 		SlaveDSNs:  []string{"user:pass@tcp(127.0.0.1:3307)/test?parseTime=true"},
@@ -47,8 +49,6 @@ func readmeQuickStart() {
 		panic(err)
 	}
 	defer db.Close()
-
-	ctx := context.Background()
 
 	// 3. 查询
 	var users []readmeUser
@@ -136,7 +136,7 @@ func compileMdExamples(db *zcdb.DBDao, user readmeUser) {
 // ==================== concepts/execution-routing.md ====================
 
 func connectionMdExamples(ctx context.Context) error {
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(ctx, zcdb.PoolConfig{
 		DriverName:            "mysql",
 		DSN:                   "user:pass@tcp(127.0.0.1:3306)/test?parseTime=true",
 		SlaveDSNs:             []string{"user:pass@tcp(127.0.0.1:3307)/test?parseTime=true"},
@@ -152,7 +152,7 @@ func connectionMdExamples(ctx context.Context) error {
 
 	// DSN 由 zcconfig.DBConfig 组装
 	testDB := zcconfig.Config("database.test_db", zcconfig.DBConfig{})
-	pool2, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool2, err := zcdb.NewPool(ctx, zcdb.PoolConfig{
 		DriverName: testDB.Driver,
 		DSN:        testDB.GetMasterDSN(),
 		SlaveDSNs:  testDB.GetSlaveDSN(),
@@ -163,7 +163,7 @@ func connectionMdExamples(ctx context.Context) error {
 	_ = pool2
 
 	// 运行期热加载从库
-	err = pool.AddSlave("user:pass@tcp(127.0.0.1:3308)/test?parseTime=true")
+	err = pool.AddSlave(ctx, "user:pass@tcp(127.0.0.1:3308)/test?parseTime=true")
 	if err != nil {
 		return err
 	}

@@ -16,18 +16,18 @@ func TestMySQLInteg_AddSlave_Success(t *testing.T) {
 
 	pool := db.Pool()
 	// 添加前：无从库，PickReadDB 应返回主库
-	if readDB := pool.PickReadDB(); readDB != pool.PickWriteDB() {
+	if readDB := pool.PickReadDB(context.Background()); readDB != pool.PickWriteDB() {
 		t.Fatalf("expected PickReadDB to return master before AddSlave")
 	}
 
 	// 使用相同 DSN 作为从库（测试机制，非真实复制）
 	slaveDSN := "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"
-	if err := pool.AddSlave(slaveDSN); err != nil {
+	if err := pool.AddSlave(context.Background(), slaveDSN); err != nil {
 		t.Fatalf("AddSlave error: %v", err)
 	}
 
 	// 添加后：PickReadDB 应返回从库（非主库）
-	readDB := pool.PickReadDB()
+	readDB := pool.PickReadDB(context.Background())
 	if readDB == pool.PickWriteDB() {
 		t.Errorf("expected PickReadDB to return slave after AddSlave, got master")
 	}
@@ -58,13 +58,13 @@ func TestMySQLInteg_AddSlave_InvalidDSN(t *testing.T) {
 
 	// 无效 DSN：连接不可达
 	badDSN := "root:wrongpassword@tcp(127.0.0.1:33999)/nonexistent?charset=utf8mb4&parseTime=true&loc=Local"
-	err := pool.AddSlave(badDSN)
+	err := pool.AddSlave(context.Background(), badDSN)
 	if err == nil {
 		t.Fatalf("expected error for invalid slave DSN, got nil")
 	}
 
 	// 添加失败后，PickReadDB 应仍返回主库（无从库）
-	readDB := pool.PickReadDB()
+	readDB := pool.PickReadDB(context.Background())
 	if readDB != pool.PickWriteDB() {
 		t.Errorf("expected PickReadDB to return master after failed AddSlave")
 	}
@@ -83,7 +83,7 @@ func TestMySQLInteg_AddSlave_Multiple(t *testing.T) {
 	slaveDSN := "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"
 	// 添加 3 个从库（同一 DSN，测试机制）
 	for i := 0; i < 3; i++ {
-		if err := pool.AddSlave(slaveDSN); err != nil {
+		if err := pool.AddSlave(context.Background(), slaveDSN); err != nil {
 			t.Fatalf("AddSlave #%d error: %v", i, err)
 		}
 	}
@@ -91,7 +91,7 @@ func TestMySQLInteg_AddSlave_Multiple(t *testing.T) {
 	// 多次调用 PickReadDB，应始终返回从库
 	masterDB := pool.PickWriteDB()
 	for i := 0; i < 10; i++ {
-		if readDB := pool.PickReadDB(); readDB == masterDB {
+		if readDB := pool.PickReadDB(context.Background()); readDB == masterDB {
 			t.Errorf("PickReadDB returned master on iteration %d, expected slave", i)
 			break
 		}
@@ -137,19 +137,19 @@ func TestMySQLInteg_TestPoolDefaultDatabase(t *testing.T) {
 // TestMySQLInteg_NewPoolErrors 验证 NewPool 对空 DriverName、空 DSN、无效驱动的校验。
 func TestMySQLInteg_NewPoolErrors(t *testing.T) {
 	// 空 DriverName
-	_, err := NewPool(PoolConfig{DSN: "root:root@tcp(127.0.0.1:3306)/"})
+	_, err := NewPool(context.Background(), PoolConfig{DSN: "root:root@tcp(127.0.0.1:3306)/"})
 	if err == nil {
 		t.Error("expected error for empty DriverName, got nil")
 	}
 
 	// 空 DSN
-	_, err = NewPool(PoolConfig{DriverName: "mysql"})
+	_, err = NewPool(context.Background(), PoolConfig{DriverName: "mysql"})
 	if err == nil {
 		t.Error("expected error for empty DSN, got nil")
 	}
 
 	// 无效驱动
-	_, err = NewPool(PoolConfig{DriverName: "invalid_driver", DSN: "test"})
+	_, err = NewPool(context.Background(), PoolConfig{DriverName: "invalid_driver", DSN: "test"})
 	if err == nil {
 		t.Error("expected error for invalid driver, got nil")
 	}
@@ -157,7 +157,7 @@ func TestMySQLInteg_NewPoolErrors(t *testing.T) {
 
 // TestMySQLInteg_NewPoolPingFail 验证 NewPool 连接失败时返回错误。
 func TestMySQLInteg_NewPoolPingFail(t *testing.T) {
-	_, err := NewPool(PoolConfig{
+	_, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
 		DSN:        "root:wrong_password@tcp(127.0.0.1:33306)/?charset=utf8mb4",
 	})
@@ -178,7 +178,7 @@ func TestMySQLInteg_PoolPingNoSlaves(t *testing.T) {
 // TestMySQLInteg_PoolPickReadDBNoSlaves 验证 Pool.PickReadDB 无从库时降级返回主库。
 func TestMySQLInteg_PoolPickReadDBNoSlaves(t *testing.T) {
 	db := openMySQLTestDB(t)
-	readDB := db.Pool().PickReadDB()
+	readDB := db.Pool().PickReadDB(context.Background())
 	masterDB := db.Pool().PickWriteDB()
 	if readDB != masterDB {
 		t.Error("expected PickReadDB to return master when no slaves configured")
@@ -188,7 +188,7 @@ func TestMySQLInteg_PoolPickReadDBNoSlaves(t *testing.T) {
 // TestMySQLInteg_PoolCloseAndPing 验证 Pool 创建后 Close 再 Ping 返回错误。
 func TestMySQLInteg_PoolCloseAndPing(t *testing.T) {
 	requireMySQLAvailable(t)
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
 		DSN:        mysqlTestMasterDSN,
 	})
@@ -212,7 +212,7 @@ func TestMySQLInteg_PoolCloseAndPing(t *testing.T) {
 // 主库可达、从库不可达时才断言 NewPool 返回错误。
 func TestMySQLInteg_NewPoolWithSlaveFail(t *testing.T) {
 	requireMySQLAvailable(t)
-	_, err := NewPool(PoolConfig{
+	_, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
 		DSN:        mysqlTestMasterDSN,
 		SlaveDSNs:  []string{"root:wrong_password@tcp(127.0.0.1:33306)/?charset=utf8mb4"},
@@ -228,7 +228,7 @@ func TestMySQLInteg_NewPoolWithSlaveFail(t *testing.T) {
 // （原 crossDialect 方言特有用例归位。）
 func TestMySQLInteg_PoolPingSlaveError(t *testing.T) {
 	requireMySQLAvailable(t)
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
 		DSN:        mysqlTestMasterDSN,
 	})

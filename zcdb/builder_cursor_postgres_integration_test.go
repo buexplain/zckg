@@ -318,7 +318,7 @@ func TestPgInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	openPgTestDB(t) // 确保测试库存在并完成清理
 
 	var sqlCount int32
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "postgres",
 		DSN:        "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=zckg_test_integ",
 	})

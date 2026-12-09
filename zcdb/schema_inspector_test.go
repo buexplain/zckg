@@ -96,7 +96,7 @@ func TestNewSchemaInspector_Unsupported(t *testing.T) {
 // 数据库健康时这些分支无法触达。
 func brokenQueryDAO(t *testing.T, dialect string) *DBDao {
 	t.Helper()
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:", MaxOpenConns: 1})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:", MaxOpenConns: 1})
 	if err != nil {
 		t.Fatalf("建连失败: %v", err)
 	}

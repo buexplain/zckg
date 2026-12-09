@@ -654,14 +654,14 @@ func TestDocReview_MutateMd(t *testing.T) {
 
 func TestDocReview_ConnectionMd_Lifecycle(t *testing.T) {
 	// 缺失参数错误文案（concepts/execution-routing.md 已写明带 zcdb: 前缀）
-	if _, err := NewPool(PoolConfig{DSN: ":memory:"}); err == nil || err.Error() != "zcdb: DriverName is required" {
+	if _, err := NewPool(context.Background(), PoolConfig{DSN: ":memory:"}); err == nil || err.Error() != "zcdb: DriverName is required" {
 		t.Errorf("NewPool 缺 DriverName 错误文案: %v", err)
 	}
-	if _, err := NewPool(PoolConfig{DriverName: "sqlite"}); err == nil || err.Error() != "zcdb: DSN is required" {
+	if _, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite"}); err == nil || err.Error() != "zcdb: DSN is required" {
 		t.Errorf("NewPool 缺 DSN 错误文案: %v", err)
 	}
 
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +673,7 @@ func TestDocReview_ConnectionMd_Lifecycle(t *testing.T) {
 		t.Errorf("重复 Close 应幂等返回 nil: %v", err)
 	}
 	// Close 后 AddSlave 拒绝
-	if err := pool.AddSlave(":memory:"); err == nil || err.Error() != "zcdb: pool is closed" {
+	if err := pool.AddSlave(context.Background(), ":memory:"); err == nil || err.Error() != "zcdb: pool is closed" {
 		t.Errorf("Close 后 AddSlave 应报 zcdb: pool is closed: %v", err)
 	}
 
@@ -686,7 +686,7 @@ func TestDocReview_ConnectionMd_Lifecycle(t *testing.T) {
 // docReviewSQLiteDAO 创建内存 SQLite DAO，onSQL 记录执行的 SQL。
 func docReviewSQLiteDAO(t *testing.T, onSQL SlowSQLCallback) *DBDao {
 	t.Helper()
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:", MaxOpenConns: 1})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:", MaxOpenConns: 1})
 	if err != nil {
 		t.Fatalf("open sqlite pool: %v", err)
 	}

@@ -77,7 +77,7 @@ func docExplicitFieldInfo() {
 // 列元数据经取址桥接为 zcmodel 的 *bool（可空性）并透传 Default/PrimaryKey/Extra；
 // 索引元数据经 inspector.Indexes 桥接为 zcmodel.IndexInfo，生成结构体 doc 注释中的索引块。
 func docSchemaBridge() {
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(context.Background(), zcdb.PoolConfig{
 		DriverName: "mysql",
 		DSN:        "user:pass@tcp(127.0.0.1:3306)/test?parseTime=true",
 	})

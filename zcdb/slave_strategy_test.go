@@ -1,6 +1,7 @@
 package zcdb
 
 import (
+	"context"
 	"database/sql"
 	"sync"
 	"testing"
@@ -11,10 +12,10 @@ import (
 // TestRandomStrategy_EmptySlaves 验证空从库列表返回 nil。
 func TestRandomStrategy_EmptySlaves(t *testing.T) {
 	s := &RandomStrategy{}
-	if got := s.Pick(nil); got != nil {
+	if got := s.Pick(context.Background(), nil); got != nil {
 		t.Errorf("expected nil for empty slaves, got %v", got)
 	}
-	if got := s.Pick([]*sql.DB{}); got != nil {
+	if got := s.Pick(context.Background(), []*sql.DB{}); got != nil {
 		t.Errorf("expected nil for empty slice, got %v", got)
 	}
 }
@@ -25,7 +26,7 @@ func TestRandomStrategy_SingleSlave(t *testing.T) {
 	db := &sql.DB{}
 	slaves := []*sql.DB{db}
 	for i := 0; i < 100; i++ {
-		if got := s.Pick(slaves); got != db {
+		if got := s.Pick(context.Background(), slaves); got != db {
 			t.Errorf("expected single slave, got %v", got)
 		}
 	}
@@ -41,7 +42,7 @@ func TestRandomStrategy_MultipleSlaves(t *testing.T) {
 
 	validSet := map[*sql.DB]bool{db1: true, db2: true, db3: true}
 	for i := 0; i < 200; i++ {
-		got := s.Pick(slaves)
+		got := s.Pick(context.Background(), slaves)
 		if !validSet[got] {
 			t.Errorf("Pick returned unexpected db: %v", got)
 		}
@@ -59,7 +60,7 @@ func TestRandomStrategy_Distribution(t *testing.T) {
 	counts := map[*sql.DB]int{}
 	iterations := 3000
 	for i := 0; i < iterations; i++ {
-		counts[s.Pick(slaves)]++
+		counts[s.Pick(context.Background(), slaves)]++
 	}
 
 	// 每个从库至少应被选中一次（3000 次迭代，3 个从库，概率极低全不命中）
@@ -89,7 +90,7 @@ func TestRandomStrategy_Concurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < iterations; i++ {
-				got := s.Pick(slaves)
+				got := s.Pick(context.Background(), slaves)
 				if got != db1 && got != db2 && got != db3 {
 					t.Errorf("unexpected db: %v", got)
 				}
@@ -104,10 +105,10 @@ func TestRandomStrategy_Concurrent(t *testing.T) {
 // TestRoundRobinStrategy_EmptySlaves 验证空从库列表返回 nil。
 func TestRoundRobinStrategy_EmptySlaves(t *testing.T) {
 	s := &RoundRobinStrategy{}
-	if got := s.Pick(nil); got != nil {
+	if got := s.Pick(context.Background(), nil); got != nil {
 		t.Errorf("expected nil for empty slaves, got %v", got)
 	}
-	if got := s.Pick([]*sql.DB{}); got != nil {
+	if got := s.Pick(context.Background(), []*sql.DB{}); got != nil {
 		t.Errorf("expected nil for empty slice, got %v", got)
 	}
 }
@@ -118,7 +119,7 @@ func TestRoundRobinStrategy_SingleSlave(t *testing.T) {
 	db := &sql.DB{}
 	slaves := []*sql.DB{db}
 	for i := 0; i < 100; i++ {
-		if got := s.Pick(slaves); got != db {
+		if got := s.Pick(context.Background(), slaves); got != db {
 			t.Errorf("expected single slave, got %v", got)
 		}
 	}
@@ -135,7 +136,7 @@ func TestRoundRobinStrategy_RoundRobin(t *testing.T) {
 	// 验证两轮完整轮询
 	expected := []*sql.DB{db1, db2, db3, db1, db2, db3}
 	for i, want := range expected {
-		got := s.Pick(slaves)
+		got := s.Pick(context.Background(), slaves)
 		if got != want {
 			t.Errorf("iteration %d: expected %v, got %v", i, want, got)
 		}
@@ -151,12 +152,12 @@ func TestRoundRobinStrategy_WrapAround(t *testing.T) {
 
 	// 先消耗 5 次（超过一轮）
 	for i := 0; i < 5; i++ {
-		s.Pick(slaves)
+		s.Pick(context.Background(), slaves)
 	}
 
 	// 第 6 次应回到 db1（5 % 2 = 1 → index 1 → db2）
 	// counter = 6, idx = 5, 5 % 2 = 1 → db2
-	got := s.Pick(slaves)
+	got := s.Pick(context.Background(), slaves)
 	if got != db2 {
 		t.Errorf("after 6 picks with 2 slaves: expected db2, got %v", got)
 	}
@@ -179,7 +180,7 @@ func TestRoundRobinStrategy_Concurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < iterations; i++ {
-				got := s.Pick(slaves)
+				got := s.Pick(context.Background(), slaves)
 				if got != db1 && got != db2 && got != db3 {
 					t.Errorf("unexpected db: %v", got)
 				}

@@ -2,6 +2,7 @@
 package zcdb
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -9,7 +10,7 @@ import (
 
 // TestPoolInteg_CloseIdempotent 验证 Close 幂等：重复调用返回 nil。
 func TestPoolInteg_CloseIdempotent(t *testing.T) {
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
 	}
@@ -23,14 +24,14 @@ func TestPoolInteg_CloseIdempotent(t *testing.T) {
 
 // TestPoolInteg_AddSlaveAfterClose 验证 Close 后 AddSlave 返回 ErrPoolClosed。
 func TestPoolInteg_AddSlaveAfterClose(t *testing.T) {
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewPool failed: %v", err)
 	}
 	if err := pool.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := pool.AddSlave("file::memory:?cache=shared"); !errors.Is(err, ErrPoolClosed) {
+	if err := pool.AddSlave(context.Background(), "file::memory:?cache=shared"); !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("expected ErrPoolClosed, got %v", err)
 	}
 }
@@ -38,11 +39,11 @@ func TestPoolInteg_AddSlaveAfterClose(t *testing.T) {
 // nilStrategy 从库选择策略：始终返回 nil，用于验证 PickReadDB 的降级兜底分支。
 type nilStrategy struct{}
 
-func (nilStrategy) Pick([]*sql.DB) *sql.DB { return nil }
+func (nilStrategy) Pick(context.Context, []*sql.DB) *sql.DB { return nil }
 
 // TestPoolInteg_PickReadDBNilStrategyFallback 验证策略返回 nil 时降级返回主库。
 func TestPoolInteg_PickReadDBNilStrategyFallback(t *testing.T) {
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName:    "sqlite",
 		DSN:           ":memory:",
 		SlaveDSNs:     []string{"file::memory:?cache=shared"},
@@ -53,7 +54,7 @@ func TestPoolInteg_PickReadDBNilStrategyFallback(t *testing.T) {
 	}
 	defer pool.Close()
 
-	db := pool.PickReadDB()
+	db := pool.PickReadDB(context.Background())
 	if db == nil {
 		t.Fatal("PickReadDB should fall back to master, got nil")
 	}

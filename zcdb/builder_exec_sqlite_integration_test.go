@@ -1058,7 +1058,7 @@ func TestSQLiteInteg_TruncateInOuterTransactionRollback(t *testing.T) {
 func TestSQLiteInteg_Truncate_NoSequenceSkipsDelete(t *testing.T) {
 	var mu sync.Mutex
 	var executed []string
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -1112,7 +1112,7 @@ func TestSQLiteInteg_Truncate_ReadOnlyDB(t *testing.T) {
 	path := filepath.Join(dir, "readonly.db")
 
 	// 先以读写方式建库并写入数据
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: "file:" + path})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: "file:" + path})
 	if err != nil {
 		t.Fatalf("open sqlite failed: %v", err)
 	}
@@ -1125,7 +1125,7 @@ func TestSQLiteInteg_Truncate_ReadOnlyDB(t *testing.T) {
 	_ = dao.Close()
 
 	// 以只读模式重新打开：主语句 DELETE 即失败，Truncate 必须返回该真实错误
-	roPool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: "file:" + path + "?mode=ro"})
+	roPool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: "file:" + path + "?mode=ro"})
 	if err != nil {
 		t.Fatalf("open readonly sqlite failed: %v", err)
 	}
@@ -1747,7 +1747,7 @@ func TestSQLiteInteg_TruncateSequenceStates(t *testing.T) {
 func TestSQLiteInteg_TransactionPoolOwnership(t *testing.T) {
 	open := func(path string) (*Pool, *DBDao) {
 		t.Helper()
-		pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: path, MaxOpenConns: 1})
+		pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: path, MaxOpenConns: 1})
 		if err != nil {
 			t.Fatalf("打开 SQLite Pool 失败: %v", err)
 		}

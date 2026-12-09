@@ -227,7 +227,7 @@ func openFaultDAO(t *testing.T) *DBDao {
 	testFaultConfig.reset()
 	faultConnStats.opened.Store(0)
 	faultConnStats.closed.Store(0)
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName:   "zcdb_fault_sqlite",
 		DSN:          ":memory:",
 		MaxOpenConns: 1,

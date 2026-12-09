@@ -17,7 +17,7 @@ import (
 // 多连接下一个连接建表写入的数据在另一个连接上查不到（与 docReviewSQLiteDAO 一致）。
 func openSQLiteTestDB(t testing.TB) *DBDao {
 	t.Helper()
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName:   "sqlite",
 		DSN:          ":memory:",
 		MaxOpenConns: 1,
@@ -44,7 +44,7 @@ func openSQLiteTestDB(t testing.TB) *DBDao {
 func openSQLiteCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *DBDao {
 	t.Helper()
 	dsn := fmt.Sprintf("file:sql_comment_%p?mode=memory&cache=shared", t)
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: dsn, SlaveDSNs: []string{dsn}, MaxOpenConns: 1})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: dsn, SlaveDSNs: []string{dsn}, MaxOpenConns: 1})
 	if err != nil {
 		t.Fatalf("open sqlite comment pool: %v", err)
 	}

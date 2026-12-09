@@ -116,7 +116,7 @@ func TestSQLiteInteg_ExistsFalse(t *testing.T) {
 // TestSQLiteInteg_ExistsUsesLimit1 验证 Exists 走 SELECT 1 ... LIMIT 1 而非 COUNT(*)：
 // 通过 onSQL 回调捕获实际执行 SQL 断言。
 func TestSQLiteInteg_ExistsUsesLimit1(t *testing.T) {
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

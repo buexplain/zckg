@@ -521,7 +521,7 @@ func TestSQLiteInteg_Bug_CursorByCtxCancel(t *testing.T) {
 // 通过 SQL 回调计数断言未执行任何查询（旧实现先执行完整查询再校验 dest，白白浪费一次往返）。
 func TestSQLiteInteg_Cursor_InvalidDestNoQuery(t *testing.T) {
 	var sqlCount int32
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -564,7 +564,7 @@ func TestSQLiteInteg_Cursor_InvalidDestNoQuery(t *testing.T) {
 // 末批通过多取一条探测判断结束（探测行不丢、不重），不再执行一次返回 0 行的空查询。
 func TestSQLiteInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	var sqlCount int32
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

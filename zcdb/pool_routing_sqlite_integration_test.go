@@ -14,7 +14,7 @@ import (
 // 不应 panic 或返回 nil；添加从库后 PickReadDB 应返回从库之一。
 // 用 go test -race 运行可验证无数据竞争。
 func TestSQLiteInteg_PoolConcurrentAddSlavePick(t *testing.T) {
-	pool, err := NewPool(PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "sqlite", DSN: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to open pool: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestSQLiteInteg_PoolConcurrentAddSlavePick(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					if db := pool.PickReadDB(); db == nil {
+					if db := pool.PickReadDB(context.Background()); db == nil {
 						t.Errorf("PickReadDB returned nil")
 						return
 					}
@@ -45,7 +45,7 @@ func TestSQLiteInteg_PoolConcurrentAddSlavePick(t *testing.T) {
 
 	// 主 goroutine 反复添加从库（SQLite :memory: 每个连接独立，仅验证路由行为）
 	for i := 0; i < 5; i++ {
-		if err := pool.AddSlave(":memory:"); err != nil {
+		if err := pool.AddSlave(context.Background(), ":memory:"); err != nil {
 			t.Fatalf("AddSlave error: %v", err)
 		}
 	}
@@ -54,7 +54,7 @@ func TestSQLiteInteg_PoolConcurrentAddSlavePick(t *testing.T) {
 	wg.Wait()
 
 	// 添加从库后 PickReadDB 应返回从库之一（随机策略）
-	if readDB := pool.PickReadDB(); readDB == master {
+	if readDB := pool.PickReadDB(context.Background()); readDB == master {
 		t.Errorf("expected PickReadDB to return a slave after AddSlave, got master")
 	}
 }
@@ -65,7 +65,7 @@ func TestSQLiteInteg_PoolConcurrentAddSlavePick(t *testing.T) {
 // 无锁查询打到从库应报 no such table，带锁查询打到主库应成功。
 func TestSQLiteInteg_QueryRoutingLockToWrite(t *testing.T) {
 	db := openSQLiteTestDB(t)
-	if err := db.Pool().AddSlave(":memory:"); err != nil {
+	if err := db.Pool().AddSlave(context.Background(), ":memory:"); err != nil {
 		t.Fatalf("AddSlave error: %v", err)
 	}
 	// 仅在主（写）库建表，从库无此表
@@ -100,7 +100,7 @@ func TestSQLiteInteg_QueryRoutingLockToWrite(t *testing.T) {
 // 且 Primary 不改变编译出的 SQL（不引入锁子句）。
 func TestSQLiteInteg_QueryRoutingPrimaryToWrite(t *testing.T) {
 	db := openSQLiteTestDB(t)
-	if err := db.Pool().AddSlave(":memory:"); err != nil {
+	if err := db.Pool().AddSlave(context.Background(), ":memory:"); err != nil {
 		t.Fatalf("AddSlave error: %v", err)
 	}
 	// 表仅存在于主（写）库，从库无此表

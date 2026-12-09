@@ -318,7 +318,7 @@ func TestMySQLInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	openMySQLTestDB(t) // 确保测试库存在并完成清理
 
 	var sqlCount int32
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
 		DSN:        "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local",
 	})

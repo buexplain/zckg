@@ -200,7 +200,7 @@ func (d *DBDao) query(ctx context.Context, sqlStr string, primary bool, args ...
 		if primary {
 			db = d.pool.PickWriteDB()
 		} else {
-			db = d.pool.PickReadDB()
+			db = d.pool.PickReadDB(ctx)
 		}
 		rows, err = db.QueryContext(ctx, sqlStr, args...)
 	}

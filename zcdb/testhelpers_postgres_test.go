@@ -37,7 +37,7 @@ func openPgCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *D
 	t.Helper()
 	requirePgAvailable(t)
 	const dsn = "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres"
-	pool, err := NewPool(PoolConfig{DriverName: "postgres", DSN: dsn, MaxOpenConns: 1})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "postgres", DSN: dsn, MaxOpenConns: 1})
 	if err != nil {
 		t.Fatalf("open postgres comment pool after reachability check: %v", err)
 	}
@@ -46,7 +46,7 @@ func openPgCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *D
 			t.Errorf("close postgres comment pool: %v", err)
 		}
 	})
-	if err := pool.AddSlave(dsn); err != nil {
+	if err := pool.AddSlave(context.Background(), dsn); err != nil {
 		t.Fatalf("add postgres read connection after successful probe: %v", err)
 	}
 	dao, err := NewDBDao(pool, "postgres", callback, "", comment)
@@ -62,7 +62,7 @@ func openPgTestDB(t *testing.T) *DBDao {
 	t.Helper()
 	requirePgAvailable(t)
 
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "postgres",
 		DSN:        "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable",
 	})
@@ -92,7 +92,7 @@ func openPgTestDB(t *testing.T) *DBDao {
 	closeTestResource(t, "bootstrap postgres DAO", dao.Close)
 
 	// 重新连接到测试数据库
-	pool, err = NewPool(PoolConfig{
+	pool, err = NewPool(context.Background(), PoolConfig{
 		DriverName: "postgres",
 		DSN:        "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=zckg_test_integ",
 	})

@@ -37,7 +37,7 @@ const (
 // 连接池限制为单连接：共享内存库的可见性依赖同一连接串，单连接顺序访问最贴合其语义。
 func openSQLiteDAO(t *testing.T) *zcdb.DBDao {
 	t.Helper()
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(context.Background(), zcdb.PoolConfig{
 		DriverName:   "sqlite",
 		DSN:          sqliteTestDSN,
 		MaxOpenConns: 1,
@@ -60,7 +60,7 @@ func openSQLiteDAO(t *testing.T) *zcdb.DBDao {
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func openMySQLDAO(t *testing.T) *zcdb.DBDao {
 	t.Helper()
-	pool, err := zcdb.NewPool(zcdb.PoolConfig{
+	pool, err := zcdb.NewPool(context.Background(), zcdb.PoolConfig{
 		DriverName:   "mysql",
 		DSN:          mysqlTestDSN,
 		MaxOpenConns: 1,
@@ -90,7 +90,7 @@ func openMySQLDAO(t *testing.T) *zcdb.DBDao {
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func openPgDAO(t *testing.T) *zcdb.DBDao {
 	t.Helper()
-	adminPool, err := zcdb.NewPool(zcdb.PoolConfig{
+	adminPool, err := zcdb.NewPool(context.Background(), zcdb.PoolConfig{
 		DriverName:   "postgres",
 		DSN:          pgAdminTestDSN,
 		MaxOpenConns: 1,
@@ -121,7 +121,7 @@ func openPgDAO(t *testing.T) *zcdb.DBDao {
 	}
 
 	// 重新连接到测试数据库
-	testPool, err := zcdb.NewPool(zcdb.PoolConfig{
+	testPool, err := zcdb.NewPool(context.Background(), zcdb.PoolConfig{
 		DriverName:   "postgres",
 		DSN:          pgAppTestDSN,
 		MaxOpenConns: 1,

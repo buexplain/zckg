@@ -24,7 +24,7 @@ const mysqlTestDatabaseDSN = "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?char
 func openMySQLCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *DBDao {
 	t.Helper()
 	requireMySQLAvailable(t)
-	probe, err := NewPool(PoolConfig{DriverName: "mysql", DSN: mysqlTestMasterDSN})
+	probe, err := NewPool(context.Background(), PoolConfig{DriverName: "mysql", DSN: mysqlTestMasterDSN})
 	if err != nil {
 		t.Fatalf("open mysql probe after reachability check: %v", err)
 	}
@@ -37,7 +37,7 @@ func openMySQLCommentDAO(t testing.TB, comment string, callback SlowSQLCallback)
 		t.Fatalf("create mysql test database: %v", err)
 	}
 	const dsn = "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"
-	pool, err := NewPool(PoolConfig{DriverName: "mysql", DSN: dsn, SlaveDSNs: []string{dsn}, MaxOpenConns: 1})
+	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "mysql", DSN: dsn, SlaveDSNs: []string{dsn}, MaxOpenConns: 1})
 	if err != nil {
 		t.Fatalf("open mysql comment pool after successful probe: %v", err)
 	}
@@ -75,7 +75,7 @@ func requireMySQLAvailable(t testing.TB) {
 func openMySQLTestDB(t *testing.T) *DBDao {
 	t.Helper()
 	requireMySQLAvailable(t)
-	bootstrap, err := NewPool(PoolConfig{
+	bootstrap, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
 		DSN:        mysqlTestMasterDSN,
 	})
@@ -92,7 +92,7 @@ func openMySQLTestDB(t *testing.T) *DBDao {
 		t.Fatalf("failed to close mysql bootstrap pool: %v", err)
 	}
 
-	pool, err := NewPool(PoolConfig{
+	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
 		DSN:        mysqlTestDatabaseDSN,
 	})
