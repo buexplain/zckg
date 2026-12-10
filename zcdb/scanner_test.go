@@ -119,6 +119,14 @@ func TestGetScanFieldInfo_CacheHit(t *testing.T) {
 	// 第二次调用应命中缓存
 	info2 := getScanFieldInfo(reflect.TypeOf(User{}), "")
 
+	if info1 == nil {
+		t.Fatal("getScanFieldInfo returned nil")
+	}
+	// 指针相等只是缓存命中的必要条件：两次都返回 nil 时原断言同样成立，
+	// 因此必须同时锁定缓存内容。
+	if _, ok := info1.columnIndex["id"]; !ok {
+		t.Fatalf("缓存内容异常，缺少列 id: %+v", info1.columnIndex)
+	}
 	if info1 != info2 {
 		t.Error("expected cache hit, got different pointers")
 	}

@@ -5,6 +5,7 @@ package zcdb
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 )
@@ -140,18 +141,24 @@ func TestMySQLInteg_NewPoolErrors(t *testing.T) {
 	_, err := NewPool(context.Background(), PoolConfig{DSN: "root:root@tcp(127.0.0.1:3306)/"})
 	if err == nil {
 		t.Error("expected error for empty DriverName, got nil")
+	} else if !errors.Is(err, ErrDriverNameRequired) {
+		t.Errorf("expected ErrDriverNameRequired, got %v", err)
 	}
 
 	// 空 DSN
 	_, err = NewPool(context.Background(), PoolConfig{DriverName: "mysql"})
 	if err == nil {
 		t.Error("expected error for empty DSN, got nil")
+	} else if !errors.Is(err, ErrDSNRequired) {
+		t.Errorf("expected ErrDSNRequired, got %v", err)
 	}
 
 	// 无效驱动
 	_, err = NewPool(context.Background(), PoolConfig{DriverName: "invalid_driver", DSN: "test"})
 	if err == nil {
 		t.Error("expected error for invalid driver, got nil")
+	} else if !errors.Is(err, ErrPoolConnect) {
+		t.Errorf("expected ErrPoolConnect, got %v", err)
 	}
 }
 
@@ -163,6 +170,8 @@ func TestMySQLInteg_NewPoolPingFail(t *testing.T) {
 	})
 	if err == nil {
 		t.Error("expected error for unreachable server, got nil")
+	} else if !errors.Is(err, ErrPoolConnect) {
+		t.Errorf("expected ErrPoolConnect, got %v", err)
 	}
 }
 

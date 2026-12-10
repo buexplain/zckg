@@ -562,7 +562,12 @@ func TestBug_CloneWhereValuesShallowCopy(t *testing.T) {
 	clone.wheres[0].Values[0] = 999
 
 	// 原 Builder 不应受影响
-	_, origArgs, _ := b.ToSelect()
+	_, origArgs, err := b.ToSelect()
+	assertNoError(t, err)
+	// 先锁定条数：否则 args 为空时下面的循环零次执行，测试恒绿
+	if len(origArgs) != 3 {
+		t.Fatalf("前置条件不成立：原 Builder 应有 3 个 WhereIn 绑定，实际 %d (%v)", len(origArgs), origArgs)
+	}
 	for _, arg := range origArgs {
 		if v, ok := arg.(int); ok && v == 999 {
 			t.Error("BUG: Clone 的 WhereIn Values 与原 Builder 共享底层数组（浅拷贝）")
@@ -583,7 +588,12 @@ func TestBug_CloneJoinBindingsShallowCopy(t *testing.T) {
 	clone.joins[0].Conditions[0].Bindings[0] = 999
 
 	// 原 Builder 不应受影响
-	_, origArgs, _ := b.ToSelect()
+	_, origArgs, err := b.ToSelect()
+	assertNoError(t, err)
+	// 先锁定条数：否则 args 为空时下面的循环零次执行，测试恒绿
+	if len(origArgs) != 1 {
+		t.Fatalf("前置条件不成立：原 Builder 应有 1 个 JOIN raw 绑定，实际 %d (%v)", len(origArgs), origArgs)
+	}
 	for _, arg := range origArgs {
 		if v, ok := arg.(int); ok && v == 999 {
 			t.Error("BUG: Clone 的 JOIN Bindings 与原 Builder 共享底层数组（浅拷贝）")
@@ -642,6 +652,10 @@ func TestBug_OperatorInjection(t *testing.T) {
 		sql, _, _ := b.ToSelect()
 		t.Errorf("恶意运算符不应生成 SQL，应返回错误:\n  got: %s", sql)
 	}
+	// 必须校验错误身份：退化成返回其它错误（如 ErrEmptyTable）时仅判 err == nil 仍会通过
+	if !errors.Is(err, ErrInvalidOperator) {
+		t.Errorf("expected ErrInvalidOperator, got %v", err)
+	}
 }
 
 // TestBug_OperatorInjection_JoinOn 验证 JoinBuilder.Where 的运算符也应校验。
@@ -654,6 +668,9 @@ func TestBug_OperatorInjection_JoinOn(t *testing.T) {
 	_, _, err := b.ToSelect()
 	if err == nil {
 		t.Error("JoinBuilder.Where 恶意运算符不应生成 SQL，应返回错误")
+	}
+	if !errors.Is(err, ErrInvalidOperator) {
+		t.Errorf("expected ErrInvalidOperator, got %v", err)
 	}
 }
 
@@ -668,6 +685,9 @@ func TestBug_OperatorInjection_Having(t *testing.T) {
 	_, _, err := b.ToSelect()
 	if err == nil {
 		t.Error("Having 恶意运算符不应生成 SQL，应返回错误")
+	}
+	if !errors.Is(err, ErrInvalidOperator) {
+		t.Errorf("expected ErrInvalidOperator, got %v", err)
 	}
 }
 

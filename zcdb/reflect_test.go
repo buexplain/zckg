@@ -310,6 +310,14 @@ func TestParseStruct_CacheHit(t *testing.T) {
 
 	info1 := parseStruct(reflect.TypeOf(User{}), "")
 	info2 := parseStruct(reflect.TypeOf(User{}), "")
+	if info1 == nil {
+		t.Fatal("parseStruct returned nil")
+	}
+	// 指针相等只是缓存命中的必要条件：两次都返回 nil 时原断言同样成立，
+	// 因此必须同时锁定缓存内容，否则解析退化也恒绿。
+	if len(info1.Fields) != 1 || info1.Fields[0].Column != "id" {
+		t.Fatalf("缓存内容异常: %+v", info1.Fields)
+	}
 	if info1 != info2 {
 		t.Error("expected cache hit, got different pointers")
 	}

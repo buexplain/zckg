@@ -271,7 +271,11 @@ func TestMySQLGrammar_JoinConditionAcyclicNested(t *testing.T) {
 					})
 			})
 	})
-	if _, _, err := b.ToSelect(); err != nil {
-		t.Fatalf("嵌套 join 条件无环时应正常编译: %v", err)
-	}
+	sql, args, err := b.ToSelect()
+	assertNoError(t, err)
+	// 仅判 err == nil 时，嵌套条件组被整体丢弃也会恒绿：必须锁定编译产物。
+	// 注意：ON 嵌套条件组内的 join 组（payments）当前不参与编译，
+	// 若将来支持在 ON 条件组内嵌套 join，此期望值需同步更新。
+	assertSQL(t, "SELECT * FROM `users` INNER JOIN `orders` ON `orders`.`user_id` = `users`.`id` AND (`orders`.`status` = `paid`)", sql)
+	assertArgs(t, []any{}, args)
 }

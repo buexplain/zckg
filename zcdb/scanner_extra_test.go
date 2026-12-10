@@ -1,6 +1,7 @@
 package zcdb
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -57,13 +58,19 @@ func TestNullSafeFieldScan_JSONErrorPaths(t *testing.T) {
 	var strs []string
 	if err := newField(&strs).Scan("not-json"); err == nil {
 		t.Error("string→[]string 非法 JSON 应报错")
+	} else if !errors.Is(err, ErrScanConvert) {
+		t.Errorf("string→[]string 非法 JSON 应返回 ErrScanConvert, got %v", err)
 	}
 	var m map[string]any
 	if err := newField(&m).Scan("not-json"); err == nil {
 		t.Error("string→map 非法 JSON 应报错")
+	} else if !errors.Is(err, ErrScanConvert) {
+		t.Errorf("string→map 非法 JSON 应返回 ErrScanConvert, got %v", err)
 	}
 	var b bool
 	if err := newField(&b).Scan("not-a-bool"); err == nil {
 		t.Error("string→bool 非法输入应报错")
+	} else if !errors.Is(err, ErrScanConvert) {
+		t.Errorf("string→bool 非法输入应返回 ErrScanConvert, got %v", err)
 	}
 }

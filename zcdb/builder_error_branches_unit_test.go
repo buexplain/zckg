@@ -616,26 +616,29 @@ func TestBuilder_NilEmbeddedPointerSkips(t *testing.T) {
 
 	t.Run("InsertSingleRowNilEmbed", func(t *testing.T) {
 		// 首（唯一）行嵌入指针为 nil：收集列时跳过嵌入字段
-		_, _, err := newTestBuilder(g, nil).Table("t").ToInsert([]EmbRow{{Name: "x"}})
-		if err != nil {
-			t.Fatalf("nil 嵌入指针首行应跳过嵌入列而非报错: %v", err)
-		}
+		sql, args, err := newTestBuilder(g, nil).Table("t").ToInsert([]EmbRow{{Name: "x"}})
+		assertNoError(t, err)
+		// 必须锁定列集与绑定：仅判 err == nil 时，nil 嵌入列被错误收集也恒绿
+		assertSQL(t, "INSERT INTO `t` (`name`) VALUES (?)", sql)
+		assertArgs(t, []any{"x"}, args)
 	})
 	t.Run("InsertLaterRowNilEmbed", func(t *testing.T) {
 		// 首行嵌入指针非 nil（确定列），后行为 nil（该列按 NULL）
-		_, _, err := newTestBuilder(g, nil).Table("t").ToInsert([]EmbRow{
+		sql, args, err := newTestBuilder(g, nil).Table("t").ToInsert([]EmbRow{
 			{EmbBase: &EmbBase{Extra: "e"}, Name: "a"},
 			{Name: "b"},
 		})
-		if err != nil {
-			t.Fatalf("后行 nil 嵌入指针应按 NULL 处理: %v", err)
-		}
+		assertNoError(t, err)
+		// 列序以实现为准（name 在前、嵌入字段 extra 在后）；关键语义是：
+		// 首行确定列集后，后行 nil 嵌入指针必须按 NULL 传入而不是丢列或报错。
+		assertSQL(t, "INSERT INTO `t` (`name`, `extra`) VALUES (?, ?), (?, ?)", sql)
+		assertArgs(t, []any{"a", "e", "b", nil}, args)
 	})
 	t.Run("UpdateNilEmbed", func(t *testing.T) {
-		_, _, err := newTestBuilder(g, nil).Table("t").ToUpdate(EmbRow{Name: "x"})
-		if err != nil {
-			t.Fatalf("更新时 nil 嵌入指针应跳过嵌入列: %v", err)
-		}
+		sql, args, err := newTestBuilder(g, nil).Table("t").ToUpdate(EmbRow{Name: "x"})
+		assertNoError(t, err)
+		assertSQL(t, "UPDATE `t` SET `name` = ?", sql)
+		assertArgs(t, []any{"x"}, args)
 	})
 
 	type nilPtrRow struct {
@@ -643,19 +646,19 @@ func TestBuilder_NilEmbeddedPointerSkips(t *testing.T) {
 		Name string  `db:"name"`
 	}
 	t.Run("InsertNilPtrFieldFirstRow", func(t *testing.T) {
-		_, _, err := newTestBuilder(g, nil).Table("t").ToInsert([]nilPtrRow{{Name: "x"}})
-		if err != nil {
-			t.Fatalf("首行 nil 指针字段应跳过列: %v", err)
-		}
+		sql, args, err := newTestBuilder(g, nil).Table("t").ToInsert([]nilPtrRow{{Name: "x"}})
+		assertNoError(t, err)
+		assertSQL(t, "INSERT INTO `t` (`name`) VALUES (?)", sql)
+		assertArgs(t, []any{"x"}, args)
 	})
 	t.Run("InsertNilPtrFieldLaterRow", func(t *testing.T) {
-		_, _, err := newTestBuilder(g, nil).Table("t").ToInsert([]nilPtrRow{
+		sql, args, err := newTestBuilder(g, nil).Table("t").ToInsert([]nilPtrRow{
 			{P: strPtr("a"), Name: "x"},
 			{Name: "y"},
 		})
-		if err != nil {
-			t.Fatalf("后行 nil 指针字段应按 NULL 处理: %v", err)
-		}
+		assertNoError(t, err)
+		assertSQL(t, "INSERT INTO `t` (`p`, `name`) VALUES (?, ?), (?, ?)", sql)
+		assertArgs(t, []any{"a", "x", nil, "y"}, args)
 	})
 }
 

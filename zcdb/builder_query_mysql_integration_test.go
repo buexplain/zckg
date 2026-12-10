@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	_ "github.com/go-sql-driver/mysql"
+	"strings"
 	"testing"
 )
 
@@ -171,9 +172,20 @@ func TestMySQLInteg_PaginateDefault(t *testing.T) {
 	if total != 5 {
 		t.Errorf("expected total 5, got %d", total)
 	}
-	// 默认 ForPage(1, 20)，5 条数据全部返回
 	if len(rows) != 5 {
 		t.Errorf("expected 5 rows, got %d", len(rows))
+	}
+	// 声明的核心是「不补默认分页」：users 恰 5 行，补 LIMIT 20/5 仍返回 5 行，
+	// 仅校验条数时该声明恒绿；必须断言编译产物与 Builder 分页状态都未被改写。
+	sqlStr, _, err := b.ToSelect()
+	if err != nil {
+		t.Fatalf("ToSelect error: %v", err)
+	}
+	if strings.Contains(sqlStr, "LIMIT") || strings.Contains(sqlStr, "OFFSET") {
+		t.Fatalf("Paginate 不得补默认分页，数据 SQL 不应含 LIMIT/OFFSET: %s", sqlStr)
+	}
+	if b.limit != 0 || b.offset != 0 {
+		t.Fatalf("Paginate 不得改写 Builder 分页状态: limit=%d offset=%d", b.limit, b.offset)
 	}
 }
 

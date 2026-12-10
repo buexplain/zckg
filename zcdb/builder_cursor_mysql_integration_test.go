@@ -4,6 +4,7 @@ package zcdb
 
 import (
 	"context"
+	"errors"
 	_ "github.com/go-sql-driver/mysql"
 	"sync/atomic"
 	"testing"
@@ -309,6 +310,13 @@ func TestMySQLInteg_Bug_CursorByCtxCancel(t *testing.T) {
 	}
 	if lastErr == nil {
 		t.Fatalf("ctx 取消后 CursorBy 静默结束（收到 %d 行），预期 yield 错误", count)
+	}
+	// 取消路径不得被游标状态类错误掩盖：仅判非 nil 时，
+	// 把取消误报成 ErrCursorColumnNull / 字段缺失等也会通过。
+	for _, sentinel := range []error{ErrCursorColumnNull, ErrCursorFieldNotFound, ErrCursorFieldUnavailable} {
+		if errors.Is(lastErr, sentinel) {
+			t.Fatalf("ctx 取消应 yield 查询/扫描错误，实际被 %v 掩盖", sentinel)
+		}
 	}
 }
 
