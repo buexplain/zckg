@@ -237,6 +237,11 @@ func TestBoundResFromContext_NotFound(t *testing.T) {
 	if resErr == nil {
 		t.Fatal("BoundResFromContext should return error when Res not set")
 	}
+	// 必须校验错误身份：退化成返回 ErrBoundReqNotFound 或 *BindingError 时，
+	// 仅判 resErr == nil 仍会通过。
+	if !errors.Is(resErr, ErrBoundResNotFound) {
+		t.Fatalf("expected ErrBoundResNotFound, got: %v", resErr)
+	}
 }
 
 // TestBoundReqFromContext_ValueAndPointer 验证 BoundReqFromContext 同时支持指针和值类型调用

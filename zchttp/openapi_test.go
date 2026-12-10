@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -5742,6 +5743,12 @@ func TestOpenAPI_ExampleObjectSchemaRule(t *testing.T) {
 	}
 	r := NewRouter()
 	r.POST("/map-example", oaTypedNoopHandler(reflect.TypeOf(oaMapExampleReq{})))
+
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+
 	doc := GenerateOpenAPI(r, OpenAPIInfo{Title: "t", Version: "1"})
 	loadGeneratedOpenAPI(t, doc)
 
@@ -5756,5 +5763,9 @@ func TestOpenAPI_ExampleObjectSchemaRule(t *testing.T) {
 		if _, has := node["example"]; has {
 			t.Fatalf("%s 的非对象 example 应被跳过，实际 %v", name, node)
 		}
+	}
+	// 声明的是「跳过并告警」：只验证跳过时，告警被静默删除也恒绿
+	if n := strings.Count(buf.String(), "example tag is not a JSON object"); n != 2 {
+		t.Fatalf("bad/arr 各应告警一次，实际 %d 次，日志: %s", n, buf.String())
 	}
 }

@@ -193,6 +193,10 @@ func TestBuildEntry_CustomErrorType(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for custom type not implementing error")
 	}
+	// 与兄弟用例保持一致：必须锁定错误文案，避免退化成其它阶段错误时仍通过
+	if !strings.Contains(err.Error(), "second return value") {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }
 
 // ========== 成功场景测试 ==========
@@ -1062,7 +1066,58 @@ func TestAttachPathParamBindings_RejectsNonScalarTarget(t *testing.T) {
 	}
 	for _, p := range []string{"i", "pp", "t", "pt", "f", "b", "str"} {
 		t.Run("accept_"+p, func(t *testing.T) {
-			NewRouter().GET("/pt/{"+p+"}", pathParamTypeHandler)
+			var got pathParamTypeReq
+			captured := false
+			echo := func(_ context.Context, req pathParamTypeReq) (pathParamTypeRes, error) {
+				got = req
+				captured = true
+				return pathParamTypeRes{}, nil
+			}
+			router := NewRouter()
+			router.GET("/pt/{"+p+"}", echo)
+
+			value := map[string]string{
+				"i": "42", "pp": "7", "t": "2026-01-02", "pt": "2026-01-02",
+				"f": "1.5", "b": "true", "str": "alice",
+			}[p]
+			rec := serveRequest(t, router, http.MethodGet, "/pt/"+value, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("accept_%s: expected 200, got %d, body: %s", p, rec.Code, rec.Body.String())
+			}
+			if !captured {
+				t.Fatalf("accept_%s: handler not invoked — route not registered", p)
+			}
+			// 注册不 panic 只是最低要求：必须确认路径参数真的绑定到了目标字段
+			switch p {
+			case "i":
+				if got.I == nil || *got.I != 42 {
+					t.Fatalf("accept_i: I = %v, want 42", got.I)
+				}
+			case "pp":
+				if got.PP == nil || *got.PP == nil || **got.PP != 7 {
+					t.Fatalf("accept_pp: PP = %v, want 7", got.PP)
+				}
+			case "t":
+				if got.T.Format("2006-01-02") != "2026-01-02" {
+					t.Fatalf("accept_t: T = %v, want 2026-01-02", got.T)
+				}
+			case "pt":
+				if got.PT == nil || got.PT.Format("2006-01-02") != "2026-01-02" {
+					t.Fatalf("accept_pt: PT = %v, want 2026-01-02", got.PT)
+				}
+			case "f":
+				if got.F != 1.5 {
+					t.Fatalf("accept_f: F = %v, want 1.5", got.F)
+				}
+			case "b":
+				if !got.B {
+					t.Fatalf("accept_b: B = %v, want true", got.B)
+				}
+			case "str":
+				if got.Str != "alice" {
+					t.Fatalf("accept_str: Str = %q, want %q", got.Str, "alice")
+				}
+			}
 		})
 	}
 }

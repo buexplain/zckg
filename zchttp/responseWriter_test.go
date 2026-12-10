@@ -566,8 +566,20 @@ func TestResponseWriter_HijackPushCombo(t *testing.T) {
 	}
 }
 
-// TestResponseWriter_ReleaseNonWrapperNoop 验证 releaseResponseWriter 对非包装类型为 no-op（防御分支）。
+// TestResponseWriter_ReleaseNonWrapperNoop 验证 releaseResponseWriter 对非包装类型为 no-op（防御分支）：
+// 既不 panic，也不破坏原 ResponseWriter——释放后仍可正常写状态码与响应体。
 func TestResponseWriter_ReleaseNonWrapperNoop(t *testing.T) {
 	rec := httptest.NewRecorder()
-	releaseResponseWriter(rec) // 不应 panic
+	releaseResponseWriter(rec)
+
+	rec.WriteHeader(http.StatusTeapot)
+	if _, err := rec.Write([]byte("ok")); err != nil {
+		t.Fatalf("recorder must stay usable after release, write err: %v", err)
+	}
+	if rec.Code != http.StatusTeapot {
+		t.Fatalf("recorder code = %d, want %d", rec.Code, http.StatusTeapot)
+	}
+	if rec.Body.String() != "ok" {
+		t.Fatalf("recorder body = %q, want %q", rec.Body.String(), "ok")
+	}
 }

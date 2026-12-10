@@ -1,9 +1,11 @@
 package zchttp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -265,10 +267,20 @@ func TestBuildStructMeta_InvalidTimeLocation(t *testing.T) {
 
 	meta := buildStructMeta(reflect.TypeOf(reqBadTz{}))
 
-	for _, fm := range meta.fields {
-		if fm.name == "t" && fm.timeLocation != nil {
-			t.Fatal("invalid time_location should result in nil (fallback to time.Local)")
-		}
+	// 必须先锁定字段条数与名称：只有循环内条件断言时，字段被整体丢弃 / fields 为空 /
+	// 名称回退成 Go 字段名都会让循环零次命中而恒绿。
+	if len(meta.fields) != 1 {
+		t.Fatalf("fields = %d, want 1: %+v", len(meta.fields), meta.fields)
+	}
+	fm := meta.fields[0]
+	if fm.name != "t" {
+		t.Fatalf("name = %q, want %q", fm.name, "t")
+	}
+	if fm.timeFormat != "2006-01-02" {
+		t.Fatalf("timeFormat = %q, want %q（非法时区不得连带丢弃 time_format）", fm.timeFormat, "2006-01-02")
+	}
+	if fm.timeLocation != nil {
+		t.Fatalf("invalid time_location should result in nil (fallback to time.Local), got %v", fm.timeLocation)
 	}
 }
 
@@ -654,6 +666,17 @@ func TestCachedStructMeta_ConcurrentConsistent(t *testing.T) {
 	}
 	wg.Wait()
 
+	// 一致性断言的 oracle 来自被测实现自身（metas[0]），全部返回零值 structMeta 时
+	// DeepEqual 依然恒成立；因此必须先用绝对期望值锁定内容。
+	if len(metas[0].fields) != 3 {
+		t.Fatalf("meta 应含 3 个字段, got %d: %+v", len(metas[0].fields), metas[0].fields)
+	}
+	for i, want := range []string{"name", "count", "percent"} {
+		if got := metas[0].fields[i].name; got != want {
+			t.Fatalf("fields[%d].name = %q, want %q", i, got, want)
+		}
+	}
+
 	for i, m := range metas {
 		if !reflect.DeepEqual(m, metas[0]) {
 			t.Fatalf("goroutine %d returned inconsistent structMeta", i)
@@ -714,6 +737,11 @@ type selfEmbedRes struct {
 // TestRegister_SelfRecursiveEmbedding 覆盖嵌入展开检测到自引用环时
 // 跳过嵌入并告警的分支：注册与请求均应正常完成。
 func TestRegister_SelfRecursiveEmbedding(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+
 	router := NewRouter()
 	router.POST("/self", func(_ context.Context, req SelfEmbedReq) (selfEmbedRes, error) {
 		return selfEmbedRes{Name: req.Name}, nil
@@ -724,6 +752,10 @@ func TestRegister_SelfRecursiveEmbedding(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "n1") {
 		t.Fatalf("自引用嵌入类型应正常绑定，实际: %s", rec.Body.String())
+	}
+	// 声明覆盖的是「跳过嵌入并告警」分支：只验证请求成功时，告警被静默删除也恒绿
+	if !strings.Contains(buf.String(), "recursive embedded struct detected") {
+		t.Fatalf("自引用嵌入应告警并跳过嵌入，日志: %s", buf.String())
 	}
 }
 

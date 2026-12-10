@@ -1563,6 +1563,14 @@ func TestSetScalar_Int8Overflow(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error for int8 overflow (300), got nil; value=%d", r.Val)
 	}
+	// 必须校验错误身份与「失败不写字段」不变量：
+	// 退化成返回其它错误、或先写入截断值再报错，仅判 err == nil 都会通过。
+	if !errors.Is(err, strconv.ErrRange) {
+		t.Fatalf("expected strconv.ErrRange, got %v", err)
+	}
+	if r.Val != 0 {
+		t.Fatalf("溢出时不得写入目标字段, got %d", r.Val)
+	}
 }
 
 // TestSetScalar_Uint8Overflow 验证 uint8 溢出时返回错误而非静默截断
@@ -1577,6 +1585,12 @@ func TestSetScalar_Uint8Overflow(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error for uint8 overflow (300), got nil; value=%d", r.Val)
 	}
+	if !errors.Is(err, strconv.ErrRange) {
+		t.Fatalf("expected strconv.ErrRange, got %v", err)
+	}
+	if r.Val != 0 {
+		t.Fatalf("溢出时不得写入目标字段, got %d", r.Val)
+	}
 }
 
 // TestSetScalar_Int16Overflow 验证 int16 溢出时返回错误
@@ -1590,6 +1604,12 @@ func TestSetScalar_Int16Overflow(t *testing.T) {
 	err := setScalar(v, "70000", "", nil) // 70000 > int16 max (32767)
 	if err == nil {
 		t.Fatalf("expected error for int16 overflow (70000), got nil; value=%d", r.Val)
+	}
+	if !errors.Is(err, strconv.ErrRange) {
+		t.Fatalf("expected strconv.ErrRange, got %v", err)
+	}
+	if r.Val != 0 {
+		t.Fatalf("溢出时不得写入目标字段, got %d", r.Val)
 	}
 }
 
@@ -2041,8 +2061,16 @@ func TestSetUnixAutoBranches(t *testing.T) {
 // TestSetUnixInvalidValue 覆盖 setUnix 的 ParseInt 错误分支
 func TestSetUnixInvalidValue(t *testing.T) {
 	fv := reflect.New(timeType).Elem()
-	if err := setUnix(fv, "abc", time.Second, time.UTC); err == nil {
+	err := setUnix(fv, "abc", time.Second, time.UTC)
+	if err == nil {
 		t.Fatal("expected parse error, got nil")
+	}
+	// 锁定错误身份与「失败不写字段」：仅判 err == nil 时，返回其它错误或已写入字段都会漏检
+	if !errors.Is(err, strconv.ErrSyntax) {
+		t.Fatalf("expected strconv.ErrSyntax, got %v", err)
+	}
+	if !fv.IsZero() {
+		t.Fatalf("解析失败时不得写入目标字段, got %v", fv.Interface())
 	}
 }
 
@@ -2060,8 +2088,28 @@ func TestSetTimeErrorBranches(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			fv := reflect.New(timeType).Elem()
-			if err := setTime(fv, c.value, c.timeFormat, nil); err == nil {
+			err := setTime(fv, c.value, c.timeFormat, nil)
+			if err == nil {
 				t.Fatalf("expected error for value %q format %q", c.value, c.timeFormat)
+			}
+			if !fv.IsZero() {
+				t.Fatalf("解析失败时不得写入目标字段, got %v", fv.Interface())
+			}
+			// 三个分支的错误来源各不相同，必须分别锁定，否则退化成任意错误仍会通过
+			switch c.timeFormat {
+			case "unix":
+				if !errors.Is(err, strconv.ErrSyntax) {
+					t.Fatalf("expected strconv.ErrSyntax, got %v", err)
+				}
+			case "":
+				if !strings.Contains(err.Error(), "cannot parse") {
+					t.Fatalf("expected auto-detect parse error, got %v", err)
+				}
+			default:
+				var pe *time.ParseError
+				if !errors.As(err, &pe) {
+					t.Fatalf("expected *time.ParseError, got %v", err)
+				}
 			}
 		})
 	}
@@ -2073,8 +2121,16 @@ func TestSetTimeErrorBranches(t *testing.T) {
 func TestSetFieldValueSliceConvertError(t *testing.T) {
 	var dst struct{ V []int }
 	fv := reflect.ValueOf(&dst).Elem().Field(0)
-	if err := setFieldValue(fv, []string{"abc"}, "", nil); err == nil {
+	err := setFieldValue(fv, []string{"abc"}, "", nil)
+	if err == nil {
 		t.Fatal("expected conversion error for []int with non-numeric value")
+	}
+	// 元素转换失败必须整体回滚（setFieldValue 先在临时切片上转换，成功才 Set）
+	if !errors.Is(err, strconv.ErrSyntax) {
+		t.Fatalf("expected strconv.ErrSyntax, got %v", err)
+	}
+	if len(dst.V) != 0 {
+		t.Fatalf("转换失败时不得写入任何元素, got %v", dst.V)
 	}
 }
 
@@ -2171,8 +2227,13 @@ func TestBindBodyUnknownCTInvalidJSON(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader("not json"))
 	req.Header.Set("Content-Type", "text/plain")
 	meta := buildStructMeta(reflect.TypeOf(helloReq{}))
-	if err := bindBody(req, reflect.New(reflect.TypeOf(helloReq{})), meta, 0); err == nil {
+	dst := reflect.New(reflect.TypeOf(helloReq{}))
+	if err := bindBody(req, dst, meta, 0); err == nil {
 		t.Fatal("expected json decode error, got nil")
+	}
+	// 解码失败不得留下半绑定数据
+	if v := dst.Elem().FieldByName("Name").String(); v != "" {
+		t.Fatalf("解码失败时不得写入字段, got Name=%q", v)
 	}
 }
 
@@ -2181,8 +2242,13 @@ func TestBindBodyMultipartParseError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader("garbage"))
 	req.Header.Set("Content-Type", "multipart/form-data")
 	meta := buildStructMeta(reflect.TypeOf(helloReq{}))
-	if err := bindBody(req, reflect.New(reflect.TypeOf(helloReq{})), meta, 0); err == nil {
+	dst := reflect.New(reflect.TypeOf(helloReq{}))
+	if err := bindBody(req, dst, meta, 0); err == nil {
 		t.Fatal("expected multipart parse error, got nil")
+	}
+	// 解析失败不得留下半绑定数据
+	if v := dst.Elem().FieldByName("Name").String(); v != "" {
+		t.Fatalf("解析失败时不得写入字段, got Name=%q", v)
 	}
 }
 
@@ -2218,9 +2284,17 @@ func TestSetScalarBoolAndUintErrors(t *testing.T) {
 	elem := reflect.ValueOf(&dst).Elem()
 	if err := setScalar(elem.Field(0), "abc", "", nil); err == nil {
 		t.Fatal("expected bool parse error")
+	} else if !errors.Is(err, strconv.ErrSyntax) {
+		t.Fatalf("expected strconv.ErrSyntax for bool, got %v", err)
 	}
 	if err := setScalar(elem.Field(1), "-1", "", nil); err == nil {
 		t.Fatal("expected uint parse error")
+	} else if !errors.Is(err, strconv.ErrSyntax) {
+		t.Fatalf("expected strconv.ErrSyntax for uint, got %v", err)
+	}
+	// 失败时目标字段必须保持原值（setScalar 先在临时值上转换，成功才提交）
+	if dst.B || dst.U != 0 {
+		t.Fatalf("解析失败时不得写入目标字段, got B=%v U=%d", dst.B, dst.U)
 	}
 }
 
@@ -2230,6 +2304,11 @@ func TestSetScalarFloatError(t *testing.T) {
 	elem := reflect.ValueOf(&dst).Elem()
 	if err := setScalar(elem.Field(0), "abc", "", nil); err == nil {
 		t.Fatal("expected float parse error")
+	} else if !errors.Is(err, strconv.ErrSyntax) {
+		t.Fatalf("expected strconv.ErrSyntax, got %v", err)
+	}
+	if dst.F != 0 {
+		t.Fatalf("解析失败时不得写入目标字段, got %v", dst.F)
 	}
 }
 
@@ -2239,8 +2318,13 @@ func TestBindBodyFormParseError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(big))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	meta := buildStructMeta(reflect.TypeOf(helloReq{}))
-	if err := bindBody(req, reflect.New(reflect.TypeOf(helloReq{})), meta, 0); err == nil {
+	dst := reflect.New(reflect.TypeOf(helloReq{}))
+	if err := bindBody(req, dst, meta, 0); err == nil {
 		t.Fatal("expected form parse error, got nil")
+	}
+	// 解析失败不得留下半绑定数据
+	if v := dst.Elem().FieldByName("Name").String(); v != "" {
+		t.Fatalf("解析失败时不得写入字段, got Name=%q", v)
 	}
 }
 
@@ -2536,8 +2620,13 @@ func TestBindBody_UnsupportedMapType(t *testing.T) {
 	}
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"values":{"1.5":"x"}}`))
 	r.Header.Set("Content-Type", "application/json")
-	if err := bindBody(r, reflect.New(reflect.TypeOf(req{})), buildStructMeta(reflect.TypeOf(req{})), 0); err == nil {
+	err := bindBody(r, reflect.New(reflect.TypeOf(req{})), buildStructMeta(reflect.TypeOf(req{})), 0)
+	if err == nil {
 		t.Fatal("encoding/json 不支持的 map key 类型应返回绑定错误")
+	}
+	// 锁定错误来源：必须是 encoding/json 解码该 map 类型失败，而不是其它阶段的错误
+	if !strings.Contains(err.Error(), "map[float64]string") {
+		t.Fatalf("expected encoding/json decode error for map[float64]string, got %v", err)
 	}
 }
 
@@ -2672,8 +2761,16 @@ func TestSetTime_EmptyValueNoop(t *testing.T) {
 // 常见布局时返回错误，覆盖自动探测的失败分支。
 func TestSetTime_UnparseableAutoDetect(t *testing.T) {
 	var tv time.Time
-	if err := setTime(reflect.ValueOf(&tv).Elem(), "not-a-time", "", nil); err == nil {
+	err := setTime(reflect.ValueOf(&tv).Elem(), "not-a-time", "", nil)
+	if err == nil {
 		t.Fatal("无法解析的时间字符串应返回错误")
+	}
+	// 锁定错误来源（自动探测失败分支）与「失败不写字段」
+	if !strings.Contains(err.Error(), "cannot parse") {
+		t.Fatalf("expected auto-detect parse error, got %v", err)
+	}
+	if !tv.IsZero() {
+		t.Fatalf("解析失败时不得写入目标字段, got %v", tv)
 	}
 }
 

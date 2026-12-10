@@ -29,14 +29,46 @@ func TestBasic(t *testing.T) {
 
 // ======== P0 补充测试 ========
 
-// TestSamePathDifferentMethodNoConflict 验证相同路径不同方法不冲突
+// TestSamePathDifferentMethodNoConflict 验证相同路径不同方法互不覆盖：
+// 四个方法各注册独立 handler 后，每个方法的请求都必须命中自己的 handler。
+// 任一方法被后注册者覆盖或漏注册，都会因响应标记与期望不符而失败（而非"不 panic 即通过"）。
+// GET/DELETE 不绑定请求体，只校验 handler 身份；POST/PUT 额外校验请求体绑定确实生效。
 func TestSamePathDifferentMethodNoConflict(t *testing.T) {
 	router := NewRouter()
-	router.GET("/api", hello)
-	router.POST("/api", hello)
-	router.PUT("/api", hello)
-	router.DELETE("/api", hello)
-	// 无 panic 即通过
+	router.GET("/api", func(_ context.Context, _ helloReq) (helloRes, error) {
+		return helloRes{Message: "GET"}, nil
+	})
+	router.POST("/api", func(_ context.Context, req helloReq) (helloRes, error) {
+		return helloRes{Message: "POST:" + req.Name}, nil
+	})
+	router.PUT("/api", func(_ context.Context, req helloReq) (helloRes, error) {
+		return helloRes{Message: "PUT:" + req.Name}, nil
+	})
+	router.DELETE("/api", func(_ context.Context, _ helloReq) (helloRes, error) {
+		return helloRes{Message: "DELETE"}, nil
+	})
+
+	for _, tc := range []struct {
+		method string
+		want   string
+	}{
+		{http.MethodGet, "GET"},
+		{http.MethodPost, "POST:alice"},
+		{http.MethodPut, "PUT:alice"},
+		{http.MethodDelete, "DELETE"},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			rec := serveRequest(t, router, tc.method, "/api", `{"name":"alice"}`)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s /api expected 200, got %d, body: %s", tc.method, rec.Code, rec.Body.String())
+			}
+			var res helloRes
+			decodeData(t, rec, &res)
+			if res.Message != tc.want {
+				t.Fatalf("%s /api hit wrong handler: message = %q, want %q", tc.method, res.Message, tc.want)
+			}
+		})
+	}
 }
 
 // TestGroupPrefixConcat 验证 Group 路由前缀拼接正确
