@@ -1021,6 +1021,10 @@ func TestGenerate_EmptyFieldName(t *testing.T) {
 	if !strings.Contains(err.Error(), "字段名为空") {
 		t.Errorf("错误信息应说明字段名为空，实际: %v", err)
 	}
+	// 声明要求「错误信息含列名上下文」：仅校验固定文案时，退化成不带列名的错误也恒绿
+	if !strings.Contains(err.Error(), strconv.Quote("_")) {
+		t.Errorf("错误信息应带列名上下文 %s，实际: %v", strconv.Quote("_"), err)
+	}
 	if _, statErr := os.Stat(filepath.Join(dir, "user_info.go")); !os.IsNotExist(statErr) {
 		t.Errorf("生成失败时不应写出文件: %v", statErr)
 	}
@@ -1621,6 +1625,28 @@ func TestIsPathWithinDir_RelError(t *testing.T) {
 	}
 }
 
+// TestIsPathWithinDir_RejectsEscape 锁死输出路径逃逸防御：清理后仍越出 dir 的路径必须返回 false。
+// 变异探测证实：把该判定改成恒 true 时现有测试全绿——Generate 的前置校验（表名/文件名非法字符）
+// 会先拦下穿越输入，使这道「双保险」分支在公开 API 上不可达，因此必须用直接单元测试锁死。
+func TestIsPathWithinDir_RejectsEscape(t *testing.T) {
+	dir := t.TempDir()
+
+	if !isPathWithinDir(dir, filepath.Join(dir, "sub", "user.go")) {
+		t.Fatal("dir 内的子路径应返回 true")
+	}
+	if !isPathWithinDir(dir, dir) {
+		t.Fatal("dir 自身应返回 true")
+	}
+	for _, p := range []string{
+		filepath.Join(dir, "..", "escaped.go"),
+		filepath.Join(dir, "sub", "..", "..", "escaped.go"),
+	} {
+		if isPathWithinDir(dir, p) {
+			t.Fatalf("越出输出目录的路径应返回 false: %q", p)
+		}
+	}
+}
+
 // FuzzGenerate 覆盖 Generate 的端到端路径与失败原子性：
 // 输入表/文件名/tag/注释/列规格（列名、类型、注释以 ';' 分隔，'|' 分列，最多 16 列，单项 ≤1KB）；
 // 成功时断言产物确实写入唯一目标文件、Entity/DO 声明与字段名/类型/tag 与输入一致、
@@ -1841,6 +1867,29 @@ func fuzzShouldTypeCheck(src []byte) bool {
 // fuzzAssertGeneratedStruct 校验生成的 Entity/DO 结构体：字段数量、顺序、名称、类型与 tag
 // 必须与输入列一致；tag 字面量先经 strconv.Unquote 解码（兼容反引号原始字符串与含反引号时的
 // 双引号解释型字符串），再经 reflect.StructTag 语义读取，值必须与输入逐字一致。
+// fuzzIndependentTypeRefs 独立于 formatStructFieldType 的字面量期望（只覆盖种子中出现的列类型）：
+// 打破「期望值由被测实现生成」的同源盲区——类型映射表整体改错时，同源断言恒绿。
+var fuzzIndependentTypeRefs = map[Dialect]map[string]string{
+	DialectMysql: {
+		"bigint(20)":   "int64",
+		"varchar(64)":  "string",
+		"int":          "int",
+		"text":         "string",
+		"unknown_type": "string",
+	},
+	DialectPostgres: {
+		"bigint":                   "int64",
+		"timestamp with time zone": "time.Time",
+		"int":                      "int",
+		"text":                     "string",
+	},
+	DialectSqlite: {
+		"INTEGER": "int",
+		"TEXT":    "string",
+		"int":     "int",
+	},
+}
+
 func fuzzAssertGeneratedStruct(t *testing.T, file *ast.File, name string, columns []*Column, do bool, dialect Dialect, columnTag string, jsonCase NameCase) {
 	t.Helper()
 	st := fuzzFindGeneratedStruct(t, file, name)
@@ -1881,6 +1930,15 @@ func fuzzAssertGeneratedStruct(t *testing.T, file *ast.File, name string, column
 		}
 		if gotType := fuzzExprString(t, field.Type); gotType != wantType {
 			t.Fatalf("%s field %q type = %q, want %q", name, fieldName, gotType, wantType)
+		}
+		// 独立字面量期望：wantType 由被测 formatStructFieldType 生成，映射表整体改错时同源断言恒绿；
+		// 这里用不依赖实现的字面量表锁死种子覆盖到的列类型。
+		if !do {
+			if want, ok := fuzzIndependentTypeRefs[dialect][column.Type]; ok {
+				if gotType := fuzzExprString(t, field.Type); gotType != want {
+					t.Fatalf("%s field %q type = %q, want 独立期望 %q", name, fieldName, gotType, want)
+				}
+			}
 		}
 
 		tag := reflect.StructTag("")

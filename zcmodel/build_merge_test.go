@@ -1124,9 +1124,20 @@ func TestWriteOrReplaceStruct_ReadFileFails(t *testing.T) {
 	if err := os.MkdirAll(target, 0755); err != nil {
 		t.Fatalf("创建目录失败: %v", err)
 	}
+	// 前置条件：目标为目录时 os.ReadFile 必须失败
+	_, wantErr := os.ReadFile(target)
+	if wantErr == nil {
+		t.Fatalf("前置条件不成立：目标为目录，os.ReadFile 应失败")
+	}
+
 	err := writeOrReplaceStruct(target, "E", "type E struct{}", "D", "type D struct{}", nil)
 	if err == nil {
 		t.Fatal("目标路径为目录时 ReadFile 应失败")
+	}
+	// 必须原样上报 os.ReadFile 的错误：实现若吞掉读失败按空内容走新建路径，
+	// 错误文案会变成「替换目标文件失败: …」，此处即失败（否则该分支删除也恒绿）。
+	if err.Error() != wantErr.Error() {
+		t.Fatalf("应原样上报 os.ReadFile 错误\nwant: %v\ngot:  %v", wantErr, err)
 	}
 }
 
@@ -1929,12 +1940,15 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 	})
 
 	t.Run("dedupe_duplicate_generated_decls", func(t *testing.T) {
-		// 同类生成声明重复（用户手写与生成共存的历史产物）：语法合法但语义重复，解析不报错
-		orig := "package model\n\ntype UserEntity struct {\n\tID int64\n}\n\ntype UserDO struct {\n\tID any\n}\n\ntype UserDO struct {\n\tID any\n}\n"
+		// 同类生成声明重复（用户手写与生成共存的历史产物）：语法合法但语义重复，解析不报错。
+		// 两个重复体故意写成不同字段，以便区分「保留首个槽位」与「保留末个槽位」——
+		// 仅断言 count==1 时两者无法区分，声明的「只保留首个槽位」恒绿。
+		orig := "package model\n\ntype UserEntity struct {\n\tID int64\n}\n\ntype UserDO struct {\n\tID any\n}\n\ntype UserDO struct {\n\tID string\n}\n"
 		got := writeAndVerify(t, orig, entityOnly, "type UserDO struct {\n\tID any\n}", nil)
 		if n := strings.Count(got, "type UserDO struct"); n != 1 {
 			t.Fatalf("重复的生成类型声明应去重为 1 份，实际 %d 份\n%s", n, got)
 		}
+		assertNotContains(t, got, "ID string", "应保留首个槽位并剔除后序重复声明")
 		typeCheckSingleFile(t, got)
 	})
 
@@ -1945,6 +1959,8 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 		if n := strings.Count(got, "UserEntity struct {"); n != 1 {
 			t.Fatalf("块内重复的生成 Spec 应去重为 1 份，实际 %d 份\n%s", n, got)
 		}
+		assertContains(t, got, "ID int64", "首个槽位应被生成代码原位替换")
+		assertNotContains(t, got, "ID string", "后序重复 Spec 应被剔除（而非保留末个）")
 		assertContains(t, got, "Keep struct", "同块内的用户类型应保留")
 		typeCheckSingleFile(t, got)
 	})
@@ -1956,6 +1972,8 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 		if n := strings.Count(got, "UserEntity struct {"); n != 1 {
 			t.Fatalf("跨槽位重复的生成 Spec 应去重为 1 份，实际 %d 份\n%s", n, got)
 		}
+		assertContains(t, got, "ID int64", "独立声明槽位应被生成代码原位替换")
+		assertNotContains(t, got, "ID string", "块内重复 Spec 应被剔除（而非保留末个）")
 		assertContains(t, got, "Keep struct", "同块内的用户类型应保留")
 		typeCheckSingleFile(t, got)
 	})
@@ -1967,6 +1985,9 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 		if n := strings.Count(got, "UserEntity struct {"); n != 1 {
 			t.Fatalf("重复的生成 Spec 应去重为 1 份，实际 %d 份\n%s", n, got)
 		}
+		assertContains(t, got, "ID int64", "独立声明槽位应被生成代码原位替换")
+		assertNotContains(t, got, "ID string", "块内重复 Spec 应被剔除")
+		assertNotContains(t, got, "ID bool", "块内重复 Spec 应被剔除")
 		assertNotContains(t, got, "type (", "全部为前序重复的生成块应整块移除")
 		typeCheckSingleFile(t, got)
 	})

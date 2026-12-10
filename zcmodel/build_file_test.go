@@ -79,9 +79,51 @@ func TestWriteFileAtomic_StatErrorNonNotExist(t *testing.T) {
 		filePath = filepath.Join(blocked, "inner.go")
 	}
 
+	// 前置条件：os.Stat 必须返回「非 NotExist」错误，否则本用例根本进不了被测分支
+	_, statErr := os.Stat(filePath)
+	if statErr == nil || os.IsNotExist(statErr) {
+		t.Fatalf("前置条件不成立：os.Stat(%q) 应返回非 NotExist 错误，实际 %v", filePath, statErr)
+	}
+
 	err := writeFileAtomic(filePath, []byte("package x"))
 	if err == nil {
 		t.Fatal("期望 Stat 返回非 NotExist 错误并上报，实际成功")
+	}
+	// 必须原样上报 os.Stat 的错误：实现若把非 NotExist 误当成 NotExist 继续走 CreateTemp，
+	// 错误文案会变成「创建临时文件失败: …」，此处即失败（否则该分支删除也恒绿）。
+	if err.Error() != statErr.Error() {
+		t.Fatalf("应原样上报 os.Stat 错误\nwant: %v\ngot:  %v", statErr, err)
+	}
+}
+
+// TestWriteFileAtomic_PreservesExistingPerm 跨平台锁死「目标已存在时保留原权限位」契约：
+// 不依赖 POSIX 权限语义（Windows 上 os.Stat 返回的 Perm 与 Unix 不同），
+// 而是通过 atomicFileOps 的 chmod 缝隙断言「传给 chmod 的 mode 等于原文件权限位」，
+// 而不是被硬编码成 0644。Unix 侧的端到端校验见 build_merge_test.go 的 PreservePermissions。
+func TestWriteFileAtomic_PreservesExistingPerm(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "user.go")
+	if err := os.WriteFile(filePath, []byte("package model\n"), 0600); err != nil {
+		t.Fatalf("写入初始文件失败: %v", err)
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatalf("Stat 失败: %v", err)
+	}
+	wantMode := info.Mode().Perm()
+
+	var gotMode os.FileMode
+	ops := defaultAtomicFileOps
+	ops.chmod = func(_ *os.File, mode os.FileMode) error {
+		gotMode = mode
+		return nil
+	}
+
+	if err := writeFileAtomicWithOps(filePath, []byte("package model\n"), ops); err != nil {
+		t.Fatalf("writeFileAtomicWithOps() error = %v", err)
+	}
+	if gotMode != wantMode {
+		t.Fatalf("原子写入未保留原文件权限位: chmod mode = %o, want %o", gotMode, wantMode)
 	}
 }
 
