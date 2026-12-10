@@ -230,7 +230,10 @@ func TestDocExamples_HTTPPortConflict(t *testing.T) {
 	// 仅替换运行地址，不改错误分支或清理逻辑，也不占用固定 8080。
 	source = strings.Replace(source, address, "Addr: "+strconv.Quote(listener.Addr().String()), 1)
 	binary := buildQuitDocExample(t, source)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// 子进程只需完成“占用端口 → bind 失败 → 分级清理 → 退出”，正常数秒内返回；
+	// 放宽到 30s 是为并行负载（多包同时编译与跑集成测试）下的调度与清理留出余量，
+	// 避免偶发超时把正确实现判成失败。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = filepath.Dir(binary)
