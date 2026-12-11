@@ -87,6 +87,9 @@ func FuzzNullSafeFieldScan(f *testing.F) {
 		{2, "2026-10-17 12:00:00.123456+0800", 0, 0, 0, false},
 		{2, "\"2026-10-17T12:00:00Z\"", 0, 0, 0, false},
 		{2, "not-a-time", 0, 0, 0, false},
+		{2, "0000-00-00", 0, 0, 0, false},
+		{2, "0000-00-00 00:00:00", 0, 0, 0, false},
+		{1, "0000-00-00 00:00:00.000000", 0, 0, 0, false},
 		{1, "2026-10-17 12:00:00", 0, 0, 0, false},
 		{2, "3.5e38", 0, 0, 0, false},
 		{3, "", 300, 0, 0, false},
@@ -365,10 +368,13 @@ func fuzzScanIsTimeType(target reflect.Type) bool {
 		timeType.ConvertibleTo(target) && target.ConvertibleTo(timeType)
 }
 
-// fuzzScanTimeText 是文本 → 时间的参考模型：按固定格式清单解析，
-// 兜底兼容带引号的 JSON RFC3339 文本；均失败返回 ErrScanConvert。
+// fuzzScanTimeText 是文本 → 时间的参考模型：MySQL 零日期映射零值；
+// 其余按固定格式清单解析，兜底兼容带引号的 JSON RFC3339 文本；均失败返回 ErrScanConvert。
 func fuzzScanTimeText(value []byte, target reflect.Type) (reflect.Value, error) {
 	text := string(value)
+	if fuzzScanIsZeroDateTime(text) {
+		return reflect.ValueOf(time.Time{}).Convert(target), nil
+	}
 	for _, layout := range fuzzScanTimeLayouts {
 		if t, err := time.Parse(layout, text); err == nil {
 			return reflect.ValueOf(t).Convert(target), nil
@@ -379,6 +385,29 @@ func fuzzScanTimeText(value []byte, target reflect.Type) (reflect.Value, error) 
 		return reflect.ValueOf(t).Convert(target), nil
 	}
 	return reflect.Zero(target), ErrScanConvert
+}
+
+// fuzzScanIsZeroDateTime 判定 MySQL 零日期文本：0000-00-00、
+// 0000-00-00 00:00:00，以及小数秒全 0 的 0000-00-00 00:00:00.0…（最多 6 位）。
+func fuzzScanIsZeroDateTime(text string) bool {
+	const zeroDate = "0000-00-00"
+	const zeroDateTime = "0000-00-00 00:00:00"
+	if text == zeroDate || text == zeroDateTime {
+		return true
+	}
+	if len(text) <= len(zeroDateTime) || text[:len(zeroDateTime)] != zeroDateTime || text[len(zeroDateTime)] != '.' {
+		return false
+	}
+	frac := text[len(zeroDateTime)+1:]
+	if len(frac) > 6 {
+		return false
+	}
+	for i := 0; i < len(frac); i++ {
+		if frac[i] != '0' {
+			return false
+		}
+	}
+	return true
 }
 
 // fuzzScanValuesEqual 比较实现与参考模型的转换结果。NaN 与自身不相等，

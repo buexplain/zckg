@@ -762,3 +762,69 @@ func TestMySQLInteg_NullSafeField_TextToTime(t *testing.T) {
 		t.Errorf("time_val = %v, want %v", got.Time, wantTime)
 	}
 }
+
+// TestMySQLInteg_NullSafeField_ZeroDateToZeroTime 锁定 MySQL 零日期行为与驱动一致：
+// 无论 parseTime 开关，DATE/DATETIME/TIMESTAMP 的 0000-00-00[ 00:00:00] 都扫描为 time.Time{}。
+// 建表与写入需要放宽 sql_mode（默认的 NO_ZERO_DATE/严格模式会拒绝零日期），
+// 因此固定到同一连接执行全部语句。
+func TestMySQLInteg_NullSafeField_ZeroDateToZeroTime(t *testing.T) {
+	openMySQLTestDB(t) // 确保测试库存在并清理旧表
+	ctx := context.Background()
+	for _, tc := range []struct{ name, dsn string }{
+		{"parseTime=false（文本解析路径）", "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=false&loc=Local"},
+		{"parseTime=true（驱动解析路径）", "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := sql.Open("mysql", tc.dsn)
+			if err != nil {
+				t.Fatalf("打开连接失败: %v", err)
+			}
+			defer closeTestResource(t, "zero date DB", db.Close)
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatalf("获取固定连接失败: %v", err)
+			}
+			defer closeTestResource(t, "zero date conn", conn.Close)
+			if _, err := conn.ExecContext(ctx, "SET SESSION sql_mode = ''"); err != nil {
+				t.Fatalf("放宽 sql_mode 失败: %v", err)
+			}
+			if _, err := conn.ExecContext(ctx, "DROP TABLE IF EXISTS zero_date_test"); err != nil {
+				t.Fatalf("清理零日期表失败: %v", err)
+			}
+			if _, err := conn.ExecContext(ctx, "CREATE TABLE zero_date_test (d DATE, dt DATETIME, ts TIMESTAMP NULL)"); err != nil {
+				t.Fatalf("创建零日期表失败: %v", err)
+			}
+			if _, err := conn.ExecContext(ctx, "INSERT INTO zero_date_test VALUES ('0000-00-00', '0000-00-00 00:00:00', '0000-00-00 00:00:00')"); err != nil {
+				t.Fatalf("写入零日期失败: %v", err)
+			}
+			rows, err := conn.QueryContext(ctx, "SELECT d, dt, ts FROM zero_date_test")
+			if err != nil {
+				t.Fatalf("查询零日期失败: %v", err)
+			}
+			var got struct {
+				Date      time.Time `db:"d"`
+				DateTime  time.Time `db:"dt"`
+				Timestamp time.Time `db:"ts"`
+			}
+			if err := ScanStruct(rows, &got); err != nil {
+				_ = rows.Close()
+				t.Fatalf("零日期扫描失败: %v", err)
+			}
+			if err := rows.Close(); err != nil {
+				t.Fatalf("关闭结果集失败: %v", err)
+			}
+			if _, err := conn.ExecContext(ctx, "DROP TABLE IF EXISTS zero_date_test"); err != nil {
+				t.Errorf("清理零日期表失败: %v", err)
+			}
+			if !got.Date.IsZero() {
+				t.Errorf("DATE 零日期 = %v, want 零值", got.Date)
+			}
+			if !got.DateTime.IsZero() {
+				t.Errorf("DATETIME 零日期 = %v, want 零值", got.DateTime)
+			}
+			if !got.Timestamp.IsZero() {
+				t.Errorf("TIMESTAMP 零日期 = %v, want 零值", got.Timestamp)
+			}
+		})
+	}
+}

@@ -127,7 +127,7 @@ func dropMySQLTables(t *testing.T, db *DBDao) {
 	t.Helper()
 	tables := []string{"users_archive", "profiles", "orders", "users",
 		"numeric_test", "datetime_test", "string_test", "binary_test", "bool_test",
-		"json_conv_test", "articles", "bit_test", "text_time_test",
+		"json_conv_test", "articles", "bit_test", "text_time_test", "zero_date_test",
 		"events", "wallets", "archive", "colors", "names_cs", "empty_t"}
 	for _, table := range tables {
 		_, _ = db.Exec(context.Background(), "DROP TABLE IF EXISTS `"+table+"`")

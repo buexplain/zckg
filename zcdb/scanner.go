@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -58,9 +59,13 @@ var timeTextLayouts = []string{
 	"15:04",
 }
 
-// parseTimeText 按 timeTextLayouts 解析文本时间，均失败时兼容旧的 JSON 形态
-// （带引号的 RFC3339 字符串）；仍失败返回 ErrScanConvert。
+// parseTimeText 按 timeTextLayouts 解析文本时间；MySQL 零日期返回零值 time.Time
+// （与 parseTime=true 时驱动 parseDateTime 的返回值一致）；其余均失败时兼容旧的 JSON 形态
+// （带引号的 RFC3339 字符串），仍失败返回 ErrScanConvert。
 func parseTimeText(text string, targetType reflect.Type) (time.Time, error) {
+	if isZeroDateTimeText(text) {
+		return time.Time{}, nil
+	}
 	for _, layout := range timeTextLayouts {
 		if t, err := time.Parse(layout, text); err == nil {
 			return t, nil
@@ -71,6 +76,33 @@ func parseTimeText(text string, targetType reflect.Type) (time.Time, error) {
 		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("%w: cannot parse %q as %s", ErrScanConvert, text, targetType)
+}
+
+// isZeroDateTimeText 判定 MySQL 的「零日期」文本：0000-00-00、
+// 0000-00-00 00:00:00，以及小数秒全为 0 的 0000-00-00 00:00:00.0…（最多 6 位）。
+// parseTime=true 时 go-sql-driver 对零日期返回 time.Time{}，文本路径必须保持一致。
+func isZeroDateTimeText(text string) bool {
+	const zeroDate = "0000-00-00"
+	if text == zeroDate {
+		return true
+	}
+	const zeroDateTime = "0000-00-00 00:00:00"
+	if text == zeroDateTime {
+		return true
+	}
+	if !strings.HasPrefix(text, zeroDateTime+".") {
+		return false
+	}
+	frac := text[len(zeroDateTime)+1:]
+	if frac == "" || len(frac) > 6 {
+		return false
+	}
+	for _, r := range frac {
+		if r != '0' {
+			return false
+		}
+	}
+	return true
 }
 
 // pickTagName 从变参中选取标签名：未传或为空时回退默认 db 标签。

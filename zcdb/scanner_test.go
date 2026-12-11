@@ -797,6 +797,20 @@ func TestNullSafeFieldScan_TextToTime(t *testing.T) {
 		}
 	})
 
+	t.Run("MySQL 零日期 → 零值", func(t *testing.T) {
+		for _, src := range []any{
+			"0000-00-00",
+			"0000-00-00 00:00:00",
+			"0000-00-00 00:00:00.000000",
+			[]byte("0000-00-00 00:00:00"),
+		} {
+			var got time.Time
+			if err := scan(&got, src); err != nil || !got.IsZero() {
+				t.Errorf("Scan(%v) = %v, err = %v, want 零值", src, got, err)
+			}
+		}
+	})
+
 	t.Run("非法文本报 ErrScanConvert", func(t *testing.T) {
 		for _, text := range []string{"not-a-time", "838:59:59", "-838:59:59", "2024-13-40"} {
 			var got time.Time
