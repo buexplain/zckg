@@ -29,7 +29,9 @@ func generatedLocalNames(reserved map[string]bool, bases ...string) []string {
 }
 
 // buildToDOMethod 生成 Entity 的 ToDO 转换方法。
-// 支持传入已有 DO 实例进行复用；Entity 字段为值类型，直接赋给 DO 的 any 字段，无需 nil 判断。
+// 变参语义为「无条件覆盖 dst 并返回 dst」：传入的 DO 实例被逐字段整体覆盖（不保留旧值、不拷贝），
+// 返回的就是该实例本身；因此调用方不得跨迭代持有同一指针——复用同一个 dst 会让先前的转换结果被后续调用覆盖。
+// Entity 字段为值类型，直接赋给 DO 的 any 字段，无需 nil 判断。
 // reserved 为字段类型引用到的 import 本地名，生成方法必须避开这些标识符。
 func buildToDOMethod(entityName, doName string, columns []Column, reserved map[string]bool) string {
 	var buf bytes.Buffer
@@ -48,31 +50,6 @@ func buildToDOMethod(entityName, doName string, columns []Column, reserved map[s
 		buf.WriteString(fmt.Sprintf("\t%s.%s = %s.%s\n", doVar, col.StructFieldInfo.Name, recv, col.StructFieldInfo.Name))
 	}
 	buf.WriteString("\treturn " + doVar + "\n")
-	buf.WriteString("}")
-	return buf.String()
-}
-
-// buildToEntityMethod 生成 DO 的 ToEntity 转换方法。
-// 支持传入已有 Entity 实例进行复用；DO 字段为 any 类型，通过类型断言还原为具体类型并赋值，断言失败则跳过该字段。
-// reserved 为字段类型引用到的 import 本地名，生成方法必须避开这些标识符。
-func buildToEntityMethod(entityName, doName string, columns []Column, reserved map[string]bool) string {
-	var buf bytes.Buffer
-	lowerEnt := lowerFirst(entityName)
-	locals := generatedLocalNames(reserved, "d", "e", lowerEnt)
-	recv, entVar, param := locals[0], locals[1], locals[2]
-	buf.WriteString(fmt.Sprintf("func (%s *%s) ToEntity(%s ...*%s) *%s {\n", recv, doName, param, entityName, entityName))
-	buf.WriteString("\tvar " + entVar + " *" + entityName + "\n")
-	buf.WriteString(fmt.Sprintf("\tif len(%s) > 0 && %s[0] != nil {\n", param, param))
-	buf.WriteString("\t\t" + entVar + " = " + param + "[0]\n")
-	buf.WriteString("\t} else {\n")
-	buf.WriteString("\t\t" + entVar + " = &" + entityName + "{}\n")
-	buf.WriteString("\t}\n")
-	for _, col := range columns {
-		buf.WriteString(fmt.Sprintf("\tif v, ok := %s.%s.(%s); ok {\n", recv, col.StructFieldInfo.Name, col.StructFieldInfo.Type))
-		buf.WriteString(fmt.Sprintf("\t\t%s.%s = v\n", entVar, col.StructFieldInfo.Name))
-		buf.WriteString("\t}\n")
-	}
-	buf.WriteString("\treturn " + entVar + "\n")
 	buf.WriteString("}")
 	return buf.String()
 }

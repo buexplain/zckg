@@ -15,18 +15,18 @@ import (
 	"unicode/utf8"
 )
 
-// Generate 根据表信息和列定义生成 Entity 结构体、DO 结构体及两者的互转方法（ToDO/ToEntity），
+// Generate 根据表信息和列定义生成 Entity 结构体、DO 结构体及 Entity → DO 的 ToDO 转换方法，
 // 并将生成代码写入 OutputDir 下的 Go 文件。
 // 处理流程：
 //  1. 校验数据库方言、表名（防路径穿越）、表名推导的结构体名（须为导出标识符）、输出文件名
 //     （Input.FileName 或表名，不得触发 Go 文件名构建规则）、列映射 tag 名和 JSON tag 命名风格；
 //  2. 复制列信息（nil 列报错），为副本中未显式指定的字段补充字段名（ToPascalCase）、字段类型（formatStructFieldType）
 //     和 JSON tag 值（formatJSONTag），不改动调用方传入的数据；
-//  3. 检测转换后字段名为空/非法标识符/未导出/与生成方法 ToDO、ToEntity 同名/重复的列并报错，
+//  3. 检测转换后字段名为空/非法标识符/未导出/与生成方法 ToDO 同名/重复的列并报错，
 //     避免产出无法编译或无法映射的代码；
-//  4. 生成 Entity（值类型字段）和 DO（any 类型字段）结构体及互转方法；
+//  4. 生成 Entity（值类型字段）和 DO（any 类型字段）结构体及 ToDO 方法；
 //  5. 将生成代码写入 {OutputDir}/{文件名}.go（OutputDir 为空时报错），已存在的文件采用「骨架保持式合并」——
-//     顶层声明的排列结构不变，生成声明（Entity/DO 结构体、ToDO/ToEntity 方法）在原位替换，
+//     顶层声明的排列结构不变，生成声明（Entity/DO 结构体、ToDO 方法）在原位替换，
 //     用户代码的内容与顺序原位保留（整个产物最终统一经 go/format 格式化）；
 //     落盘前对完整内容做 go/format 自校验，非法产物直接报错不写文件。
 func Generate(input Input) error {
@@ -107,12 +107,12 @@ func Generate(input Input) error {
 			return fmt.Errorf("列 %q 转换后的字段名 %q 不是合法的 Go 标识符", c.Name, c.StructFieldInfo.Name)
 		}
 		// 未导出字段（如中文列名、显式指定的 _）会被 json 与 zcdb 映射静默跳过，
-		// 且 _ 无法在 ToDO/ToEntity 中被引用
+		// 且 _ 无法在 ToDO 中被引用
 		if !token.IsExported(c.StructFieldInfo.Name) {
 			return fmt.Errorf("列 %q 转换后的字段名 %q 不是导出标识符（首字符须为大写字母），请通过 StructFieldInfo.Name 指定导出名", c.Name, c.StructFieldInfo.Name)
 		}
-		// Entity 上生成 ToDO 方法、DO 上生成 ToEntity 方法，两个结构体字段集合相同，同名字段一律拒绝
-		if c.StructFieldInfo.Name == "ToDO" || c.StructFieldInfo.Name == "ToEntity" {
+		// Entity 上生成 ToDO 方法，字段与方法同名会产生编译错误
+		if c.StructFieldInfo.Name == "ToDO" {
 			return fmt.Errorf("列 %q 转换后的字段名 %q 与生成方法同名，请通过 StructFieldInfo.Name 改名", c.Name, c.StructFieldInfo.Name)
 		}
 		if prev, ok := seenNames[c.StructFieldInfo.Name]; ok {
@@ -121,7 +121,7 @@ func Generate(input Input) error {
 		seenNames[c.StructFieldInfo.Name] = c.Name
 	}
 
-	// 生成 Entity 和 DO 结构体及互转方法
+	// 生成 Entity 和 DO 结构体及 ToDO 方法
 	entityName := baseName + "Entity"
 	doName := baseName + "DO"
 
@@ -152,10 +152,9 @@ func Generate(input Input) error {
 		}
 	}
 	toDOMethod := buildToDOMethod(entityName, doName, columns, reservedLocals)
-	toEntityMethod := buildToEntityMethod(entityName, doName, columns, reservedLocals)
 
 	entityCode := entityStruct + "\n\n" + toDOMethod
-	doCode := doStruct + "\n\n" + toEntityMethod
+	doCode := doStruct
 
 	if input.OutputDir == "" {
 		return errors.New("输出目录为空")

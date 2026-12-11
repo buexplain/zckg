@@ -40,13 +40,13 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	// 生成 ./model/user_order.go：UserOrderEntity + UserOrderDO + ToDO/ToEntity
+	// 生成 ./model/user_order.go：UserOrderEntity + UserOrderDO + ToDO
 }
 ```
 
 ## 2. 生成出来长什么样
 
-生成文件由 `package model`、必要的 import、Entity 结构体与 `ToDO` 方法、DO 结构体与 `ToEntity` 方法组成。下面是上面示例的 Entity 部分（完整产物另含 `package model`、`import "time"` 与两个方法体）：
+生成文件由 `package model`、必要的 import、Entity 结构体与 `ToDO` 方法、DO 结构体组成。下面是上面示例的 Entity 部分（完整产物另含 `package model`、`import "time"`、DO 结构体与 `ToDO` 方法体）：
 
 ```go
 // UserOrderEntity test_db.user_order 订单表，entity结构体，常用于数据库读取操作。
@@ -63,7 +63,7 @@ type UserOrderEntity struct {
 }
 ```
 
-DO 结构体字段类型全部是 `any`，tag 与 Entity 完全一致；`ToDO` 逐字段直接赋值，`ToEntity` 用类型断言还原并跳过失败字段。完整规则见 [生成代码契约](generated-code.md)。
+DO 结构体字段类型全部是 `any`，tag 与 Entity 完全一致；`ToDO` 逐字段直接赋值。生成器不再产出 `ToEntity`（DO 的 `any` 字段还原成 Entity 只能靠精确类型断言，真实数据来源下断言几乎必然失败且静默跳过），DO → Entity 由用户按实际数据来源自行实现。完整规则见 [生成代码契约](generated-code.md)。
 
 ## 3. 逐项解释 Input
 
@@ -75,7 +75,7 @@ DO 结构体字段类型全部是 `any`，tag 与 Entity 完全一致；`ToDO` �
 - `TableComment`：进入结构体 doc 注释；为空时用“表”。
 - `ColumnTagName`：列映射 tag 名（如 `db`）；为空则不生成列映射 tag。
 - `JsonTagValueCase`：json tag 风格；留空不自动生成 json tag，但单列显式 `StructFieldInfo.JsonTagValue` 仍会生成。
-- `Columns`：列定义；为空时生成仅含空结构体与互转方法的文件；元素不得为 `nil`。
+- `Columns`：列定义；为空时生成仅含空结构体与 `ToDO` 方法的文件；元素不得为 `nil`。
 - `Indexes`：索引元数据，非空时渲染为结构体 doc 注释中的索引块；排序固定为 PRIMARY → UNIQUE（名字典序）→ 普通（名字典序）。
 
 `Nullable` / `Default` 用指针区分“未知 / 无默认值”与零值：`Nullable == nil` 时 `ddl` 片段省略 NULL 标记；`Default == nil` 表示无默认值，非 nil 一律追加 `DEFAULT` 段（空串渲染为 `DEFAULT ''`）。字段级细节见 [字段、tag 与 ddl](tags-ddl-index.md)。

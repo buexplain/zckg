@@ -1,6 +1,6 @@
 # zcmodel 文档
 
-`zcmodel` 是一个**数据库模型代码生成器**：输入一张表的结构（表名、列名、列类型、注释、索引），输出一个可直接编译的 Go 文件，内含 Entity 结构体、DO 结构体与两者的互转方法；对已存在的生成文件采用「骨架保持式合并」再生成，保留用户手写代码与注释。
+`zcmodel` 是一个**数据库模型代码生成器**：输入一张表的结构（表名、列名、列类型、注释、索引），输出一个可直接编译的 Go 文件，内含 Entity 结构体、DO 结构体与 Entity → DO 的 `ToDO` 方法；对已存在的生成文件采用「骨架保持式合并」再生成，保留用户手写代码与注释。
 
 本文档集按「先建立模型 → 按任务查契约 → 按需读实现」组织：**使用者**从 [快速开始](quickstart.md) 与各主题的规则表入手；**维护者**读每章末尾的「实现/测试」锚点、[架构](architecture.md)、[生成流水线](pipeline.md) 与 [骨架保持式合并](skeleton-merge.md)。
 
@@ -10,7 +10,7 @@
 flowchart LR
     A[Input<br/>表名 + 列 + 索引] --> B[校验<br/>方言/表名/文件名/字段名]
     B --> C[复制并补全列<br/>字段名/类型/JSON tag/Import]
-    C --> D[组装生成文本<br/>Entity/DO/互转方法]
+    C --> D[组装生成文本<br/>Entity/DO/ToDO]
     D --> E{目标文件存在?}
     E -- 否 --> F[新建文件内容]
     E -- 是 --> G[解析 + 预扫描<br/>声明区间/import/选择器引用]
@@ -20,7 +20,7 @@ flowchart LR
     I --> J[同目录临时文件 + rename 原子写]
 ```
 
-- **产物**：`package` + 必要 import + `XxxEntity`（具体类型字段）+ `ToDO` + `XxxDO`（`any` 字段）+ `ToEntity`；不写 `// Code generated` 标记（文件含用户代码，需保留静态检查）。
+- **产物**：`package` + 必要 import + `XxxEntity`（具体类型字段）+ `ToDO` + `XxxDO`（`any` 字段）；不生成 `ToEntity`；不写 `// Code generated` 标记（文件含用户代码，需保留静态检查）。
 - **再生成**：以原文件顶层声明序列为骨架，生成声明原位替换、用户声明与注释原位保留、import 按引用增删；整个产物最终经 gofmt。
 - **字段元数据**：`ddl` tag 呈现类 DDL 列定义片段、`primary_key` 标记主键、`Indexes` 渲染为结构体 doc 注释中的索引块；这些都是**生成时刻的快照**。
 - **纯代码生成**：不连接数据库、不依赖数据库驱动；表结构可手工构造，也可经 [zcdb Schema](../../zcdb/docs/reference/schema.md) 从真实数据库读取。
@@ -30,7 +30,7 @@ flowchart LR
 | 概念 | 含义 |
 |---|---|
 | Entity / DO | Entity 字段是具体 Go 类型（读模型）；DO 字段全是 `any`（写模型，可区分“未赋值”与零值） |
-| 生成声明 | 由生成器负责的四个顶层声明：Entity 结构体、`ToDO`、DO 结构体、`ToEntity` |
+| 生成声明 | 由生成器负责的三个顶层声明：Entity 结构体、`ToDO`、DO 结构体 |
 | 骨架 | 原文件的顶层元素序列（文件头、package 行、import、各声明、文件尾注释） |
 | 骨架保持式合并 | 生成声明原位替换、用户声明原位保留的再生成算法，见 [skeleton-merge.md](skeleton-merge.md) |
 | 元数据快照 | `ddl`/`primary_key`/索引块来自生成时传入的元数据，表结构变化后需重新生成 |
@@ -74,7 +74,7 @@ func generateUserModel() error {
 }
 ```
 
-生成 `./model/user.go`，包含 `UserEntity`、`UserDO` 与 `ToDO`/`ToEntity`。可运行版本、逐项解释与真实产物见 [快速开始](quickstart.md)。
+生成 `./model/user.go`，包含 `UserEntity`、`UserDO` 与 `ToDO`。可运行版本、逐项解释与真实产物见 [快速开始](quickstart.md)。
 
 ## 与 zcdb 的关系
 

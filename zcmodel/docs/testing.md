@@ -10,7 +10,7 @@
 |---|---|
 | `input_test.go` | 枚举常量与 `IsValid` |
 | `generate_test.go` | `Generate` 的校验、字段补全、端到端产物、golden、fuzz 入口 |
-| `build_test.go` | 结构体与互转方法文本、tag 转义、ddl、索引块、`FuzzAssembleDDLFragment` 及专用参考模型 |
+| `build_test.go` | 结构体与 `ToDO` 方法文本、tag 转义、ddl、索引块、`FuzzAssembleDDLFragment` 及专用参考模型 |
 | `build_ast_test.go` | `splitGeneratedCode`、`structSpecText` 的直接单元测试；生成类型/方法识别（`generatedTypeKind`、`isGeneratedTypeSpec`、`receiverTypeName`、`isGeneratedMethod`）、`unwrapParen`、泛型骨架拒绝 `validateGeneratedTypeParams`、再生成引用收集 `collectRegenerationRefs` |
 | `build_import_test.go` | `importLocalName`、`importPathLocalName`、`importPathNeedsExplicitAlias`、`formatNeededImport`、`buildImportDecl`、`collectSelectorRefs`、`findUnusedGeneratedImports`、`findMissingImports`、`validateNeededImportLocals` 的直接单元测试 |
 | `build_merge_test.go` | `writeOrReplaceStruct` 的骨架合并、import 生命周期、声明识别、文件安全端到端回归；缺失声明落点 `generatedInsertions` 的直接单元测试；`FuzzWriteOrReplaceStruct` 及专用 helper |

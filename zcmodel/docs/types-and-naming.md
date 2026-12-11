@@ -79,7 +79,7 @@
 | `order-no` | `OrderNo` |
 | `HTTPServer` | `HttpServer` |
 
-结构体名与字段名都由它推导：表名 → `UserOrderEntity` / `UserOrderDO`，列名 → 字段名。字段名还必须是**导出标识符**且不与 `ToDO`/`ToEntity` 同名，否则 `Generate` 前置报错（见 [错误表](api.md)）。
+结构体名与字段名都由它推导：表名 → `UserOrderEntity` / `UserOrderDO`，列名 → 字段名。字段名还必须是**导出标识符**且不与生成方法 `ToDO` 同名，否则 `Generate` 前置报错（见 [错误表](api.md)）。
 
 ### formatJSONTag：json tag 值（内部函数）
 

@@ -54,7 +54,7 @@ func docManualExample() {
 	if err != nil {
 		panic(err)
 	}
-	// 生成 ./model/user_order.go：UserOrderEntity + UserOrderDO + ToDO/ToEntity
+	// 生成 ./model/user_order.go：UserOrderEntity + UserOrderDO + ToDO
 }
 
 // docExplicitFieldInfo 对应 docs/quickstart.md「显式指定字段信息（覆盖自动推导）」示例。

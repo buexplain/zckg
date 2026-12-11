@@ -9,7 +9,7 @@
 | 0 输入校验 | `generate.go` `Generate` 前半 | `Input` → 合法化 | 无（不建目录、不写文件） |
 | 1 复制与补全列 | `Generate` 中段 | `[]*Column` → 内部 `[]Column` | 无 |
 | 2 字段名检查 | `Generate` 中段 | 补全后的列 → 通过/报错 | 无 |
-| 3 组装生成文本 | `build.go` `buildStruct`、`buildToDOMethod`、`buildToEntityMethod` | 列 → Entity/DO/方法文本 + import 列表 | 无 |
+| 3 组装生成文本 | `build.go` `buildStruct`、`buildToDOMethod` | 列 → Entity/DO/方法文本 + import 列表 | 无 |
 | 4 输出路径 | `Generate` 后段 | `OutputDir`/`FileName` → 目标路径 | `OutputDir` 为空报错；`MkdirAll` 可能创建目录 |
 | 5 合并与落盘 | `build_merge.go` `writeOrReplaceStruct` → `build_file.go` `writeGeneratedFile` → `writeFileAtomic` | 目标文件 → 新内容 | 既有文件不被覆盖；临时文件被清理 |
 
@@ -47,14 +47,14 @@
 
 1. 字段名为空（列名经 `ToPascalCase` 后为空，如纯分隔符）；
 2. 不是合法 Go 标识符（数字开头等）；
-3. 不是导出标识符（中文列名、显式 `_`）——未导出字段会被 json 与 zcdb 映射静默跳过，`_` 也无法在互转方法中引用；
-4. 与生成方法同名（`ToDO`/`ToEntity`）；
+3. 不是导出标识符（中文列名、显式 `_`）——未导出字段会被 json 与 zcdb 映射静默跳过，`_` 也无法在 `ToDO` 方法中引用；
+4. 与生成方法同名（`ToDO`）；
 5. 与其他列转换后重名（如 `user_id` 与 `userId`）。
 
 ## 阶段 3：组装生成文本
 
 - `buildStruct` 生成 Entity（具体类型）与 DO（`any`）结构体：doc 注释（表注释 + 索引块）、字段 tag、对齐；
-- `buildToDOMethod`/`buildToEntityMethod` 生成互转方法；
+- `buildToDOMethod` 生成 Entity → DO 的 `ToDO` 方法（生成器不再产出 `ToEntity`）；
 - `neededImportsOf` 汇总 `StructFieldInfo.Import` 与字段类型 selector 本地名，按「路径 + 本地名」去重排序；
 - 生成文本只做字符串拼装，最终由 gofmt 统一格式；此时不解析、不落盘。
 

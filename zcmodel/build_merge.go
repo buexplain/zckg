@@ -20,30 +20,35 @@ type skeletonSlot struct {
 }
 
 // generatedInsertions 计算缺失生成声明的落点：结构体补在配对方法前，方法补在配对结构体后。
-// 无配对声明追加到最后一个生成槽位之后（无生成槽位时置于首个用户槽位前）；同一落点按 genKind 排序。
+// 无配对声明（如没有配对方法的 DO 结构体）追加到最后一个生成槽位之后（无生成槽位时置于首个用户槽位前）；
+// 同一落点按 genKind 排序。
 // beforeMap[i] 表示在 slots[i] 前插入，i == len(slots) 表示末尾。
 func generatedInsertions(slots []skeletonSlot, carrierIdx map[genKind]int, genText map[genKind]string) map[int][]genKind {
 	beforeMap := make(map[int][]genKind)
 	var unpaired []genKind
+	// 配对表必须覆盖全部生成声明种类：Entity 结构体 ↔ ToDO 互为配对；
+	// DO 结构体没有配对方法（hasPair 为 false），缺失时恒走「无配对追加」。
 	for _, pc := range []struct {
 		self, partner genKind
+		hasPair       bool
 		after         bool
 	}{
-		{genEntType, genToDO, false},
-		{genToDO, genEntType, true},
-		{genDoType, genToEntity, false},
-		{genToEntity, genDoType, true},
+		{self: genEntType, partner: genToDO, hasPair: true},
+		{self: genToDO, partner: genEntType, hasPair: true, after: true},
+		{self: genDoType},
 	} {
 		if _, ok := carrierIdx[pc.self]; ok || genText[pc.self] == "" {
 			continue
 		}
-		if pidx, ok := carrierIdx[pc.partner]; ok {
-			pos := pidx
-			if pc.after {
-				pos = pidx + 1
+		if pc.hasPair {
+			if pidx, ok := carrierIdx[pc.partner]; ok {
+				pos := pidx
+				if pc.after {
+					pos = pidx + 1
+				}
+				beforeMap[pos] = append(beforeMap[pos], pc.self)
+				continue
 			}
-			beforeMap[pos] = append(beforeMap[pos], pc.self)
-			continue
 		}
 		unpaired = append(unpaired, pc.self)
 	}
@@ -69,23 +74,24 @@ func generatedInsertions(slots []skeletonSlot, carrierIdx map[genKind]int, genTe
 // 声明之间允许用显式分号分隔（如 `package p; var X = 1`、`type A struct{}; var X = 1`），
 // 分号只是分隔符、不进入重建产物。
 // 合并时骨架的排列结构原封不动——有哪些声明、按什么顺序、各自在什么位置都不变：
-// 属于生成区的声明（Entity/DO 结构体、ToDO/ToEntity 方法）在各自原位替换为新内容，
+// 属于生成区的声明（Entity/DO 结构体、ToDO 方法）在各自原位替换为新内容，
 // 用户声明（含其前置游离注释、同行尾注释、声明间游离注释与文件尾注释）的内容与顺序保留在原位置。
 // 用户代码不产生位置漂移的噪音；但整个产物最终经 go/format 统一格式化（缩进、对齐、import 排序，
 // 槽位间统一以一个空行分隔），因此首次再生成可能同时出现用户区的格式类变更。
 //
-// 生成声明按「逐声明独立槽位」识别与替换：Entity 结构体、ToDO、DO 结构体、ToEntity 各占一个槽位，
+// 生成声明按「逐声明独立槽位」识别与替换：Entity 结构体、ToDO、DO 结构体各占一个槽位，
 // 即使它们之间夹着用户代码也不搬动。生成声明在原文件中缺失时（首次引入 DO、用户手删过 ToDO 等）
-// 按配对落点补入：Entity 结构体↔ToDO、DO 结构体↔ToEntity 互为配对，结构体缺失补在其方法前、
-// 方法缺失补在其结构体后；两个都缺或都无配对时，追加到最后一个生成声明之后
+// 按配对落点补入：Entity 结构体↔ToDO 互为配对，结构体缺失补在其方法前、方法缺失补在其结构体后；
+// DO 结构体没有配对方法，两个都缺或无配对时，追加到最后一个生成声明之后
 // （原文件没有任何生成声明时置于首个用户声明之前）。
 // 同一落点可能同时有配对插入与无配对追加，统一按标准顺序
-// Entity 结构体 → ToDO → DO 结构体 → ToEntity 排列，配对关系只决定插入位置。
+// Entity 结构体 → ToDO → DO 结构体 排列，配对关系只决定插入位置。
 // 当结构体位于同一个 type 块内时，槽位是整个块：方法缺失补在整个块之后、不会插入块内，
 // 块内结构体把与其配对的方法钉在块后，因此当更靠前的生成声明也缺失时，完整标准顺序不保证
 // （同一落点内插入的声明仍按上述标准顺序排列）。
 // 同类生成声明出现多份时（如用户手写的值接收者 ToDO 与生成的指针接收者 ToDO 共存），
 // 首个槽位原位替换、其余重复槽位移除，避免同名方法共存导致编译失败。
+// DO 上的方法一律属用户代码：生成器不再产出 ToEntity，存量文件里遗留的 ToEntity 方法原位保留、不会被删除或替换。
 //
 // type 声明块按 Spec 粒度处理：块内生成 Spec 就地替换为新结构体、不再生成的生成 Spec 剔除，
 // 重复生成的 Spec（含跨槽位重复）只保留首个、其余剔除，用户类型（含各自注释）与块内
@@ -110,7 +116,7 @@ func generatedInsertions(slots []skeletonSlot, carrierIdx map[genKind]int, genTe
 // entityName: Entity 结构体名
 // entityCode: Entity 结构体及 ToDO 方法的生成代码
 // doName: DO 结构体名
-// doCode: DO 结构体及 ToEntity 方法的生成代码
+// doCode: DO 结构体的生成代码
 // neededImports: 生成代码需要导入的包及实际 selector 本地名
 func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode string, neededImports []neededImport) error {
 	pkgName := packageNameOf(filePath)
@@ -134,21 +140,20 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 		return writeGeneratedFile(filePath, []byte(buildFileContent(pkgName, entityCode, doCode, neededImports)))
 	}
 
-	// 把生成代码拆成四个声明（Entity 结构体、ToDO、DO 结构体、ToEntity），供逐声明原位替换。
+	// 把生成代码拆成三个声明（Entity 结构体、ToDO、DO 结构体），供逐声明原位替换。
 	// 某段为空表示生成代码不含该声明（如调用方只传结构体）；此时该生成声明不写入，原文件中的旧槽位一并移除。
 	entStructText, toDOMethodText, err := splitGeneratedCode(entityCode, entityName, "ToDO")
 	if err != nil {
 		return fmt.Errorf("生成代码存在语法错误: %v", err)
 	}
-	doStructText, toEntityMethodText, err := splitGeneratedCode(doCode, doName, "ToEntity")
+	doStructText, _, err := splitGeneratedCode(doCode, doName, "")
 	if err != nil {
 		return fmt.Errorf("生成代码存在语法错误: %v", err)
 	}
 	genText := map[genKind]string{
-		genEntType:  entStructText,
-		genToDO:     toDOMethodText,
-		genDoType:   doStructText,
-		genToEntity: toEntityMethodText,
+		genEntType: entStructText,
+		genToDO:    toDOMethodText,
+		genDoType:  doStructText,
 	}
 	// genSpecText 为结构体的「Spec 形态」文本：去掉 type 关键字、保留 Doc 注释，
 	// 用于把新结构体就地替换进 type (…) 块（块内 Spec 不带 type 关键字）。
@@ -504,11 +509,8 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 			// 其他 GenDecl（var/const）：整块原位保留
 			slots = append(slots, skeletonSlot{text: takeLead(lead) + body})
 		case *ast.FuncDecl:
-			if isGeneratedMethod(d, entityName, doName) {
-				k := genToEntity
-				if receiverTypeName(d) == entityName {
-					k = genToDO
-				}
+			if isGeneratedMethod(d, entityName) {
+				k := genToDO
 				// 生成代码不含该声明（genText[k] 为空）或该种类已有槽位时不再输出，避免重名方法共存
 				if genText[k] == "" || seenGen[k] {
 					pending += lead
@@ -519,7 +521,7 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 				carrierIdx[k] = len(slots) - 1
 				continue
 			}
-			// 用户方法（含 Entity/DO 上的自定义方法）：不再归位，原位保留
+			// 用户方法（含 Entity/DO 上的自定义方法，如手写的 ToEntity）：不再归位，原位保留
 			slots = append(slots, skeletonSlot{text: takeLead(lead) + body})
 		default:
 			// 未知声明类型（防御性）：原样保留，避免任何用户代码丢失

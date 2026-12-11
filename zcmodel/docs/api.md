@@ -38,8 +38,8 @@ func Generate(input Input) error
 | `不支持的 json tag 命名风格: xxx` | `JsonTagValueCase` 非空但不是合法的 `NameCase` 枚举值 |
 | `列 xxx 转换后的字段名为空` | 列名经 `ToPascalCase` 转换后为空（如纯分隔符列名） |
 | `列 xxx 转换后的字段名 xxx 不是合法的 Go 标识符` | 转换后字段名数字开头等（如列名 `2fa_code`）；请在 `StructFieldInfo.Name` 显式指定合法名称 |
-| `列 xxx 转换后的字段名 xxx 不是导出标识符（首字符须为大写字母），请通过 StructFieldInfo.Name 指定导出名` | 字段名首字符不是大写字母（如中文列名 `用户名`、显式指定的 `_`）：未导出字段会被 json 与 zcdb 映射静默跳过，`_` 也无法在互转方法中引用 |
-| `列 xxx 转换后的字段名 xxx 与生成方法同名，请通过 StructFieldInfo.Name 改名` | 字段名为 `ToDO` 或 `ToEntity`（如列名 `to_entity`、`to_d_o`），与生成的互转方法冲突，无法编译 |
+| `列 xxx 转换后的字段名 xxx 不是导出标识符（首字符须为大写字母），请通过 StructFieldInfo.Name 指定导出名` | 字段名首字符不是大写字母（如中文列名 `用户名`、显式指定的 `_`）：未导出字段会被 json 与 zcdb 映射静默跳过，`_` 也无法在 `ToDO` 方法中引用 |
+| `列 xxx 转换后的字段名 xxx 与生成方法同名，请通过 StructFieldInfo.Name 改名` | 字段名为 `ToDO`（如列名 `to_d_o`），与生成的 `ToDO` 方法冲突，无法编译；`ToEntity` 已不是生成方法，字段名不再因此被拒绝 |
 | `列 xxx 与 xxx 转换后的字段名重复: xxx` | 不同列转换后字段名相同（如 `user_id` 与 `userId`） |
 | `输出目录为空` | `OutputDir` 为空字符串 |
 | `创建输出目录失败: ...` | `OutputDir` 无法创建 |

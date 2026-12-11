@@ -108,27 +108,6 @@ func TestBuildToDOMethod(t *testing.T) {
 	}
 }
 
-// TestBuildToEntityMethod 验证 ToEntity 方法生成：值类型断言还原
-func TestBuildToEntityMethod(t *testing.T) {
-	got := buildToEntityMethod("UserInfoEntity", "UserInfoDO", testColumns(), nil)
-	want := []string{
-		"func (d *UserInfoDO) ToEntity(userInfoEntity ...*UserInfoEntity) *UserInfoEntity {",
-		"if len(userInfoEntity) > 0 && userInfoEntity[0] != nil {",
-		"e = userInfoEntity[0]",
-		"e = &UserInfoEntity{}",
-		"if v, ok := d.ID.(int64); ok {",
-		"e.ID = v",
-		"if v, ok := d.UserName.(string); ok {",
-		"if v, ok := d.CreatedAt.(time.Time); ok {",
-		"return e",
-	}
-	for _, s := range want {
-		if !strings.Contains(got, s) {
-			t.Errorf("buildToEntityMethod 输出缺少: %s\n输出:\n%s", s, got)
-		}
-	}
-}
-
 // TestFormatStructTag 验证 tag 组装：常规值使用反引号原始字符串；值含反引号时改用
 // 双引号解释型字符串字面量。两种形态都必须能被 strconv.Unquote 还原为 tag 内容，
 // 再经 reflect.StructTag.Get 完整还原原值（含双引号、换行、反斜杠与反引号）。

@@ -19,7 +19,7 @@ import (
 
 // TestGenerate 验证 Generate 主流程产物：包名、自动补全的 time import、
 // Entity/DO 结构体注释与声明、字段行（字段名 + 类型 + 完整 tag）、
-// 以及 ToDO/ToEntity 方法签名与其中的字段赋值/类型断言语句。
+// 以及 ToDO 方法签名与其中的字段赋值语句；并锁定不再生成 ToEntity 方法。
 func TestGenerate(t *testing.T) {
 	// 输出目录名需为合法 Go 包名（writeOrReplaceStruct 以目录名推导包名）
 	dir := filepath.Join(t.TempDir(), "model")
@@ -57,13 +57,13 @@ func TestGenerate(t *testing.T) {
 		"`json:\"createdAt\" db:\"created_at\" ddl:\"datetime\"`",
 		"type UserInfoDO struct {",
 		"func (e *UserInfoEntity) ToDO(userInfoDO ...*UserInfoDO) *UserInfoDO {",
-		"func (d *UserInfoDO) ToEntity(userInfoEntity ...*UserInfoEntity) *UserInfoEntity {",
 		"d.ID = e.ID",
 		"d.UserName = e.UserName",
-		"if v, ok := d.ID.(int64); ok {",
-		"if v, ok := d.UserName.(string); ok {",
+		"d.CreatedAt = e.CreatedAt",
 	}
 	assertContainsAll(t, got, want, "Generate 产物")
+	// 生成器不再产出 DO → Entity 的 ToEntity 方法（类型断言失败静默跳过，全量转换不可安全使用）
+	assertNotContains(t, got, "ToEntity", "生成产物不应包含 ToEntity 方法")
 	// 字段行按 gofmt 风格对齐，用正则匹配字段名、类型、tag 的组合（tag 顺序 json → db → ddl → description，
 	// Nullable 为 nil 时 ddl 片段不含 NULL 标记）。
 	// tag 字面量经 regexp.QuoteMeta 转义：ddl 片段含括号/引号等正则元字符（如 bigint(20)），不转义会被当作捕获组。
@@ -371,11 +371,14 @@ func TestGenerate_KeepUserCode(t *testing.T) {
 		"type UserInfoEntity struct {",
 		"type UserInfoDO struct {",
 		"func (e *UserInfoEntity) ToDO(",
-		"func (d *UserInfoDO) ToEntity(",
 	} {
 		if n := strings.Count(got, decl); n != 1 {
 			t.Errorf("生成声明 %q 应只出现一次，实际 %d 次:\n%s", decl, n, got)
 		}
+	}
+	// ToEntity 不再是生成声明：重新生成既不产出、也不残留
+	if n := strings.Count(got, "ToEntity"); n != 0 {
+		t.Errorf("重新生成后不应出现 ToEntity，实际 %d 次:\n%s", n, got)
 	}
 }
 
@@ -543,7 +546,7 @@ func TestGenerate_CustomTypeImport(t *testing.T) {
 }
 
 // TestGenerate_MethodLocalsAvoidImportAliases 验证字段类型使用 d/e 包别名时，
-// 生成的 ToDO/ToEntity 方法接收者与局部变量自动避让（d2/e2），产物真实 build 通过。
+// 生成的 ToDO 方法接收者与局部变量自动避让（e2/d2），产物真实 build 通过。
 func TestGenerate_MethodLocalsAvoidImportAliases(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "model")
 	input := Input{
@@ -576,12 +579,10 @@ func TestGenerate_MethodLocalsAvoidImportAliases(t *testing.T) {
 		`d "time"`,
 		`e "strings"`,
 		"func (e2 *EventEntity) ToDO(eventDO ...*EventDO) *EventDO {",
-		"func (d2 *EventDO) ToEntity(eventEntity ...*EventEntity) *EventEntity {",
-		"d2.CreatedAt.(d.Time)",
-		"d2.Payload.(e.Reader)",
-		"e2.CreatedAt = v",
-		"e2.Payload = v",
+		"d2.CreatedAt = e2.CreatedAt",
+		"d2.Payload = e2.Payload",
 	}, "生成方法局部名应避开 import 别名 d/e")
+	assertNotContains(t, got, "ToEntity", "生成产物不应包含 ToEntity 方法")
 	requireGoBuildSource(t, got)
 }
 
@@ -617,7 +618,7 @@ func TestGenerate_VersionedPackageImport(t *testing.T) {
 	assertContainsAll(t, got, []string{
 		`rand "math/rand/v2"`,
 		"Source rand.Source",
-		"d.Source.(rand.Source)",
+		"d.Source = e.Source",
 	}, "版本化路径应写入显式别名并被生成字段/转换方法引用")
 	if n := strings.Count(got, `"math/rand/v2"`); n != 1 {
 		t.Errorf("import 路径应只出现一次，实际 %d 次:\n%s", n, got)
@@ -948,7 +949,7 @@ func TestGenerate_InvalidColumnNames(t *testing.T) {
 	}
 }
 
-// TestGenerate_EmptyColumns 固化空 Columns 输入的行为：生成仅含空结构体与互转方法的合法文件。
+// TestGenerate_EmptyColumns 固化空 Columns 输入的行为：生成仅含空结构体与 ToDO 方法的合法文件。
 func TestGenerate_EmptyColumns(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "model")
 	input := Input{
@@ -971,8 +972,8 @@ func TestGenerate_EmptyColumns(t *testing.T) {
 		"type UserInfoEntity struct {",
 		"type UserInfoDO struct {",
 		"func (e *UserInfoEntity) ToDO(userInfoDO ...*UserInfoDO) *UserInfoDO {",
-		"func (d *UserInfoDO) ToEntity(userInfoEntity ...*UserInfoEntity) *UserInfoEntity {",
-	}, "空 Columns 应生成空结构体与互转方法")
+	}, "空 Columns 应生成空结构体与 ToDO 方法")
+	assertNotContains(t, got, "ToEntity", "空 Columns 也不应生成 ToEntity 方法")
 	// 产物必须是可解析的合法 Go 代码
 	if _, err := format.Source(content); err != nil {
 		t.Errorf("空 Columns 生成产物无法通过 gofmt: %v", err)
@@ -1174,8 +1175,8 @@ func TestGenerate_DuplicateFieldNames(t *testing.T) {
 }
 
 // TestGenerate_UnusableFieldNames 验证能通过 token.IsIdentifier 却无法编译或无法映射的字段名前置报错且不写出文件：
-// 与生成方法 ToDO/ToEntity 同名（列名 to_entity、to_d_o 转换而来或显式指定）会产生「字段与方法同名」编译错误；
-// 显式指定的空白标识符 _ 不是导出标识符，在 ToDO/ToEntity 中无法被引用。错误信息须含列名与改名提示。
+// 与生成方法 ToDO 同名（列名 to_d_o 转换而来或显式指定）会产生「字段与方法同名」编译错误；
+// 显式指定的空白标识符 _ 不是导出标识符，在 ToDO 中无法被引用。错误信息须含列名与改名提示。
 func TestGenerate_UnusableFieldNames(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -1183,7 +1184,6 @@ func TestGenerate_UnusableFieldNames(t *testing.T) {
 		fieldName string
 		wantErr   string
 	}{
-		{"列名转换为 ToEntity", "to_entity", "", "与生成方法同名"},
 		{"列名转换为 ToDO", "to_d_o", "", "与生成方法同名"},
 		{"显式指定 ToDO", "x", "ToDO", "与生成方法同名"},
 		{"显式指定空白标识符", "x", "_", "不是导出标识符"},
@@ -1210,6 +1210,31 @@ func TestGenerate_UnusableFieldNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGenerate_ToEntityFieldNameAllowed 锁定 ToEntity 不再是生成方法后，转换出 ToEntity 字段名的列
+// （如列名 to_entity）可以正常生成，不再报「与生成方法同名」。
+func TestGenerate_ToEntityFieldNameAllowed(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "model")
+	if err := Generate(Input{
+		OutputDir: dir,
+		Dialect:   DialectMysql,
+		TableName: "user_info",
+		Columns:   []*Column{{Name: "to_entity", Type: "text"}},
+	}); err != nil {
+		t.Fatalf("ToEntity 字段名不应再被拒绝，Generate() error = %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "user_info.go"))
+	if err != nil {
+		t.Fatalf("读取生成文件失败: %v", err)
+	}
+	got := string(content)
+	assertContainsAll(t, got, []string{
+		"ToEntity string",
+		"ToEntity any",
+		"d.ToEntity = e.ToEntity",
+	}, "ToEntity 字段应同时出现在 Entity 与 DO，并参与 ToDO 赋值")
+	requireGoBuildSource(t, got)
 }
 
 // TestGenerate_NilColumn 验证 Columns 含 nil 元素时返回带下标的错误（而非解引用 panic），且不创建输出目录。
@@ -1913,7 +1938,7 @@ func fuzzAssertGeneratedStruct(t *testing.T, file *ast.File, name string, column
 		if !token.IsExported(fieldName) {
 			t.Fatalf("%s field %q is not exported", name, fieldName)
 		}
-		if fieldName == "ToDO" || fieldName == "ToEntity" {
+		if fieldName == "ToDO" {
 			t.Fatalf("%s field %q conflicts with a generated method", name, fieldName)
 		}
 		if seen[fieldName] {

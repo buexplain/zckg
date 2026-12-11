@@ -23,8 +23,8 @@
 
 | 名称 | 类型/形态 | 作用 |
 |---|---|---|
-| `genKind` | `genEntType` / `genToDO` / `genDoType` / `genToEntity` | 四类生成声明；枚举顺序即标准顺序 |
-| `genText[genKind]` | 文本 | 四段生成声明的完整文本（含 Doc）；空串表示“不生成该声明” |
+| `genKind` | `genEntType` / `genToDO` / `genDoType` | 三类生成声明；枚举顺序即标准顺序 |
+| `genText[genKind]` | 文本 | 三段生成声明的完整文本（含 Doc）；空串表示“不生成该声明” |
 | `genSpecText[genKind]` | 文本 | 结构体的 Spec 形态（去掉 `type` 关键字），用于替换 `type (...)` 块内 Spec |
 | `slots` | 有序切片 | 原文件顶层声明按原顺序映射成的槽位；生成槽位只保留前置游离注释前缀 |
 | `seenGen` | `map[genKind]bool` | 已建立槽位的生成声明种类（重复出现时去重） |
@@ -47,16 +47,16 @@ type UserEntity struct{}       [生成槽位 genEntType]
 func (e *UserEntity) ToDO()    [生成槽位 genToDO]
 func (e *UserEntity) Extra()   [用户槽位]
 type UserDO struct{}           [生成槽位 genDoType]
-func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
+func (d *UserDO) ToEntity()    [用户槽位：DO 上的方法一律属用户代码]
 // EOF                         [tail]
 ```
 
 ## 3. 阶段 A：拆分生成代码
 
-`Generate` 先拼出四段文本，再交给 `splitGeneratedCode` 按“结构体名 / 方法名”解析拆出：
+`Generate` 先拼出三段文本，再交给 `splitGeneratedCode` 按“结构体名 / 方法名”解析拆出：
 
 - 结构体段 = 名为 `entityName`/`doName` 的 `type` 声明（含其 Doc 注释）；
-- 方法段 = 名为 `ToDO`/`ToEntity` 的函数声明（含其 Doc 注释）；
+- 方法段 = 名为 `ToDO` 的函数声明（含其 Doc 注释）；DO 段不携带方法，`methodName` 传空串；
 - 解析失败返回 `生成代码存在语法错误`。
 
 `structSpecText` 进一步把结构体文本转成块内 Spec 形态：按 AST 定位 `type` 关键字与类型名，删除 `type` 及其后的空白，保留 Doc。**不能用子串搜索**——Doc 注释或 tag 值里可能出现 `type <结构体名>` 字样，子串搜索会删错位置。
@@ -88,8 +88,8 @@ func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
 | 含用户类型 + 过期生成 Spec | `genCount == 0 && userCount > 0` | 块保留，只剔除过期 Spec（`renderTypeBlock`） |
 | **单 Spec 生成块/声明** | `len(Specs)==1 && 无用户 Spec && 无过期 Spec` | 独立声明原位替换；单 Spec **括号块**通常展开为独立声明（不保留括号块），**例外**见下 |
 | 混合 type 块 | 其余含生成 Spec 的块 | 块保留，生成 Spec 就地替换、过期/重复 Spec 剔除、用户 Spec 与游离注释保留 |
-| 生成方法 | 接收者为 Entity 且名 `ToDO`，或接收者为 DO 且名 `ToEntity` | `genText` 为空或该种类已出现 → 移除（注释进 `pending`）；否则生成槽位 |
-| 其他声明（用户方法、var/const、未知） | 默认 | 用户槽位，原样保留 |
+| 生成方法 | 接收者为 Entity 且名 `ToDO`（指针/值/括号接收者均算） | `genText` 为空或该种类已出现 → 移除（注释进 `pending`）；否则生成槽位 |
+| 其他声明（用户方法，含 DO 上的 `ToEntity`、var/const、未知） | 默认 | 用户槽位，原样保留 |
 
 **单 Spec 块的例外**：仅当块内**生成 Spec 区间之外没有其他注释**（无块级 Doc、无块内游离注释、无 `(`/`)` 同行注释）时才展开；存在这类注释则保留括号块，以免展开时丢失注释。
 
@@ -124,18 +124,18 @@ func (d *UserDO) ToEntity()    [生成槽位 genToEntity]
 
 ## 7. 阶段 E：缺失声明的落点与顺序
 
-配对关系：**Entity 结构体 ↔ `ToDO`**，**DO 结构体 ↔ `ToEntity`**。
+配对关系：**Entity 结构体 ↔ `ToDO`**。DO 结构体没有配对方法（生成器不再产出 `ToEntity`），缺失时按「无配对」处理。
 
 | 缺失声明 | 落点 |
 |---|---|
-| 结构体缺失、其方法存在 | 插在该方法**前** |
-| 方法缺失、其结构体存在 | 插在该结构体**后** |
-| 两个都缺或都无配对 | 追加到“最后一个承载生成声明的槽位”之后（没有任何生成声明时置于首个用户声明之前） |
+| Entity 结构体缺失、`ToDO` 存在 | 插在该方法**前** |
+| `ToDO` 缺失、Entity 结构体存在 | 插在该结构体**后** |
+| 两个都缺或都无配对（如 DO 结构体） | 追加到“最后一个承载生成声明的槽位”之后（没有任何生成声明时置于首个用户声明之前） |
 | 结构体在同一个 `type (...)` 块内 | 方法缺失补在**整个块之后**，不插入块内 |
 
-同一落点上可能同时有配对插入与无配对追加：合并后**按 `genKind` 标准顺序排序**（Entity 结构体 → ToDO → DO 结构体 → ToEntity），配对关系只决定插入位置、不决定同位置内的先后。因此当块内结构体把配对方法“钉”在块后、而更靠前的生成声明也缺失时，完整标准顺序不保证，但同一落点内插入的声明仍按标准顺序排列。
+同一落点上可能同时有配对插入与无配对追加：合并后**按 `genKind` 标准顺序排序**（Entity 结构体 → ToDO → DO 结构体），配对关系只决定插入位置、不决定同位置内的先后。因此当块内结构体把配对方法“钉”在块后、而更靠前的生成声明也缺失时，完整标准顺序不保证，但同一落点内插入的声明仍按标准顺序排列。
 
-示例（块内只有 DO，Entity、ToDO、ToEntity 均缺失）：
+示例（块内只有 DO，Entity 与 ToDO 均缺失）：
 
 ```text
 type (                 ← 块保留
@@ -144,7 +144,6 @@ type (                 ← 块保留
 
 type UserEntity ...    ← 同一落点，按标准顺序
 func (e *UserEntity) ToDO() ...
-func (d *UserDO) ToEntity() ...
 ```
 
 > 实现：`build_merge.go` `generatedInsertions`（`beforeMap`、`unpaired`、`base` 与排序段）；测试：`TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion`、`TestWriteOrReplaceStruct_MissingGenDeclsInMixedBlock`、`TestWriteOrReplaceStruct_MissingGenDeclsUnpairedFallback`、`TestWriteOrReplaceStruct_SharedInsertionOrder`。
@@ -167,7 +166,7 @@ fileHeader + pkgClause + "\n"
 ## 9. 失败与不变量
 
 - 存量文件解析失败、生成代码拆分失败、最终 gofmt 失败、临时文件/rename 失败：一律返回错误，**目标文件逐字节不变**（临时文件由 defer 清理）。
-- 生成声明按名字识别：同名的用户类型会被当作生成声明替换；同名的用户方法（值/指针接收者、含括号包裹的接收者）会被当作生成方法替换。
+- 生成声明按名字识别：同名的用户类型会被当作生成声明替换；同名的用户方法（值/指针接收者、含括号包裹的接收者）只要接收者是 Entity 且名为 `ToDO`，就会被当作生成方法替换。DO 上的方法一律是用户代码。
 - 生成声明的自身 Doc/尾注释丢弃；声明之间的游离注释、用户声明 Doc/尾注释、文件尾注释保留（重复/移除声明的游离注释顺延）。整块删除纯生成 `type (...)` 时，块级 Doc、`(`/`)` 同行注释与 Spec 之间的游离注释同样顺延，只丢生成 Spec 自身 Doc/尾注释。
 - 同一 `genKind` 最多一个槽位；同一落点的插入按标准顺序。
 - 所有 tag/注释净化、import 增删、落盘自校验规则不因合并而改变。

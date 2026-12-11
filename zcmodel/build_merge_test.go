@@ -74,7 +74,7 @@ var Extra = 1
 `
 	// 第二次生成：结构体字段变化（移除 Name，新增 Age）
 	entityCode := "type UserEntity struct {\n\tID   int64\n\tAge  int\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-	doCode := "type UserDO struct {\n\tID   any\n\tAge  any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	doCode := "type UserDO struct {\n\tID   any\n\tAge  any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 	// 用户代码与 import 保留
@@ -139,7 +139,7 @@ type (
 )
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertContainsAll(t, got, []string{"type (", "Status int", "Level  int", "// 用户自定义类型块"}, "用户类型块应完整保留")
 	if !regexp.MustCompile(`ID\s+int64`).MatchString(got) {
@@ -175,7 +175,7 @@ func (e *UserEntity) Hello() string {
 }
 `
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-	doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	doCode := "type UserDO struct {\n\tCreatedAt any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	// 缺失的 time 合并进原 import 块（单一 import 块，避免形成两个 import 块）
 	assertContains(t, got, "import (\n\t\"fmt\"\n\t\"time\"\n)", "缺失的 time import 应合并进原 import 块")
@@ -193,7 +193,7 @@ type UserEntity struct {
 }
 `
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-	doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	doCode := "type UserDO struct {\n\tCreatedAt any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	if strings.Count(got, `import "time"`) != 1 {
 		t.Errorf("已导入 time 时不应重复添加:\n%s", got)
@@ -240,7 +240,7 @@ type UserEntity struct {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-			doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+			doCode := "type UserDO struct {\n\tCreatedAt any\n}"
 			got := writeAndVerify(t, tt.orig, entityCode, doCode, simpleNeededImports("time"))
 			// 别名/空白导入不满足生成代码对默认包名的引用，必须补充标准导入（合并进同一 import 块）
 			assertContains(t, got, "\t\"time\"\n", "存量文件为"+tt.name+"时不应视为已导入，应补充标准导入 \"time\"")
@@ -271,7 +271,7 @@ type UserEntity struct {
 }
 `
 	entityCode := "type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-	doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	doCode := "type UserDO struct {\n\tCreatedAt any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, simpleNeededImports("time"))
 	assertContains(t, got, `time "time"`, "同名别名导入应保留")
 	assertNotContains(t, got, "\t\"time\"\n", "同名别名已满足默认包名，不应再追加默认导入")
@@ -286,7 +286,7 @@ type UserEntity struct {
 // 若不再被任何代码使用应被移除，仍被用户代码使用时则保留。每个产物真实 build。
 func TestWriteOrReplaceStruct_VersionedImportCustomSelector(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tSource r.Source\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-	doCode := "type UserDO struct {\n\tSource any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	doCode := "type UserDO struct {\n\tSource any\n}"
 	needed := []neededImport{{path: "math/rand/v2", local: "r"}}
 
 	tests := []struct {
@@ -383,7 +383,7 @@ func TestWriteOrReplaceStruct_PendingImportLocalConflict(t *testing.T) {
 // 每个成功产物均在独立临时 module 中真实 go build。
 func TestWriteOrReplaceStruct_VersionedImportLocalName(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tSource rand.Source\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-	doCode := "type UserDO struct {\n\tSource any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	doCode := "type UserDO struct {\n\tSource any\n}"
 	needed := []neededImport{{path: "math/rand/v2", local: "rand"}}
 	tests := []struct {
 		name          string
@@ -433,7 +433,7 @@ func TestWriteOrReplaceStruct_VersionedImportLocalName(t *testing.T) {
 // 自定义 selector 本地名时，新文件会显式写别名（t "time"），产物真实 go build 通过。
 func TestWriteOrReplaceStruct_CustomImportLocalName(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tCreatedAt t.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }"
-	doCode := "type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }"
+	doCode := "type UserDO struct {\n\tCreatedAt any\n}"
 	got := writeAndVerify(t, "", entityCode, doCode, []neededImport{{path: "time", local: "t"}})
 	assertContains(t, got, `t "time"`, "自定义 selector 本地名应写成显式别名")
 	requireGoBuildSource(t, got)
@@ -461,7 +461,7 @@ var _ = rand.Int
 		"UserEntity",
 		"type UserEntity struct {\n\tSource rand.Source\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }",
 		"UserDO",
-		"type UserDO struct {\n\tSource any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }",
+		"type UserDO struct {\n\tSource any\n}",
 		[]neededImport{{path: "math/rand/v2", local: "rand"}},
 	)
 	if err == nil {
@@ -502,7 +502,7 @@ var _ = time.Now
 		"UserEntity",
 		"type UserEntity struct {\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() { _ = e }",
 		"UserDO",
-		"type UserDO struct {\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() { _ = d }",
+		"type UserDO struct {\n\tCreatedAt any\n}",
 		simpleNeededImports("time"),
 	)
 	if err == nil {
@@ -578,7 +578,7 @@ func (d *UserDO) ToEntity() {}
 var Extra = 1
 `
 	entityCode := "type UserEntity struct {\n\tID   int64\n\tAge  int\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID  any\n\tAge any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID  any\n\tAge any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 	// 文件头（build tags + package 注释 + 原 package 行）逐字节保留，且不追加任何生成声明
@@ -625,7 +625,7 @@ func (d *UserDO) ToEntity() {}
 func MyFunc() {}
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 	// 混合 type 块中的用户类型（含注释）与用户函数保留
@@ -672,7 +672,7 @@ type UserDO struct {
 func (d *UserDO) ToEntity() {}
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 	// 值接收者 ToDO 被移除，仅保留生成的指针接收者版本
@@ -694,7 +694,7 @@ func (d *UserDO) ToEntity() {}
 // 必须由接收者识别逻辑保证产物可编译。
 func TestWriteOrReplaceStruct_RemoveParenthesizedValueReceiverToDO(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	for _, recv := range []string{"(UserEntity)", "((UserEntity))", "*(UserEntity)"} {
 		t.Run(recv, func(t *testing.T) {
 			orig := "package model\n\ntype UserEntity struct {\n\tID int\n}\n\nfunc (e " + recv + ") ToDO() int {\n\treturn e.ID\n}\n\ntype UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}\n"
@@ -812,7 +812,7 @@ func (d UserDO) Tag() string {
 func FreeFunc() {}
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 	// 值接收者自定义方法与无接收者函数均保留
@@ -872,7 +872,7 @@ type UserDO struct {
 func (d *UserDO) ToEntity() {}
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 	// 游离注释与用户类型均保留
@@ -890,7 +890,8 @@ func (d *UserDO) ToEntity() {}
 
 // TestWriteOrReplaceStruct_KeepDeclLevelComments 验证再生成保留不附着于任何声明 Doc 的用户注释：
 // 声明之间的游离注释、//go:generate 指令、位于声明 End() 之后的行尾注释（var/type/func 及 package 行）、
-// 文件尾注释，以及位于被移除生成代码（类型与方法）之前的游离注释（顺延给下一个保留声明）均不得丢失，行尾注释仍在原行；
+// 文件尾注释，以及位于被移除生成代码之前的游离注释（顺延给下一个保留声明）均不得丢失，行尾注释仍在原行；
+// 存量文件里遗留的 DO.ToEntity 属用户代码，其前置游离注释同样保留；
 // 被移除生成声明自身的 Doc 注释随之丢弃。产物须通过单文件类型检查，且再生成幂等（二次生成逐字节相同）。
 func TestWriteOrReplaceStruct_KeepDeclLevelComments(t *testing.T) {
 	orig := `package model // PKG-TRAILING
@@ -920,19 +921,19 @@ type UserDO struct {
 	ID any
 }
 
-// FREE-BEFORE-METHOD: 位于生成方法之前的游离注释
+// FREE-BEFORE-METHOD: 位于用户方法（存量 DO.ToEntity）之前的游离注释
 
 func (d *UserDO) ToEntity() {}
 
 // EOF: 文件尾注释
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 	assertContainsAll(t, got, []string{
 		"// FREE-BEFORE-ENTITY: 位于生成代码之前的游离注释",
-		"// FREE-BEFORE-METHOD: 位于生成方法之前的游离注释",
+		"// FREE-BEFORE-METHOD: 位于用户方法（存量 DO.ToEntity）之前的游离注释",
 		"// FREE: 游离注释",
 	}, "声明级游离注释应保留")
 	for _, re := range []*regexp.Regexp{
@@ -963,7 +964,7 @@ func (d *UserDO) ToEntity() {}
 // 用户声明与行尾注释保留，产物通过单文件类型检查。
 func TestWriteOrReplaceStruct_SemicolonSeparatedDecls(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tID int64\n\tCreatedAt time.Time\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n\tCreatedAt any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n\tCreatedAt any\n}"
 	cases := []struct{ name, orig string }{
 		{"package 与声明同行", "package model; var X = 1\n"},
 		{"用户声明同行", "package model\n\ntype A struct{}; var X = 1\n"},
@@ -996,7 +997,9 @@ func TestWriteOrReplaceStruct_SemicolonSeparatedDecls(t *testing.T) {
 // 保留其他 spec；与其他 spec 同行时只剔除该 spec（连同其后的分号，否则残留空 spec 导致语法错误）；
 // 用户代码仍引用该包时保留。每个场景的产物都须通过单文件类型检查（排除 imported and not used）。
 func TestWriteOrReplaceStruct_RemoveUnusedImports(t *testing.T) {
-	// oldGenerated 为旧生成代码：Entity 含 time.Time 字段，ToEntity 中对 time.Time 做类型断言
+	// oldGenerated 为旧生成代码：Entity 含 time.Time 字段（旧生成代码对 time 的唯一引用）。
+	// 生成器不再产出 ToEntity，存量文件里的 ToEntity 属用户代码，会让其引用的包被视为「仍在使用」，
+	// 因此本用例的旧生成代码刻意不含 ToEntity，才能观察「旧生成代码独占的 import 被移除」。
 	const oldGenerated = `type UserEntity struct {
 	ID        int64
 	CreatedAt time.Time
@@ -1008,15 +1011,10 @@ type UserDO struct {
 	ID        any
 	CreatedAt any
 }
-
-func (d *UserDO) ToEntity() {
-	if _, ok := d.CreatedAt.(time.Time); ok {
-	}
-}
 `
 	// 新生成代码已不含时间列，也不再需要任何 import
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	tests := []struct {
 		name        string
 		orig        string
@@ -1212,7 +1210,7 @@ type ( // OPEN_PAREN
 var After = 1
 `
 		entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() *UserDO { return nil }"
-		doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() *UserEntity { return nil }"
+		doCode := "type UserDO struct {\n\tID any\n}"
 		got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 		assertNotContains(t, got, "type (", "纯重复生成 type 块应整块移除")
@@ -1283,7 +1281,7 @@ var After = 1
 // 存量 Entity/DO 带类型参数时返回明确错误，原文件逐字节不变，且不产生临时文件。
 func TestWriteOrReplaceStruct_RejectGenericGeneratedSkeleton(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() *UserDO { return nil }"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() *UserEntity { return nil }"
+	doCode := "type UserDO struct {\n\tID any\n}"
 
 	cases := []struct {
 		name     string
@@ -1427,7 +1425,7 @@ func (d *UserDO) ToEntity() {}
 var Extra = 1
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 
 	// 顺序必须与原文件一致：Entity 结构体 < Between < ToDO < DO 结构体 < ToEntity < Extra
@@ -1442,15 +1440,17 @@ var Extra = 1
 	assertContains(t, got, "return e.ID", "用户方法体应完整保留")
 }
 
-// TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion 锁定缺失生成声明「紧跟配对声明」的落点：
-// Entity 结构体↔ToDO、DO 结构体↔ToEntity 互为配对，结构体缺失补在其方法之前、方法缺失补在其结构体之后。
+// TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion 锁定缺失生成声明的落点：
+// Entity 结构体↔ToDO 互为配对，结构体缺失补在其方法之前、方法缺失补在其结构体之后；
+// DO 结构体没有配对方法（生成器不再产出 ToEntity），缺失时追加到最后一个生成声明之后。
 func TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	cases := []struct {
-		name  string
-		orig  string
-		order []string
+		name             string
+		orig             string
+		order            []string
+		keepUserToEntity bool
 	}{
 		{
 			name: "Entity 结构体缺失补在其 ToDO 方法前",
@@ -1459,13 +1459,15 @@ func TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion(t *testing.T) {
 				"type UserEntity struct {",
 				"func (e *UserEntity) ToDO()",
 				"type UserDO struct {",
-				"func (d *UserDO) ToEntity()",
 				"var Extra = 1",
 			},
 		},
 		{
-			name: "DO 结构体缺失补在其 ToEntity 方法前",
-			orig: "package model\n\ntype UserEntity struct {\n\tID int\n}\n\nfunc (e *UserEntity) ToDO() {}\n\nfunc (d *UserDO) ToEntity() {}\n",
+			// DO 结构体无配对方法：追加到最后一个生成声明（ToDO）之后，
+			// 仍位于存量文件里作为用户代码保留的 ToEntity 方法之前。
+			name:             "DO 结构体缺失追加到最后一个生成声明之后",
+			orig:             "package model\n\ntype UserEntity struct {\n\tID int\n}\n\nfunc (e *UserEntity) ToDO() {}\n\nfunc (d *UserDO) ToEntity() {}\n",
+			keepUserToEntity: true,
 			order: []string{
 				"type UserEntity struct {",
 				"func (e *UserEntity) ToDO()",
@@ -1474,13 +1476,12 @@ func TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion(t *testing.T) {
 			},
 		},
 		{
-			name: "ToEntity 方法缺失补在其 DO 结构体后",
-			orig: "package model\n\ntype UserEntity struct {\n\tID int\n}\n\nfunc (e *UserEntity) ToDO() {}\n\ntype UserDO struct {\n\tID any\n}\n",
+			name: "ToDO 方法缺失补在其 Entity 结构体后",
+			orig: "package model\n\ntype UserEntity struct {\n\tID int\n}\n\ntype UserDO struct {\n\tID any\n}\n",
 			order: []string{
 				"type UserEntity struct {",
 				"func (e *UserEntity) ToDO()",
 				"type UserDO struct {",
-				"func (d *UserDO) ToEntity()",
 			},
 		},
 	}
@@ -1488,6 +1489,14 @@ func TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := writeAndVerify(t, tc.orig, entityCode, doCode, nil)
 			assertDeclOrder(t, got, tc.order, tc.name)
+			// 生成器绝不产出 ToEntity：只有存量文件里作为用户代码保留的那份会出现
+			if tc.keepUserToEntity {
+				if n := strings.Count(got, "func (d *UserDO) ToEntity()"); n != 1 {
+					t.Errorf("用户 ToEntity 方法应原位保留且只有一份，实际 %d 份:\n%s", n, got)
+				}
+			} else {
+				assertNotContains(t, got, "ToEntity", "生成器不应产出 ToEntity 方法")
+			}
 			typeCheckSingleFile(t, got)
 		})
 	}
@@ -1495,7 +1504,7 @@ func TestWriteOrReplaceStruct_MissingGenDeclsPairedInsertion(t *testing.T) {
 
 // TestWriteOrReplaceStruct_MissingGenDeclsInMixedBlock 锁定混合 type 块的配对落点例外：
 // 槽位是整个 type 块，结构体缺失补在块前、方法缺失补在块后，不插入块内；
-// 因此两个方法都落在块之后，标准顺序只在独立声明之间保证。
+// 因此缺失的 ToDO 方法落在块之后，标准顺序只在独立声明之间保证。
 func TestWriteOrReplaceStruct_MissingGenDeclsInMixedBlock(t *testing.T) {
 	orig := `package model
 
@@ -1509,29 +1518,28 @@ type (
 )
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertContains(t, got, "type (", "混合 type 块形态应保留")
 	assertDeclOrder(t, got, []string{
 		"UserEntity struct {",
 		"UserDO struct {",
 		"func (e *UserEntity) ToDO()",
-		"func (d *UserDO) ToEntity()",
 	}, "混合 type 块内缺失方法按块边界落入块后")
+	assertNotContains(t, got, "ToEntity", "生成器不应产出 ToEntity 方法")
 	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_MissingGenDeclsUnpairedFallback 锁定无配对时的落点：
-// 生成声明追加到原文件最后一个生成声明之后；原文件没有任何生成声明时，按标准顺序
-// （Entity 结构体 → ToDO → DO 结构体 → ToEntity）置于首个用户声明之前。
+// 无配对声明（DO 结构体）追加到原文件最后一个生成声明之后；原文件没有任何生成声明时，
+// 按标准顺序（Entity 结构体 → ToDO → DO 结构体）置于首个用户声明之前。
 func TestWriteOrReplaceStruct_MissingGenDeclsUnpairedFallback(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	want := []string{
 		"type UserEntity struct {",
 		"func (e *UserEntity) ToDO()",
 		"type UserDO struct {",
-		"func (d *UserDO) ToEntity()",
 		"var Extra = 1",
 	}
 	for _, tc := range []struct{ name, orig string }{
@@ -1548,9 +1556,9 @@ func TestWriteOrReplaceStruct_MissingGenDeclsUnpairedFallback(t *testing.T) {
 	}
 }
 
-// TestWriteOrReplaceStruct_SharedInsertionOrder 锁定配对插入与无配对追加落在同一位置时的顺序：
-// 块内只有 DO，而 Entity 结构体、ToDO 与 ToEntity 均缺失时，三个声明都补在块后，
-// 仍按标准顺序（Entity 结构体 → ToDO → ToEntity）输出，而不是按配对/无配对的发现顺序。
+// TestWriteOrReplaceStruct_SharedInsertionOrder 锁定同一落点上多个缺失生成声明的顺序：
+// 块内只有 DO，而 Entity 结构体与 ToDO 均缺失时，两个声明都作为无配对项补在块后，
+// 仍按标准顺序（Entity 结构体 → ToDO）输出，而不是按发现顺序。
 func TestWriteOrReplaceStruct_SharedInsertionOrder(t *testing.T) {
 	orig := `package model
 
@@ -1561,19 +1569,20 @@ type (
 )
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertDeclOrder(t, got, []string{
 		"UserDO struct {",
 		"type UserEntity struct {",
 		"func (e *UserEntity) ToDO()",
-		"func (d *UserDO) ToEntity()",
-	}, "同一落点上的配对插入与无配对追加应按标准顺序排列")
+	}, "同一落点上的多个无配对追加应按标准顺序排列")
+	assertNotContains(t, got, "ToEntity", "生成器不应产出 ToEntity 方法")
 	typeCheckSingleFile(t, got)
 }
 
 // TestWriteOrReplaceStruct_SingleSpecTypeBlockNormalized 锁定仅含一个生成 Spec 的 type 括号块
-// 以独立声明形态输出（不保留括号块），与首次生成的形态一致。
+// 以独立声明形态输出（不保留括号块），与首次生成的形态一致；
+// 存量文件里的 DO.ToEntity 属用户代码，展开块不得改变它的内容与位置。
 func TestWriteOrReplaceStruct_SingleSpecTypeBlockNormalized(t *testing.T) {
 	orig := `package model
 
@@ -1592,7 +1601,7 @@ type UserDO struct {
 func (d *UserDO) ToEntity() {}
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertNotContains(t, got, "type (", "单 spec 生成类型应展开为独立声明、不保留括号块")
 	assertDeclOrder(t, got, []string{
@@ -1601,6 +1610,9 @@ func (d *UserDO) ToEntity() {}
 		"type UserDO struct {",
 		"func (d *UserDO) ToEntity()",
 	}, "单 spec 括号块展开后的声明顺序")
+	if n := strings.Count(got, "func (d *UserDO) ToEntity()"); n != 1 {
+		t.Errorf("用户 ToEntity 方法应原位保留且只有一份，实际 %d 份:\n%s", n, got)
+	}
 	typeCheckSingleFile(t, got)
 }
 
@@ -1627,7 +1639,7 @@ type UserDO struct {
 func (d *UserDO) ToEntity() {}
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertContainsAll(t, got, []string{
 		"// block doc",
@@ -1663,7 +1675,7 @@ type UserDO struct {
 func (d *UserDO) ToEntity() {}
 `
 	entityCode := "// new generated doc\ntype UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertContains(t, got, "type (", "含游离注释的单 Spec 块应保留括号块")
 	assertContains(t, got, "// free floating comment", "游离注释应保留")
@@ -1694,7 +1706,7 @@ type UserDO struct {
 func (d *UserDO) ToEntity() {}
 `
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertContains(t, got, "// lead free comment", "块前游离注释应保留")
 	assertNotContains(t, got, "type (", "没有块内注释时应展开为独立声明")
@@ -1707,7 +1719,7 @@ func (d *UserDO) ToEntity() {}
 // 展开为独立声明会丢失这些注释，与「注释随声明原位保留」的契约冲突。
 func TestWriteOrReplaceStruct_SingleSpecTypeBlockTrailingComment(t *testing.T) {
 	entityCode := "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	cases := []struct{ name, orig, comment string }{
 		{"左括号同行注释", "package model\n\ntype ( // AFTER-LPAREN\n\tUserEntity struct {\n\t\tID int\n\t}\n)\n", "// AFTER-LPAREN"},
 		{"右括号行尾注释", "package model\n\ntype (\n\tUserEntity struct {\n\t\tID int\n\t}\n) // AFTER-RPAREN\n", "// AFTER-RPAREN"},
@@ -1737,7 +1749,7 @@ type (
 )
 `
 	entityCode := "// UserEntity 说明：type UserEntity 只是注释里的字样\ntype UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertContains(t, got, "type UserEntity 只是注释里的字样", "Doc 注释中的同名字样应原样保留")
 	assertContains(t, got, "type (", "混合 type 块形态应保留")
@@ -1745,7 +1757,9 @@ type (
 }
 
 // TestWriteOrReplaceStruct_EmptyGeneratedSegmentRemovesSlot 锁定生成代码不含某声明（该段为空）时，
-// 原文件中对应的旧槽位被移除，其余声明照常原位替换。
+// 原文件中对应的旧槽位被移除，其余声明照常原位替换；
+// 同时锁定存量文件里遗留的 DO.ToEntity 属用户代码：既不因 doCode 不含方法而被移除，
+// 也不被生成器改写，仍原位原样保留。
 func TestWriteOrReplaceStruct_EmptyGeneratedSegmentRemovesSlot(t *testing.T) {
 	orig := `package model
 
@@ -1761,12 +1775,17 @@ type UserDO struct {
 
 func (d *UserDO) ToEntity() {}
 `
-	// 生成代码只含结构体、不含互转方法
+	// 生成代码只含结构体、不含 ToDO 方法
 	entityCode := "type UserEntity struct {\n\tID int64\n}"
 	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertNotContains(t, got, "func (e *UserEntity) ToDO()", "生成段为空时旧 ToDO 槽位应被移除")
-	assertNotContains(t, got, "func (d *UserDO) ToEntity()", "生成段为空时旧 ToEntity 槽位应被移除")
+	assertContains(t, got, "func (d *UserDO) ToEntity() {}", "存量 DO.ToEntity 属用户代码，应原位原样保留")
+	assertDeclOrder(t, got, []string{
+		"type UserEntity struct {",
+		"type UserDO struct {",
+		"func (d *UserDO) ToEntity()",
+	}, "用户 ToEntity 方法应保留在 DO 结构体之后的原位置")
 	assertContains(t, got, "type UserEntity struct {", "结构体照常原位替换")
 	assertContains(t, got, "int64", "新结构体内容应生效")
 	typeCheckSingleFile(t, got)
@@ -1798,7 +1817,7 @@ type UserDO struct {
 func (d *UserDO) ToEntity() {}
 `
 	entityCode := "// UserEntity 新表注释\n//\n// 索引:\n//   - PRIMARY KEY (id)\ntype UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	doCode := "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	doCode := "type UserDO struct {\n\tID any\n}"
 	got := writeAndVerify(t, orig, entityCode, doCode, nil)
 	assertContainsAll(t, got, []string{
 		"// UserEntity 新表注释",
@@ -1872,7 +1891,7 @@ func TestWriteOrReplaceStruct_GeneratedCodeImportAfterDecl(t *testing.T) {
 	}
 
 	entityCode := "type UserEntity struct {\n\tID int64\n}"
-	doCode := "import \"os\"\n\ntype UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() *UserEntity { return nil }"
+	doCode := "import \"os\"\n\ntype UserDO struct {\n\tID any\n}"
 
 	err := writeOrReplaceStruct(filePath, "UserEntity", entityCode, "UserDO", doCode, nil)
 	if err == nil {
@@ -1903,23 +1922,30 @@ func TestWriteOrReplaceStruct_GeneratedCodeImportAfterDecl(t *testing.T) {
 
 // TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls 验证骨架保持式合并在
 // 生成声明缺失/重复时的槽位处理：生成代码不含 DO 时，原文件中独立声明的 DO 结构体、
-// 仅含生成类型的括号块、与用户类型混排的括号块内的生成 Spec，均连同其 ToEntity 方法一并移除；
+// 仅含生成类型的括号块、与用户类型混排的括号块内的生成 Spec 均被移除；
 // 同类生成声明重复出现时只保留首个槽位。
+// 存量文件里遗留的 DO.ToEntity 属用户代码，doCode 为空也不会被移除（与生成声明的移除语义互为对照）。
 func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
-	// 只传 Entity 结构体（不含任何方法与 DO）：原文件中的全部 DO 槽位与其方法都应被移除
+	// 只传 Entity 结构体（不含任何方法与 DO）：原文件中的全部 DO 生成槽位都应被移除
 	const entityOnly = "type UserEntity struct {\n\tID int64\n}"
 	// 完整生成代码：供块内/跨槽位重复生成 Spec 的去重用例使用
 	const entityCode = "type UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() {}"
-	const doCode = "type UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() {}"
+	const doCode = "type UserDO struct {\n\tID any\n}"
 
 	t.Run("drop_single_decl", func(t *testing.T) {
 		orig := "package model\n\ntype UserEntity struct {\n\tID int64\n}\n\nfunc (e *UserEntity) ToDO() UserDO {\n\treturn UserDO{}\n}\n\ntype UserDO struct {\n\tID any\n}\n\nfunc (d *UserDO) ToEntity() UserEntity {\n\treturn UserEntity{}\n}\n"
 		got := writeAndVerify(t, orig, entityOnly, "", nil)
 		assertNotContains(t, got, "type UserDO struct", "doCode 为空应移除 DO 结构体声明")
-		assertNotContains(t, got, "func (d *UserDO) ToEntity()", "doCode 为空应移除 ToEntity 方法")
+		assertContains(t, got, "func (d *UserDO) ToEntity() UserEntity {", "doCode 为空也不应移除用户手写的 ToEntity 方法")
+		assertContains(t, got, "return UserEntity{}", "用户 ToEntity 方法体应完整保留")
 		assertNotContains(t, got, "func (e *UserEntity) ToDO()", "entityCode 不含方法应移除旧 ToDO 方法")
 		assertContains(t, got, "type UserEntity struct", "Entity 结构体应保留")
-		typeCheckSingleFile(t, got)
+		// 保留的用户 ToEntity 仍以 *UserDO 为接收者，而 DO 结构体已被生成器按「doCode 为空」移除，
+		// 产物因此不再可编译——这是调用方主动放弃生成 DO 的必然结果，故此处只校验语法可解析。
+		fset := token.NewFileSet()
+		if _, err := parser.ParseFile(fset, "", got, parser.AllErrors); err != nil {
+			t.Fatalf("产物解析失败: %v\n%s", err, got)
+		}
 	})
 
 	t.Run("drop_only_generated_block", func(t *testing.T) {
@@ -1995,8 +2021,8 @@ func TestWriteOrReplaceStruct_DropAndDedupeGeneratedDecls(t *testing.T) {
 
 // fuzzExistingSource 按 layoutIdx/variant 位组合构造语法合法的既有 Go 源码：
 // layoutIdx 控制 build tag、用户声明（const/var/func/type/方法/type 块）与 //go:generate；
-// variant bit0 构造旧生成声明（Entity 带 time.Time），bit1 用别名 t "time" 引用，
-// bit2 追加 _ "embed" 与 . "strings" import。
+// variant bit0 构造旧生成声明（Entity 带 time.Time）与存量遗留的 DO.ToEntity 用户方法，
+// bit1 用别名 t "time" 引用，bit2 追加 _ "embed" 与 . "strings" import。
 func fuzzExistingSource(layoutIdx, variant uint8) string {
 	var b strings.Builder
 	if layoutIdx&1 != 0 {
@@ -2072,7 +2098,7 @@ func fuzzNewGeneratedCode(variant uint8) (entityCode, doCode string, neededImpor
 	if withTime {
 		db.WriteString("\tCreatedAt any\n")
 	}
-	db.WriteString("}\n\nfunc (d *UserDO) ToEntity() { _ = d }")
+	db.WriteString("}")
 	if withTime {
 		neededImports = simpleNeededImports("time")
 	}
@@ -2082,7 +2108,8 @@ func fuzzNewGeneratedCode(variant uint8) (entityCode, doCode string, neededImpor
 // FuzzWriteOrReplaceStruct 校验增量 AST 合并：
 // 输入为既有 Go 源码（raw 或按位组合的合法骨架）、生成代码变体（time 字段/值接收者）
 // 与 import 形态（默认/别名/blank/dot）。成功产物必须可解析且 gofmt 稳定；
-// 用户顶层声明文本、顺序与游离注释保留；Entity/DO/ToDO/ToEntity 各恰一份；
+// 用户顶层声明文本、顺序与游离注释保留（存量 DO.ToEntity 属用户声明，同样计入）；
+// Entity/DO/ToDO 三种生成声明各恰一份（ToEntity 不再是生成声明，生成器绝不产出）；
 // 生成代码需要的 import 存在且不重复，旧生成代码独占的 import 被移除，blank/dot 不被误删；
 // 连续两次生成字节一致。失败（既有文件语法错误）时原文件逐字节不变且无临时文件。
 // 普通 go test 只运行种子；探索命令：
@@ -2202,9 +2229,9 @@ func (u UserType) String() string { return fmt.Sprint(u.X) }
 			t.Fatalf("merged file is not gofmt-stable")
 		}
 
-		entity, do, toDO, toEntity := fuzzGeneratedDeclCounts(file)
-		if entity != 1 || do != 1 || toDO != 1 || toEntity != 1 {
-			t.Fatalf("generated declaration counts = entity:%d do:%d ToDO:%d ToEntity:%d, want 1 each\n%s", entity, do, toDO, toEntity, content)
+		entity, do, toDO := fuzzGeneratedDeclCounts(file)
+		if entity != 1 || do != 1 || toDO != 1 {
+			t.Fatalf("generated declaration counts = entity:%d do:%d ToDO:%d, want 1 each\n%s", entity, do, toDO, content)
 		}
 		if strings.Contains(initial, "//go:generate") && !strings.Contains(string(content), "//go:generate echo user") {
 			t.Fatalf("//go:generate directive was not preserved\n%s", content)
@@ -2326,7 +2353,8 @@ type fuzzDeclText struct {
 }
 
 // fuzzUserDeclTexts 提取非生成顶层声明的规范打印文本：类型（含块内 TypeSpec）、var/const、
-// 函数与方法；生成声明（Entity/DO 与 ToDO/ToEntity）排除。返回顺序即源码顺序。
+// 函数与方法；生成声明（Entity/DO 结构体与 Entity 上的 ToDO）排除。返回顺序即源码顺序。
+// DO 上的任何方法（含存量遗留的 ToEntity）属用户声明，必须计入本函数的顺序与文本断言。
 // 使用 go/printer 规范打印而非原始源码片段：go/format 会按块内最长名称重新对齐，
 // 原始空白不应成为断言目标；声明内容、顺序与注释由本函数和 fuzzFreeComments 共同锁死。
 func fuzzUserDeclTexts(t *testing.T, file *ast.File, entityName, doName string) []fuzzDeclText {
@@ -2365,7 +2393,7 @@ func fuzzUserDeclTexts(t *testing.T, file *ast.File, entityName, doName string) 
 			valueCount[d.Tok.String()]++
 			out = append(out, fuzzDeclText{key: key, text: fuzzNodeString(t, d)})
 		case *ast.FuncDecl:
-			if fuzzIsGeneratedMethod(d, entityName, doName) {
+			if fuzzIsGeneratedMethod(d, entityName) {
 				continue
 			}
 			name := d.Name.Name
@@ -2446,7 +2474,7 @@ func fuzzGeneratedSpans(t *testing.T, fset *token.FileSet, file *ast.File, entit
 				spans = append(spans, fuzzSpan{from: off(from), to: off(to)})
 			}
 		case *ast.FuncDecl:
-			if !fuzzIsGeneratedMethod(d, entityName, doName) {
+			if !fuzzIsGeneratedMethod(d, entityName) {
 				continue
 			}
 			from := d.Pos()
@@ -2459,13 +2487,15 @@ func fuzzGeneratedSpans(t *testing.T, fset *token.FileSet, file *ast.File, entit
 	return spans
 }
 
-func fuzzIsGeneratedMethod(decl *ast.FuncDecl, entityName, doName string) bool {
-	receiver := fuzzReceiverTypeName(decl)
-	return (receiver == entityName && decl.Name.Name == "ToDO") ||
-		(receiver == doName && decl.Name.Name == "ToEntity")
+// fuzzIsGeneratedMethod 判定方法是否为生成声明：只有 Entity 上的 ToDO 是生成方法；
+// DO 上的任何方法（含存量遗留的 ToEntity）一律属用户声明，其 Doc 注释也应计入保留断言。
+func fuzzIsGeneratedMethod(decl *ast.FuncDecl, entityName string) bool {
+	return fuzzReceiverTypeName(decl) == entityName && decl.Name.Name == "ToDO"
 }
 
-func fuzzGeneratedDeclCounts(file *ast.File) (entity, do, toDO, toEntity int) {
+// fuzzGeneratedDeclCounts 统计三种生成声明（Entity 结构体、DO 结构体、Entity 上的 ToDO）的份数。
+// ToEntity 已不再是生成声明，不在此列：它属用户代码，可能出现 0 份或多份。
+func fuzzGeneratedDeclCounts(file *ast.File) (entity, do, toDO int) {
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.GenDecl:
@@ -2482,20 +2512,12 @@ func fuzzGeneratedDeclCounts(file *ast.File) (entity, do, toDO, toEntity int) {
 				}
 			}
 		case *ast.FuncDecl:
-			if d.Recv == nil {
-				continue
-			}
-			receiver := fuzzReceiverTypeName(d)
-			if (receiver == "UserEntity" && d.Name.Name == "ToDO") || (receiver == "UserDO" && d.Name.Name == "ToEntity") {
-				if d.Name.Name == "ToDO" {
-					toDO++
-				} else {
-					toEntity++
-				}
+			if fuzzReceiverTypeName(d) == "UserEntity" && d.Name.Name == "ToDO" {
+				toDO++
 			}
 		}
 	}
-	return entity, do, toDO, toEntity
+	return entity, do, toDO
 }
 
 func fuzzReceiverTypeName(decl *ast.FuncDecl) string {
@@ -2523,17 +2545,18 @@ func fuzzReceiverTypeName(decl *ast.FuncDecl) string {
 	}
 }
 
-// TestGeneratedInsertions 验证缺失生成声明的落点计算：结构体补在配对方法前、方法补在配对结构体后；
-// 无配对声明追加到最后一个生成槽位之后（无生成槽位时置于首个用户槽位前，落点 i == len(slots) 表示末尾）；
-// 同一落点按 genKind 标准顺序排序（配对项与无配对项同落点时也必须排序）；
-// 已存在（carrierIdx 命中）或无生成文本的声明不插入；混合 type 块槽位（isGen=false 但 hasGen=true）
-// 同样作为无配对声明的落点基准。
+// TestGeneratedInsertions 验证缺失生成声明的落点计算：
+// Entity 结构体↔ToDO 互为配对，结构体缺失补在其方法之前、方法缺失补在其结构体之后；
+// DO 结构体没有配对方法（生成器不再产出 ToEntity），属无配对声明，
+// 追加到最后一个生成槽位之后（无生成槽位时置于首个用户槽位前，落点 i == len(slots) 表示末尾）；
+// 同一落点按 genKind 标准顺序排序（配对插入与无配对追加同落点时也必须排序）；
+// 已存在（carrierIdx 命中）或无生成文本的声明不插入；
+// 混合 type 块槽位（isGen=false 但 hasGen=true）同样作为无配对声明的落点基准。
 func TestGeneratedInsertions(t *testing.T) {
 	allGenText := map[genKind]string{
-		genEntType:  "type UserEntity struct{}",
-		genToDO:     "func (e *UserEntity) ToDO() UserDO { return UserDO{} }",
-		genDoType:   "type UserDO struct{}",
-		genToEntity: "func (d *UserDO) ToEntity() *UserEntity { return nil }",
+		genEntType: "type UserEntity struct{}",
+		genToDO:    "func (e *UserEntity) ToDO() UserDO { return UserDO{} }",
+		genDoType:  "type UserDO struct{}",
 	}
 	tests := []struct {
 		name       string
@@ -2548,14 +2571,13 @@ func TestGeneratedInsertions(t *testing.T) {
 				{isGen: true, hasGen: true, kind: genEntType},
 				{isGen: true, hasGen: true, kind: genToDO},
 				{isGen: true, hasGen: true, kind: genDoType},
-				{isGen: true, hasGen: true, kind: genToEntity},
 			},
-			carrierIdx: map[genKind]int{genEntType: 0, genToDO: 1, genDoType: 2, genToEntity: 3},
+			carrierIdx: map[genKind]int{genEntType: 0, genToDO: 1, genDoType: 2},
 			genText:    allGenText,
 			want:       map[int][]genKind{},
 		},
 		{
-			name: "Entity 缺失补在 ToDO 前",
+			name: "Entity 缺失补在 ToDO 前，无配对的 DO 追加到最后一个生成槽位之后",
 			slots: []skeletonSlot{
 				{isGen: true, hasGen: true, kind: genToDO},
 				{text: "const User = 1"},
@@ -2564,11 +2586,12 @@ func TestGeneratedInsertions(t *testing.T) {
 			genText:    allGenText,
 			want: map[int][]genKind{
 				0: {genEntType},
-				1: {genDoType, genToEntity},
+				1: {genDoType},
 			},
 		},
 		{
-			name: "ToDO 缺失补在 Entity 后",
+			// 配对插入（ToDO 补在 Entity 后）与无配对追加（DO）落在同一落点，必须按 genKind 升序
+			name: "ToDO 缺失补在 Entity 后，与无配对的 DO 同落点时按 genKind 排序",
 			slots: []skeletonSlot{
 				{isGen: true, hasGen: true, kind: genEntType},
 				{text: "const User = 1"},
@@ -2576,25 +2599,12 @@ func TestGeneratedInsertions(t *testing.T) {
 			carrierIdx: map[genKind]int{genEntType: 0},
 			genText:    allGenText,
 			want: map[int][]genKind{
-				1: {genToDO, genDoType, genToEntity},
+				1: {genToDO, genDoType},
 			},
 		},
 		{
-			name: "DO 缺失补在 ToEntity 前且无配对项落到末尾",
-			slots: []skeletonSlot{
-				{text: "const A = 1"},
-				{text: "const B = 2"},
-				{isGen: true, hasGen: true, kind: genToEntity},
-			},
-			carrierIdx: map[genKind]int{genToEntity: 2},
-			genText:    allGenText,
-			want: map[int][]genKind{
-				2: {genDoType},
-				3: {genEntType, genToDO},
-			},
-		},
-		{
-			name: "ToEntity 缺失与无配对项同落点时按 genKind 排序",
+			// DO 槽位存在但 Entity/ToDO 均缺失：两者互不配对，作为无配对项追加到末尾
+			name: "无配对声明追加到最后一个生成槽位之后（落点 i == len(slots) 表示末尾）",
 			slots: []skeletonSlot{
 				{text: "const A = 1"},
 				{isGen: true, hasGen: true, kind: genDoType},
@@ -2602,7 +2612,21 @@ func TestGeneratedInsertions(t *testing.T) {
 			carrierIdx: map[genKind]int{genDoType: 1},
 			genText:    allGenText,
 			want: map[int][]genKind{
-				2: {genEntType, genToDO, genToEntity},
+				2: {genEntType, genToDO},
+			},
+		},
+		{
+			// 混合 type 块槽位（hasGen=true、isGen=false）承载生成类型但不在 carrierIdx 中：
+			// 三个生成声明全部缺失时都作为无配对项追加到块后，同落点按 Entity → ToDO → DO 排序
+			name: "混合 type 块槽位同样作为落点基准，三个声明同落点时按 genKind 排序",
+			slots: []skeletonSlot{
+				{hasGen: true, text: "type (\n\tCustom struct{}\n)"},
+				{text: "const A = 1"},
+			},
+			carrierIdx: map[genKind]int{},
+			genText:    allGenText,
+			want: map[int][]genKind{
+				1: {genEntType, genToDO, genDoType},
 			},
 		},
 		{
@@ -2611,19 +2635,7 @@ func TestGeneratedInsertions(t *testing.T) {
 			carrierIdx: map[genKind]int{},
 			genText:    allGenText,
 			want: map[int][]genKind{
-				0: {genEntType, genToDO, genDoType, genToEntity},
-			},
-		},
-		{
-			name: "混合 type 块槽位同样作为落点基准",
-			slots: []skeletonSlot{
-				{hasGen: true, text: "type (\n\tCustom struct{}\n)"},
-				{text: "const A = 1"},
-			},
-			carrierIdx: map[genKind]int{},
-			genText:    allGenText,
-			want: map[int][]genKind{
-				1: {genEntType, genToDO, genDoType, genToEntity},
+				0: {genEntType, genToDO, genDoType},
 			},
 		},
 		{
@@ -2631,13 +2643,12 @@ func TestGeneratedInsertions(t *testing.T) {
 			slots:      []skeletonSlot{{text: "const A = 1"}},
 			carrierIdx: map[genKind]int{},
 			genText: map[genKind]string{
-				genEntType:  "",
-				genToDO:     "func (e *UserEntity) ToDO() UserDO { return UserDO{} }",
-				genDoType:   "type UserDO struct{}",
-				genToEntity: "func (d *UserDO) ToEntity() *UserEntity { return nil }",
+				genEntType: "",
+				genToDO:    "func (e *UserEntity) ToDO() UserDO { return UserDO{} }",
+				genDoType:  "type UserDO struct{}",
 			},
 			want: map[int][]genKind{
-				0: {genToDO, genDoType, genToEntity},
+				0: {genToDO, genDoType},
 			},
 		},
 	}

@@ -18,7 +18,7 @@ package 行（新建文件取 OutputDir 绝对路径的末级目录名）
 imports
 
 // Entity 生成代码（结构体注释 + 结构体 + ToDO 方法）
-// DO 生成代码（结构体注释 + 结构体 + ToEntity 方法）
+// DO 生成代码（结构体注释 + 结构体）
 ```
 
 存量文件走「骨架保持式合并」：顶层声明的排列结构（有哪些声明、顺序、各自位置）原封不动，生成声明在各自原位替换、用户声明原位保留——因此再生成的产物顺序等于原文件顺序，不按上图的固定块序重排（见 [增量再生成](regeneration.md)）。
@@ -78,19 +78,18 @@ type UserOrderDO struct {
 
 结构体 doc 注释由「表注释 + 索引块」组成；索引块的排序、格式与净化规则见 [索引块](tags-ddl-index.md)。
 
-## ToDO / ToEntity 互转方法
+## ToDO 方法
 
-两个方法签名对称，均支持传入已有实例复用（可变参数，传 nil 或不传则新建）：
+生成器只产出 Entity → DO 一个转换方法，支持传入已有实例复用（可变参数，传 nil 或不传则新建）：
 
 ```go
 // Entity → DO：Entity 字段为值类型，直接赋给 DO 的 any 字段
 func (e *UserOrderEntity) ToDO(userOrderDO ...*UserOrderDO) *UserOrderDO
-
-// DO → Entity：DO 字段为 any，逐字段类型断言还原为具体类型；断言失败（含 nil）则跳过该字段，保留 Entity 原值
-func (d *UserOrderDO) ToEntity(userOrderEntity ...*UserOrderEntity) *UserOrderEntity
 ```
 
-> `ToEntity` 的跳过语义意味着：DO 中值为 nil 的字段不会覆盖 Entity 的已有值，天然适配“只写入了部分列”的场景。
+> 变参语义是「无条件覆盖 dst 并返回 dst」：传入的 DO 实例被逐字段整体覆盖（不保留旧值、不拷贝），返回的就是该实例本身。因此**不可跨迭代持有同一指针**——在循环中复用同一个 dst 会让先前迭代的转换结果被后续调用覆盖；需要保留多个结果时每次传入新的实例或不传参。
+>
+> 生成器**不再产出** DO → Entity 的 `ToEntity` 方法：DO 字段是 `any`，还原成 Entity 只能靠精确类型断言，而 `database/sql` 扫描（整型给 `int64`）、JSON 反序列化（数字给 `float64`）与指针赋值都会让断言失败并被静默跳过，全量转换形态不可安全使用。DO → Entity 由用户按实际数据来源自行实现；存量文件里遗留的 `ToEntity` 视为用户代码，再生成时原位保留，既不删除也不替换。
 >
 > 方法接收者与局部变量默认使用 `e`/`d`；若字段类型使用的 import 本地名恰好是 `d`/`e`（如 `d.Time`），生成器会改用 `d2`/`e2` 等无冲突名称，签名以实际产物为准，避免包别名被方法作用域遮蔽。
 

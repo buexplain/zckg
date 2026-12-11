@@ -7,21 +7,21 @@ import (
 	"go/token"
 )
 
-// genKind 标识骨架中的生成声明种类（Entity/DO 结构体、ToDO/ToEntity 方法），
+// genKind 标识骨架中的生成声明种类（Entity/DO 结构体、ToDO 方法），
 // 其枚举顺序即生成声明的标准排列顺序。
 type genKind int
 
 const (
-	genEntType  genKind = iota // Entity 结构体
-	genToDO                    // Entity 上的 ToDO 方法
-	genDoType                  // DO 结构体
-	genToEntity                // DO 上的 ToEntity 方法
+	genEntType genKind = iota // Entity 结构体
+	genToDO                   // Entity 上的 ToDO 方法
+	genDoType                 // DO 结构体
 )
 
 // splitGeneratedCode 把生成代码块拆成结构体声明段与方法声明段，后者可能为空：
 // 结构体段为名为 structName 的 type 声明（含其 Doc 注释），方法段为名为 methodName 的函数声明（含其 Doc 注释）。
+// methodName 为空串时只提取结构体段（DO 生成代码不携带方法）。
 // 之所以要拆分，是因为骨架保持式合并按「逐声明独立槽位」替换——Entity 结构体与 ToDO 方法、
-// DO 结构体与 ToEntity 方法在原文件中各自占一个槽位，必须能分别原位替换。
+// DO 结构体在原文件中各自占一个槽位，必须能分别原位替换。
 // 生成代码本身非法时返回错误（落盘前还有 go/format 全量自校验兜底）。
 func splitGeneratedCode(code, structName, methodName string) (structText, methodText string, err error) {
 	src := "package p\n\n" + code + "\n"
@@ -166,11 +166,10 @@ func receiverTypeName(decl *ast.FuncDecl) string {
 
 // isGeneratedMethod 判断方法是否为生成代码（需被移除并重新生成）。
 // 同时识别指针接收者 (*EntityName) 与值接收者 (EntityName)：用户手写的值接收者
-// ToDO/ToEntity 视为对生成方法的覆盖，一并移除，避免同名方法共存导致编译失败。
-func isGeneratedMethod(decl *ast.FuncDecl, entityName, doName string) bool {
-	recvName := receiverTypeName(decl)
-	return recvName == entityName && decl.Name.Name == "ToDO" ||
-		recvName == doName && decl.Name.Name == "ToEntity"
+// ToDO 视为对生成方法的覆盖，一并移除，避免同名方法共存导致编译失败。
+// DO 上的任何方法（含用户手写的 ToEntity）都属用户代码，不在生成区。
+func isGeneratedMethod(decl *ast.FuncDecl, entityName string) bool {
+	return receiverTypeName(decl) == entityName && decl.Name.Name == "ToDO"
 }
 
 func collectRegenerationRefs(file *ast.File, entityName, entityCode, doName, doCode string) (map[string]bool, map[string]bool, error) {
@@ -195,7 +194,7 @@ func collectRegenerationRefs(file *ast.File, entityName, entityCode, doName, doC
 			}
 			collectSelectorRefs(d, usedRefs)
 		case *ast.FuncDecl:
-			if isGeneratedMethod(d, entityName, doName) {
+			if isGeneratedMethod(d, entityName) {
 				collectSelectorRefs(d, oldGenRefs)
 			} else {
 				collectSelectorRefs(d, usedRefs)

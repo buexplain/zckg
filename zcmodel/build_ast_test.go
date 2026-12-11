@@ -215,8 +215,9 @@ func TestReceiverTypeName(t *testing.T) {
 	}
 }
 
-// TestIsGeneratedMethod 验证生成方法识别：Entity 的 ToDO 与 DO 的 ToEntity 在指针/值/括号接收者下均为 true；
-// 方法名或接收者类型不匹配、无接收者、泛型与选择器接收者均为 false。
+// TestIsGeneratedMethod 验证生成方法识别：Entity 的 ToDO 在指针/值/括号接收者下均为 true；
+// 方法名或接收者类型不匹配、无接收者、泛型与选择器接收者均为 false；
+// DO 上的方法（含 ToEntity）一律属用户代码。
 func TestIsGeneratedMethod(t *testing.T) {
 	tests := []struct {
 		name string
@@ -227,8 +228,8 @@ func TestIsGeneratedMethod(t *testing.T) {
 		{"Entity 值 ToDO", "func (e UserEntity) ToDO() {}", true},
 		{"Entity 括号 ToDO", "func (e (UserEntity)) ToDO() {}", true},
 		{"Entity 括号指针 ToDO", "func (e *(UserEntity)) ToDO() {}", true},
-		{"DO 指针 ToEntity", "func (d *UserDO) ToEntity() {}", true},
-		{"DO 值 ToEntity", "func (d UserDO) ToEntity() {}", true},
+		{"DO 指针 ToEntity", "func (d *UserDO) ToEntity() {}", false},
+		{"DO 值 ToEntity", "func (d UserDO) ToEntity() {}", false},
 		{"Entity 的其它方法", "func (e *UserEntity) Custom() {}", false},
 		{"DO 的 ToDO", "func (d *UserDO) ToDO() {}", false},
 		{"Entity 的 ToEntity", "func (e *UserEntity) ToEntity() {}", false},
@@ -239,7 +240,7 @@ func TestIsGeneratedMethod(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isGeneratedMethod(parseFuncDeclForTest(t, tt.decl), "UserEntity", "UserDO"); got != tt.want {
+			if got := isGeneratedMethod(parseFuncDeclForTest(t, tt.decl), "UserEntity"); got != tt.want {
 				t.Errorf("isGeneratedMethod(%s) = %v, want %v", tt.decl, got, tt.want)
 			}
 		})
@@ -328,7 +329,7 @@ func TestValidateGeneratedTypeParams(t *testing.T) {
 }
 
 // TestCollectRegenerationRefs 验证再生成引用收集的三条边界：
-// 旧生成声明（Entity/DO 类型与 ToDO/ToEntity 方法）的包引用计入 oldGenRefs；
+// 旧生成声明（Entity/DO 类型与 ToDO 方法）的包引用计入 oldGenRefs；
 // 用户声明与新生成代码的包引用计入 usedRefs；被局部变量遮蔽的同名标识符不算包引用。
 // 另锁定合并解析新生成代码失败时返回错误（Entity 段无 import 而 DO 段带 import 时触发）。
 func TestCollectRegenerationRefs(t *testing.T) {
