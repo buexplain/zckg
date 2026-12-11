@@ -31,7 +31,8 @@ func generatedLocalNames(reserved map[string]bool, bases ...string) []string {
 // buildToDOMethod 生成 Entity 的 ToDO 转换方法。
 // 变参语义为「无条件覆盖 dst 并返回 dst」：传入的 DO 实例被逐字段整体覆盖（不保留旧值、不拷贝），
 // 返回的就是该实例本身；因此调用方不得跨迭代持有同一指针——复用同一个 dst 会让先前的转换结果被后续调用覆盖。
-// Entity 字段为值类型，直接赋给 DO 的 any 字段，无需 nil 判断。
+// 值类型字段直接赋给 DO 的 any 字段；指针字段（时间列或可空列）解引用后赋值，nil 时把 DO 字段置为 nil
+// （zcdb 对 any == nil 的字段跳过该列，从而支持部分写入；显式写 SQL NULL 需调用方自行使用 Expression）。
 // reserved 为字段类型引用到的 import 本地名，生成方法必须避开这些标识符。
 func buildToDOMethod(entityName, doName string, columns []Column, reserved map[string]bool) string {
 	var buf bytes.Buffer
@@ -47,7 +48,16 @@ func buildToDOMethod(entityName, doName string, columns []Column, reserved map[s
 	buf.WriteString("\t\t" + doVar + " = &" + doName + "{}\n")
 	buf.WriteString("\t}\n")
 	for _, col := range columns {
-		buf.WriteString(fmt.Sprintf("\t%s.%s = %s.%s\n", doVar, col.StructFieldInfo.Name, recv, col.StructFieldInfo.Name))
+		name := col.StructFieldInfo.Name
+		if strings.HasPrefix(col.StructFieldInfo.Type, "*") {
+			buf.WriteString(fmt.Sprintf("\tif %s.%s != nil {\n", recv, name))
+			buf.WriteString(fmt.Sprintf("\t\t%s.%s = *%s.%s\n", doVar, name, recv, name))
+			buf.WriteString("\t} else {\n")
+			buf.WriteString(fmt.Sprintf("\t\t%s.%s = nil\n", doVar, name))
+			buf.WriteString("\t}\n")
+			continue
+		}
+		buf.WriteString(fmt.Sprintf("\t%s.%s = %s.%s\n", doVar, name, recv, name))
 	}
 	buf.WriteString("\treturn " + doVar + "\n")
 	buf.WriteString("}")

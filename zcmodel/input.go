@@ -37,23 +37,33 @@ const (
 )
 
 type Input struct {
-	OutputDir        string      // 输出目录
-	Database         string      // 数据库名
-	Dialect          Dialect     // 数据库方言（"mysql"、"postgres"、"sqlite"）
-	TableName        string      // 表名（支持任意命名风格，用于推导文件名和结构体名）
-	FileName         string      // 输出文件名（不含 .go 扩展名）；空则取 TableName
-	TableComment     string      // 表注释
-	ColumnTagName    string      // 表字段的结构体字段的 tag 名称（如 "column"、"db" 等）
-	JsonTagValueCase NameCase    // JSON tag 的命名风格，空值不生成 json tag
-	Columns          []*Column   //表所有的字段
-	Indexes          []IndexInfo // 表索引；空则不生成结构体注释中的索引块
+	OutputDir        string   // 输出目录
+	Database         string   // 数据库名
+	Dialect          Dialect  // 数据库方言（"mysql"、"postgres"、"sqlite"）
+	TableName        string   // 表名（支持任意命名风格，用于推导文件名和结构体名）
+	FileName         string   // 输出文件名（不含 .go 扩展名）；空则取 TableName
+	TableComment     string   // 表注释
+	ColumnTagName    string   // 表字段的结构体字段的 tag 名称（如 "column"、"db" 等）
+	JsonTagValueCase NameCase // JSON tag 的命名风格，空值不生成 json tag
+	// NullableAsPointer 控制 Column.Nullable == true 的列是否生成为指针类型（*T）。
+	// 默认 false：可空列仍生成值类型，NULL 读取为 Go 零值。[]byte 例外——nil 切片本身即 JSON null，
+	// 且 zcdb 扫描 NULL 得到 nil 切片，不生成 *[]byte。
+	// 只作用于自动推导的类型；显式指定的 StructFieldInfo.Type 原样保留。
+	NullableAsPointer bool
+	// TimeAsValue 控制时间列是否使用值类型 time.Time。
+	// 默认 false：映射为 time.Time 的列恒生成 *time.Time（与驱动返回、JSON null 语义一致）。
+	// 设为 true 时时间列改为值类型；此时若 NullableAsPointer 为 true，可空时间列仍生成 *time.Time。
+	// 只作用于自动推导的类型；显式指定的 StructFieldInfo.Type 原样保留。
+	TimeAsValue bool
+	Columns     []*Column   //表所有的字段
+	Indexes     []IndexInfo // 表索引；空则不生成结构体注释中的索引块
 }
 
 // StructFieldInfo 生成结构体字段时候的信息
 type StructFieldInfo struct {
 	Name         string // 表字段转成结构体字段的名字
 	Type         string // 表字段类型转成结构体字段的类型
-	Import       string // Type 对应的 import 路径（如 time.Time 需要 "time"、rand.Source 需要 "math/rand/v2"）；空值时仅 time.Time 自动补 "time"，其余不引入包
+	Import       string // Type 对应的 import 路径（如 time.Time 需要 "time"、rand.Source 需要 "math/rand/v2"）；空值时 time.Time 与 *time.Time 自动补 "time"，其余不引入包
 	JsonTagValue string //表字段转成结构体字段的json tag的值
 }
 

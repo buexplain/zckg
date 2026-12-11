@@ -59,7 +59,9 @@ func TestGenerate(t *testing.T) {
 		"func (e *UserInfoEntity) ToDO(userInfoDO ...*UserInfoDO) *UserInfoDO {",
 		"d.ID = e.ID",
 		"d.UserName = e.UserName",
-		"d.CreatedAt = e.CreatedAt",
+		"if e.CreatedAt != nil {",
+		"d.CreatedAt = *e.CreatedAt",
+		"d.CreatedAt = nil",
 	}
 	assertContainsAll(t, got, want, "Generate 产物")
 	// 生成器不再产出 DO → Entity 的 ToEntity 方法（类型断言失败静默跳过，全量转换不可安全使用）
@@ -70,7 +72,7 @@ func TestGenerate(t *testing.T) {
 	wantRegex := []*regexp.Regexp{
 		regexp.MustCompile(`ID\s+int64\s+` + regexp.QuoteMeta("`json:\"id\" db:\"id\" ddl:\"bigint(20)\" description:\"主键\"`")),
 		regexp.MustCompile(`UserName\s+string\s+` + regexp.QuoteMeta("`json:\"userName\" db:\"user_name\" ddl:\"VARCHAR(255)\" description:\"用户名\"`")),
-		regexp.MustCompile(`CreatedAt\s+time\.Time\s+` + regexp.QuoteMeta("`json:\"createdAt\" db:\"created_at\" ddl:\"datetime\"`")),
+		regexp.MustCompile(`CreatedAt\s+\*time\.Time\s+` + regexp.QuoteMeta("`json:\"createdAt\" db:\"created_at\" ddl:\"datetime\"`")),
 		regexp.MustCompile(`ID\s+any\s+` + regexp.QuoteMeta("`json:\"id\" db:\"id\" ddl:\"bigint(20)\" description:\"主键\"`")),
 		regexp.MustCompile(`UserName\s+any\s+` + regexp.QuoteMeta("`json:\"userName\" db:\"user_name\" ddl:\"VARCHAR(255)\" description:\"用户名\"`")),
 	}
@@ -481,6 +483,8 @@ func TestGenerate_AutoFillTimeImport(t *testing.T) {
 		Columns: []*Column{
 			{Name: "id", Type: "bigint(20)"},
 			{Name: "created_at", Type: "datetime"},
+			// 显式指定的 *time.Time 同样应在 Import 为空时自动补 time
+			{Name: "updated_at", Type: "datetime", StructFieldInfo: StructFieldInfo{Type: "*time.Time"}},
 		},
 	}
 	if err := Generate(input); err != nil {
@@ -490,11 +494,18 @@ func TestGenerate_AutoFillTimeImport(t *testing.T) {
 	if got := input.Columns[1].StructFieldInfo; got != (StructFieldInfo{}) {
 		t.Errorf("调用方的 StructFieldInfo 被原地修改: %+v", got)
 	}
+	if got := input.Columns[2].StructFieldInfo; got != (StructFieldInfo{Type: "*time.Time"}) {
+		t.Errorf("调用方的显式 StructFieldInfo 被原地修改: %+v", got)
+	}
 	content, err := os.ReadFile(filepath.Join(dir, "user_info.go"))
 	if err != nil {
 		t.Fatalf("读取生成文件失败: %v", err)
 	}
-	assertContains(t, string(content), `import "time"`, "自动补全 time import")
+	got := string(content)
+	assertContains(t, got, `import "time"`, "自动补全 time import")
+	if !regexp.MustCompile(`UpdatedAt\s+\*time\.Time\s`).MatchString(got) {
+		t.Errorf("显式 *time.Time 应保持指针类型:\n%s", got)
+	}
 }
 
 // TestGenerate_CustomTypeImport 验证调用者自定义字段类型并指定 Import 时，生成代码完整引入对应包
@@ -1370,7 +1381,7 @@ func TestGenerate_NoInputSideEffect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取生成文件失败: %v", err)
 	}
-	assertContainsAll(t, string(content), []string{"ID", "CreatedAt", "time.Time", `import "time"`},
+	assertContainsAll(t, string(content), []string{"ID", "CreatedAt", "*time.Time", `import "time"`},
 		"补全结果应体现在生成文件中")
 }
 
@@ -1465,7 +1476,7 @@ func (e *UserInfoEntity) Now() mytime.Time {
 	if strings.Count(got, "import (") != 1 {
 		t.Errorf("缺失导入应合并进原 import 块（不形成两个 import 块）:\n%s", got)
 	}
-	if !regexp.MustCompile(`CreatedAt\s+time\.Time`).MatchString(got) {
+	if !regexp.MustCompile(`CreatedAt\s+\*time\.Time`).MatchString(got) {
 		t.Errorf("新增列 CreatedAt 生成错误:\n%s", got)
 	}
 	// 真实构建校验：别名导入与补充的标准导入共存、生成代码引用默认包名 time 可用（非 imported and not used）
@@ -1904,7 +1915,7 @@ var fuzzIndependentTypeRefs = map[Dialect]map[string]string{
 	},
 	DialectPostgres: {
 		"bigint":                   "int64",
-		"timestamp with time zone": "time.Time",
+		"timestamp with time zone": "*time.Time",
 		"int":                      "int",
 		"text":                     "string",
 	},
@@ -1951,6 +1962,10 @@ func fuzzAssertGeneratedStruct(t *testing.T, file *ast.File, name string, column
 			wantType = formatStructFieldType(dialect, column.Type)
 			if wantType == "" {
 				wantType = "string"
+			}
+			// FuzzGenerate 使用默认指针开关：时间列恒为 *time.Time。
+			if wantType == "time.Time" {
+				wantType = "*time.Time"
 			}
 		}
 		if gotType := fuzzExprString(t, field.Type); gotType != wantType {
@@ -2062,4 +2077,105 @@ func fuzzExprString(t *testing.T, expr ast.Expr) string {
 		t.Fatalf("print field type: %v", err)
 	}
 	return buf.String()
+}
+
+// TestResolveStructFieldType 验证自动推导类型的指针开关矩阵：
+// 默认（可空指针关、时间值类型关）时间列恒为 *time.Time、其余值类型；
+// 可空指针开关只影响 Nullable==true 的列，nil（未知）按不可空处理；
+// []byte 永不加指针；时间列在 TimeAsValue 打开后按可空指针开关选择。
+func TestResolveStructFieldType(t *testing.T) {
+	nullableTrue, nullableFalse := boolPtr(true), boolPtr(false)
+	tests := []struct {
+		name              string
+		goType            string
+		nullable          *bool
+		nullableAsPointer bool
+		timeAsValue       bool
+		want              string
+	}{
+		{"默认-时间列", "time.Time", nullableTrue, false, false, "*time.Time"},
+		{"默认-时间列非空", "time.Time", nullableFalse, false, false, "*time.Time"},
+		{"默认-时间列未知", "time.Time", nil, false, false, "*time.Time"},
+		{"默认-可空标量", "string", nullableTrue, false, false, "string"},
+		{"默认-可空整型", "int64", nullableTrue, false, false, "int64"},
+		{"可空指针-可空字符串", "string", nullableTrue, true, false, "*string"},
+		{"可空指针-可空整型", "int64", nullableTrue, true, false, "*int64"},
+		{"可空指针-可空浮点", "float64", nullableTrue, true, false, "*float64"},
+		{"可空指针-可空布尔", "bool", nullableTrue, true, false, "*bool"},
+		{"可空指针-非空", "string", nullableFalse, true, false, "string"},
+		{"可空指针-未知", "string", nil, true, false, "string"},
+		{"可空指针-时间列仍指针", "time.Time", nullableFalse, true, false, "*time.Time"},
+		{"可空指针-[]byte 不加指针", "[]byte", nullableTrue, true, false, "[]byte"},
+		{"时间值类型-非空", "time.Time", nullableFalse, false, true, "time.Time"},
+		{"时间值类型-可空且指针开", "time.Time", nullableTrue, true, true, "*time.Time"},
+		{"时间值类型-可空且指针关", "time.Time", nullableTrue, false, true, "time.Time"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := resolveStructFieldType(tt.goType, tt.nullable, tt.nullableAsPointer, tt.timeAsValue)
+			if got != tt.want {
+				t.Errorf("resolveStructFieldType(%q, nullable=%v, %v, %v) = %q, want %q",
+					tt.goType, tt.nullable, tt.nullableAsPointer, tt.timeAsValue, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestGenerate_NullablePointerFields 验证 NullableAsPointer 的端到端产物：
+// 可空字符串/整型/json 生成指针；非空列、[]byte 保持值类型；显式 Type 不受开关影响；
+// 指针列的 ToDO 解引用赋值、nil 时置 nil，且产物真实 build 通过。
+func TestGenerate_NullablePointerFields(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "model")
+	input := Input{
+		OutputDir:         dir,
+		Dialect:           DialectMysql,
+		TableName:         "nullable_demo",
+		ColumnTagName:     "db",
+		NullableAsPointer: true,
+		Columns: []*Column{
+			{Name: "id", Type: "bigint", Nullable: boolPtr(false)},
+			{Name: "nickname", Type: "varchar(64)", Nullable: boolPtr(true)},
+			{Name: "age", Type: "int", Nullable: boolPtr(true)},
+			{Name: "payload", Type: "json", Nullable: boolPtr(true)},
+			{Name: "avatar", Type: "blob", Nullable: boolPtr(true)},
+			{Name: "created_at", Type: "datetime", Nullable: boolPtr(true)},
+			{Name: "explicit", Type: "text", Nullable: boolPtr(true), StructFieldInfo: StructFieldInfo{
+				Type: "string", Import: "",
+			}},
+		},
+	}
+	if err := Generate(input); err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "nullable_demo.go"))
+	if err != nil {
+		t.Fatalf("读取生成文件失败: %v", err)
+	}
+	got := string(content)
+	// 字段行按 gofmt 风格对齐，用正则匹配「字段名 + 类型」边界，避免依赖具体空白宽度。
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`ID\s+int64\s+`),
+		regexp.MustCompile(`Nickname\s+\*string\s+`),
+		regexp.MustCompile(`Age\s+\*int\s+`),
+		regexp.MustCompile(`Payload\s+\*string\s+`),
+		regexp.MustCompile(`Avatar\s+\[\]byte\s+`),
+		regexp.MustCompile(`CreatedAt\s+\*time\.Time\s+`),
+		regexp.MustCompile(`Explicit\s+string\s+`),
+	} {
+		if !re.MatchString(got) {
+			t.Errorf("可空指针产物未匹配字段类型: %v\n%s", re, got)
+		}
+	}
+	assertContainsAll(t, got, []string{
+		"if e.Nickname != nil {",
+		"d.Nickname = *e.Nickname",
+		"d.Nickname = nil",
+		"if e.Age != nil {",
+		"d.Age = *e.Age",
+		"if e.CreatedAt != nil {",
+		"d.CreatedAt = *e.CreatedAt",
+		"d.Avatar = e.Avatar",
+		"d.Explicit = e.Explicit",
+	}, "可空指针产物")
+	requireGoBuildSource(t, got)
 }

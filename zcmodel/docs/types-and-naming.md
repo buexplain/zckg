@@ -49,13 +49,15 @@
 
 三张表的键数量分别为 MySQL 32、PostgreSQL 36、SQLite 30（与源码映射表逐键一致）。`TestColumnTypeMappingKeySet` 对三方言做**双向**键集相等断言（实现多出键、独立期望表多出键都失败），并逐键比较 Go 类型；独立期望来自 `fuzzColumnTypeRefs`，与实现不同源。
 
+> 上表是归一化后的**基础 Go 类型**；生成字段时还会应用指针开关：默认时间列生成 `*time.Time`（`Input.TimeAsValue=true` 时改回值类型），`Input.NullableAsPointer=true` 时可空列生成 `*T`（`[]byte` 除外）。规则矩阵见 [生成代码契约](generated-code.md)。
+
 > 实现：`columnTypeToGoType.go` `normalizeColumnType`、`makeColumnTypeToGoTypeMap`、`formatStructFieldType`；测试：`TestNormalizeColumnType`、`TestNormalizeColumnTypeMatchesMap`、`TestColumnTypeMappingKeySet`、`TestFormatStructFieldType`、三方言集成测试，以及「生成 Entity → zcdb 回扫真库行」的 `TestInteg_{MySQL,Postgres,SQLite}_GeneratedEntityScan`。
 
 ### 已知边界
 
 - 未知类型（如 PG 自定义类型）兜底 `string`，避免生成非法代码；需要精确类型时显式指定 `StructFieldInfo.Type` 与 `Import`。
 - MySQL 的 BOOL/BOOLEAN 实际存储为 `tinyint(1)`，从真实 MySQL 读到的列类型是 `tinyint`，映射结果为 `int` 而非 `bool`。
-- MySQL 的 `time` 列映射为 `string`，与驱动行为一致：go-sql-driver 对 `TIME` 恒返回文本（`database/sql` 无 TIME 等价类型，`parseTime` 不生效），且 `TIME` 兼具「时刻/时长」两种语义，静态映射无法同时满足。需要时间点时请显式指定 `StructFieldInfo.Type: "time.Time"`（zcdb 会按纯时间文本解析为「0000-01-01 + 时:分」，负值或超过 24 小时报 `ErrScanConvert`）；时长语义建议保持 `string` 由调用方解析。端到端由 `TestInteg_MySQL_TimeTextToTime` 与 `TestInteg_MySQL_GeneratedEntityScan` 锁定。
+- MySQL 的 `time` 列映射为 `string`，与驱动行为一致：go-sql-driver 对 `TIME` 恒返回文本（`database/sql` 无 TIME 等价类型，`parseTime` 不生效），且 `TIME` 兼具「时刻/时长」两种语义，静态映射无法同时满足。该列因此**不参与**时间列指针规则（默认仍是 `string`）。需要时间点时请显式指定 `StructFieldInfo.Type: "time.Time"`（zcdb 会按纯时间文本解析为「0000-01-01 + 时:分」，负值或超过 24 小时报 `ErrScanConvert`）；时长语义建议保持 `string` 由调用方解析。端到端由 `TestInteg_MySQL_TimeTextToTime` 与 `TestInteg_MySQL_GeneratedEntityScan` 锁定。
 - SQLite 没有列注释，通过 zcdb Schema 读取时 `Comment` 恒为空，生成的 `description` tag 也为空；手工构造并填写 `Comment` 时仍会生成该 tag。
 
 ## 命名转换

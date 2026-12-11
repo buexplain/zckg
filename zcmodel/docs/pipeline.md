@@ -38,8 +38,8 @@
 |---|---|
 | `StructFieldInfo.JsonTagValue` | `JsonTagValueCase` 非空时按风格生成；`JsonTagValueCase` 为空则不填（不生成 json tag） |
 | `StructFieldInfo.Name` | `ToPascalCase(列名)` |
-| `StructFieldInfo.Type` | `formatStructFieldType(方言, Column.Type)`；未命中兜底 `string` |
-| `StructFieldInfo.Import` | 仅当 `Type == "time.Time"` 且 `Import` 为空时补 `"time"`；其余不引入包 |
+| `StructFieldInfo.Type` | `formatStructFieldType(方言, Column.Type)`；未命中兜底 `string`；再按 `NullableAsPointer` / `TimeAsValue` 决定是否加指针（`[]byte` 除外，显式指定的类型不经过该步） |
+| `StructFieldInfo.Import` | 仅当 `Type` 为 `time.Time` 或 `*time.Time` 且 `Import` 为空时补 `"time"`；其余不引入包 |
 
 ## 阶段 2：字段名检查
 

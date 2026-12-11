@@ -20,8 +20,8 @@ import (
 // 处理流程：
 //  1. 校验数据库方言、表名（防路径穿越）、表名推导的结构体名（须为导出标识符）、输出文件名
 //     （Input.FileName 或表名，不得触发 Go 文件名构建规则）、列映射 tag 名和 JSON tag 命名风格；
-//  2. 复制列信息（nil 列报错），为副本中未显式指定的字段补充字段名（ToPascalCase）、字段类型（formatStructFieldType）
-//     和 JSON tag 值（formatJSONTag），不改动调用方传入的数据；
+//  2. 复制列信息（nil 列报错），为副本中未显式指定的字段补充字段名（ToPascalCase）、字段类型（formatStructFieldType，
+//     并按 Input.NullableAsPointer/TimeAsValue 决定是否生成指针类型）和 JSON tag 值（formatJSONTag），不改动调用方传入的数据；
 //  3. 检测转换后字段名为空/非法标识符/未导出/与生成方法 ToDO 同名/重复的列并报错，
 //     避免产出无法编译或无法映射的代码；
 //  4. 生成 Entity（值类型字段）和 DO（any 类型字段）结构体及 ToDO 方法；
@@ -79,14 +79,15 @@ func Generate(input Input) error {
 			columns[i].StructFieldInfo.Name = ToPascalCase(columns[i].Name)
 		}
 		if columns[i].StructFieldInfo.Type == "" {
-			columns[i].StructFieldInfo.Type = formatStructFieldType(input.Dialect, columns[i].Type)
+			goType := formatStructFieldType(input.Dialect, columns[i].Type)
 			// 未映射到的类型兜底为 string，避免生成非法代码
-			if columns[i].StructFieldInfo.Type == "" {
-				columns[i].StructFieldInfo.Type = "string"
+			if goType == "" {
+				goType = "string"
 			}
+			columns[i].StructFieldInfo.Type = resolveStructFieldType(goType, columns[i].Nullable, input.NullableAsPointer, input.TimeAsValue)
 		}
-		// 类型为 time.Time 时自动引入 time 包（调用者未显式指定 Import 时）
-		if columns[i].StructFieldInfo.Type == "time.Time" && columns[i].StructFieldInfo.Import == "" {
+		// 类型为 time.Time / *time.Time 时自动引入 time 包（调用者未显式指定 Import 时）
+		if (columns[i].StructFieldInfo.Type == "time.Time" || columns[i].StructFieldInfo.Type == "*time.Time") && columns[i].StructFieldInfo.Import == "" {
 			columns[i].StructFieldInfo.Import = "time"
 		}
 	}
@@ -173,6 +174,26 @@ func Generate(input Input) error {
 		return fmt.Errorf("生成结构体失败: %v", err)
 	}
 	return nil
+}
+
+// resolveStructFieldType 对自动推导的字段类型应用指针开关：
+//   - []byte 永不加指针：nil 切片本身即 JSON null，zcdb 扫描 NULL 也得到 nil 切片；
+//   - 映射为 time.Time 时，TimeAsValue 为 false（默认）恒返回 *time.Time；
+//   - 其余类型在 NullableAsPointer 为 true 且列可空时加指针；
+//   - nullable 为 nil（未知）按不可空处理。
+//
+// 显式指定的 StructFieldInfo.Type 不经过本函数。
+func resolveStructFieldType(goType string, nullable *bool, nullableAsPointer, timeAsValue bool) string {
+	if goType == "[]byte" {
+		return goType
+	}
+	if goType == "time.Time" && !timeAsValue {
+		return "*time.Time"
+	}
+	if nullableAsPointer && nullable != nil && *nullable {
+		return "*" + goType
+	}
+	return goType
 }
 
 // validateTableName 校验表名可直接安全用作文件名：

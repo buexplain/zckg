@@ -42,7 +42,7 @@ func sampleFieldExpectations() []sampleFieldExpectation {
 		{"Amount", "float64", "`json:\"amount\" db:\"amount\" ddl:\"decimal(10,2) NOT NULL DEFAULT 0.00\" description:\"订单金额（保留两位小数）\"`"},
 		{"Status", "string", "`json:\"status\" db:\"status\" ddl:\"enum('pending','paid','refunded') NOT NULL DEFAULT pending\" description:\"订单状态\"`"},
 		{"Remark", "string", "`json:\"remark\" db:\"remark\" ddl:\"varchar(255) DEFAULT NULL\" description:\"备注（可为空）\"`"},
-		{"CreatedAt", "time.Time", "`json:\"createdAt\" db:\"created_at\" ddl:\"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP\" description:\"创建时间\"`"},
+		{"CreatedAt", "*time.Time", "`json:\"createdAt\" db:\"created_at\" ddl:\"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP\" description:\"创建时间\"`"},
 	}
 }
 

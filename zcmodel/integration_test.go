@@ -361,10 +361,10 @@ var mysqlWantTypes = map[string]string{
 	"c_enum":       "string",
 	"c_set":        "string",
 	"c_json":       "string",
-	"c_date":       "time.Time",
+	"c_date":       "*time.Time",
 	"c_time":       "string",
-	"c_datetime":   "time.Time",
-	"c_timestamp":  "time.Time",
+	"c_datetime":   "*time.Time",
+	"c_timestamp":  "*time.Time",
 	"c_binary":     "[]byte",
 	"c_varbinary":  "[]byte",
 	"c_tinyblob":   "[]byte",
@@ -406,11 +406,11 @@ var pgWantTypes = map[string]string{
 	"c_jsonb":             "string",
 	"c_inet":              "string",
 	"c_interval":          "string",
-	"c_date":              "time.Time",
-	"c_time":              "time.Time",
-	"c_timetz":            "time.Time",
-	"c_timestamp":         "time.Time",
-	"c_timestamptz":       "time.Time",
+	"c_date":              "*time.Time",
+	"c_time":              "*time.Time",
+	"c_timetz":            "*time.Time",
+	"c_timestamp":         "*time.Time",
+	"c_timestamptz":       "*time.Time",
 	"c_bytea":             "[]byte",
 }
 
@@ -443,9 +443,9 @@ var sqliteWantTypes = map[string]string{
 	"c_text":              "string",
 	"c_clob":              "string",
 	"c_blob":              "[]byte",
-	"c_date":              "time.Time",
-	"c_datetime":          "time.Time",
-	"c_timestamp":         "time.Time",
+	"c_date":              "*time.Time",
+	"c_datetime":          "*time.Time",
+	"c_timestamp":         "*time.Time",
 	"c_json":              "string",
 }
 
@@ -1345,6 +1345,11 @@ func generatedEntityScanType(t *testing.T, src, entityName string) (reflect.Type
 		name := f.Names[0].Name
 		typeText := types.ExprString(f.Type)
 		rt, ok := scanGoTypes[typeText]
+		if !ok && strings.HasPrefix(typeText, "*") {
+			if elem, elemOK := scanGoTypes[strings.TrimPrefix(typeText, "*")]; elemOK {
+				rt, ok = reflect.PtrTo(elem), true
+			}
+		}
 		if !ok {
 			t.Fatalf("生成字段 %s 的类型 %q 不在回扫支持列表内", name, typeText)
 		}
@@ -1411,6 +1416,13 @@ func assertScannedValue(t *testing.T, column string, field reflect.Value, want a
 	t.Helper()
 	if !field.IsValid() {
 		t.Fatalf("列 %s 在动态结构体中不存在", column)
+	}
+	// 指针字段（默认模式下的时间列、可空指针模式下的标量）：回扫行均为非 NULL，nil 即失败。
+	if field.Kind() == reflect.Ptr {
+		if field.IsNil() {
+			t.Fatalf("列 %s 为 NULL，期望非 NULL 值", column)
+		}
+		field = field.Elem()
 	}
 	switch want := want.(type) {
 	case int64:

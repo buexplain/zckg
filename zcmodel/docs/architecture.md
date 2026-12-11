@@ -45,7 +45,7 @@ flowchart TD
 ## 调用链（按执行顺序）
 
 1. `Generate`：校验方言 → `validateTableName` → `ToPascalCase` 校验结构体名前缀 → `resolveFileName`（含 `goFileNameConflict`）→ `validateColumnTagName`。
-2. 复制 `Columns`（nil 报错），补全 `JsonTagValue`/`StructFieldInfo.Name`/`StructFieldInfo.Type`/`Import`，然后做字段名五项检查。
+2. 复制 `Columns`（nil 报错），补全 `JsonTagValue`/`StructFieldInfo.Name`/`StructFieldInfo.Type`/`Import`（类型按 `resolveStructFieldType` 应用 `NullableAsPointer`/`TimeAsValue` 指针开关），然后做字段名五项检查。
 3. `buildStruct`（Entity、DO）与 `buildToDOMethod` 生成三段文本；`neededImportsOf` 汇总 import。
 4. `os.MkdirAll` + `isPathWithinDir` 防逃逸，调用 `writeOrReplaceStruct`。
 5. `splitGeneratedCode` 把生成文本拆成结构体段/方法段；`structSpecText` 生成块内 Spec 形态。

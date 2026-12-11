@@ -61,10 +61,23 @@ func Generate(input Input) error
 | `TableComment` | `string` | 表注释，生成到结构体注释中；为空时使用“表” |
 | `ColumnTagName` | `string` | 列映射 tag 的名称（如 `"column"`、`"db"`），与 zcdb 的列映射标签对应；为空时不生成列映射 tag，非空时须为合法 struct tag key。`json`/`primary_key`/`ddl`/`description` 仅可在对应固定元数据全为空时复用，否则生成前报冲突 |
 | `JsonTagValueCase` | `NameCase` | JSON tag 的命名风格；**空值表示不自动生成 json tag**（单列显式 `JsonTagValue` 仍会生成） |
-| `Columns` | `[]*Column` | 表的所有字段；为空时生成仅含空结构体与互转方法的文件；元素不得为 nil |
+| `NullableAsPointer` | `bool` | 是否把 `Column.Nullable == true` 的列生成为指针类型（`*T`）。默认 `false`：可空列仍为值类型，NULL 读取为 Go 零值。`[]byte` 例外（nil 切片本身即 JSON null）；只作用于自动推导的类型，显式 `StructFieldInfo.Type` 原样保留 |
+| `TimeAsValue` | `bool` | 时间列是否使用值类型 `time.Time`。默认 `false`：映射为 `time.Time` 的列恒生成 `*time.Time`（JSON 中 NULL → `null`）；设为 `true` 后改为值类型，此时可空时间列在 `NullableAsPointer` 为 true 时仍生成 `*time.Time` |
+| `Columns` | `[]*Column` | 表的所有字段；为空时生成仅含空结构体与 `ToDO` 方法的文件；元素不得为 nil |
 | `Indexes` | `[]IndexInfo` | 表索引；为空时不生成结构体 doc 注释中的索引块 |
 
 ### Column / StructFieldInfo / IndexInfo
+
+#### 指针类型规则
+
+自动推导的字段类型会再经过 `resolveStructFieldType`：
+
+- 默认（`NullableAsPointer=false`、`TimeAsValue=false`）：映射为 `time.Time` 的列恒为 `*time.Time`；其余列为值类型。
+- `NullableAsPointer=true`：`Nullable == true` 的列加指针（`*string`、`*int64`、…，含 `json` 列映射出的 `string`）；`[]byte` 永不加指针。
+- `TimeAsValue=true`：时间列改为值类型；与 `NullableAsPointer` 同时开启时可空时间列仍为 `*time.Time`。
+- `Nullable == nil`（未知）按不可空处理；显式指定的 `StructFieldInfo.Type` 不受上述开关影响。
+
+`*time.Time` 与 `time.Time` 一样会在 `Import` 为空时自动补 `time`。
 
 ```go
 type Column struct {

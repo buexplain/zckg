@@ -54,7 +54,7 @@ type UserOrderEntity struct {
 	Amount    float64   `json:"amount" db:"amount" ddl:"decimal(10,2) NOT NULL DEFAULT 0.00" description:"订单金额（保留两位小数）"`
 	Status    string    `json:"status" db:"status" ddl:"enum('pending','paid','refunded') NOT NULL DEFAULT pending" description:"订单状态"`
 	Remark    string    `json:"remark" db:"remark" ddl:"varchar(255) DEFAULT NULL" description:"备注（可为空）"`
-	CreatedAt time.Time `json:"createdAt" db:"created_at" ddl:"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP" description:"创建时间"`
+	CreatedAt *time.Time `json:"createdAt" db:"created_at" ddl:"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP" description:"创建时间"`
 }
 
 // UserOrderDO test_db.user_order 订单表，do结构体，常用于数据库写入操作。
@@ -78,16 +78,44 @@ type UserOrderDO struct {
 
 结构体 doc 注释由「表注释 + 索引块」组成；索引块的排序、格式与净化规则见 [索引块](tags-ddl-index.md)。
 
+### 可空列与时间列的指针
+
+字段类型由 `Input.NullableAsPointer` 与 `Input.TimeAsValue` 控制（只作用于自动推导的类型，显式 `StructFieldInfo.Type` 原样保留）：
+
+| 开关 | 时间列 | 非时间可空列 | 非时间非空列 |
+|---|---|---|---|
+| 默认（都关闭） | `*time.Time` | 值类型 | 值类型 |
+| `NullableAsPointer=true` | `*time.Time` | `*T`（含 json 列映射出的 `string`） | 值类型 |
+| `TimeAsValue=true` | `time.Time` | 值类型 | 值类型 |
+| 两者都开 | 可空 `*time.Time` / 非空 `time.Time` | `*T` | 值类型 |
+
+- `[]byte` 永不生成指针：nil 切片本身即 JSON `null`，zcdb 扫描 NULL 也得到 nil 切片。
+- `Nullable == nil`（未知）按不可空处理。
+- 指针字段在 JSON 中：NULL → `null`；值类型字段的零值会是 `"0001-01-01T00:00:00Z"` 或 `0`/`""`，无法与真实值区分。
+- `*time.Time` 与 `time.Time` 一样会自动补 `time` import。
+
 ## ToDO 方法
 
 生成器只产出 Entity → DO 一个转换方法，支持传入已有实例复用（可变参数，传 nil 或不传则新建）：
 
 ```go
-// Entity → DO：Entity 字段为值类型，直接赋给 DO 的 any 字段
+// Entity → DO：值类型字段直接赋给 DO 的 any 字段；指针字段解引用赋值，nil 时把 DO 字段置 nil
 func (e *UserOrderEntity) ToDO(userOrderDO ...*UserOrderDO) *UserOrderDO
 ```
 
-> 变参语义是「无条件覆盖 dst 并返回 dst」：传入的 DO 实例被逐字段整体覆盖（不保留旧值、不拷贝），返回的就是该实例本身。因此**不可跨迭代持有同一指针**——在循环中复用同一个 dst 会让先前迭代的转换结果被后续调用覆盖；需要保留多个结果时每次传入新的实例或不传参。
+指针字段的生成片段：
+
+```go
+if e.Nickname != nil {
+    d.Nickname = *e.Nickname
+} else {
+    d.Nickname = nil
+}
+```
+
+> 变参语义是「无条件覆盖 dst 并返回 dst」：值类型字段直接覆盖，指针字段非 nil 时解引用覆盖、nil 时清空为 nil（不保留旧值）。因此**不可跨迭代持有同一指针**——在循环中复用同一个 dst 会让先前迭代的转换结果被后续调用覆盖；需要保留多个结果时每次传入新的实例或不传参。
+>
+> 指针字段 nil 在 zcdb 写路径中表示**跳过该列**（部分写入），不是 SQL NULL；需要显式写 NULL 时请自行使用 `zcdb.Expression("NULL")`。DO 的 `any` 不能直接承载 `*T`（database/sql 不接受指针参数），因此生成的方法一律解引用后再赋值。
 >
 > 生成器**不再产出** DO → Entity 的 `ToEntity` 方法：DO 字段是 `any`，还原成 Entity 只能靠精确类型断言，而 `database/sql` 扫描（整型给 `int64`）、JSON 反序列化（数字给 `float64`）与指针赋值都会让断言失败并被静默跳过，全量转换形态不可安全使用。DO → Entity 由用户按实际数据来源自行实现；存量文件里遗留的 `ToEntity` 视为用户代码，再生成时原位保留，既不删除也不替换。
 >

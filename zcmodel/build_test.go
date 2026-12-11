@@ -870,3 +870,28 @@ func fuzzExpectedDDLExtra(extra string) []string {
 	}
 	return parts
 }
+
+// TestBuildToDOMethod_PointerFields 验证指针字段的 ToDO 生成：
+// 非 nil 时解引用赋值（DO 的 any 不能承载指针），nil 时把 DO 字段置 nil（zcdb 跳过该列）。
+func TestBuildToDOMethod_PointerFields(t *testing.T) {
+	columns := []Column{
+		{StructFieldInfo: StructFieldInfo{Name: "Name", Type: "*string"}},
+		{StructFieldInfo: StructFieldInfo{Name: "CreatedAt", Type: "*time.Time"}},
+	}
+	got := buildToDOMethod("UserEntity", "UserDO", columns, nil)
+	want := []string{
+		"func (e *UserEntity) ToDO(userDO ...*UserDO) *UserDO {",
+		"if e.Name != nil {",
+		"d.Name = *e.Name",
+		"d.Name = nil",
+		"if e.CreatedAt != nil {",
+		"d.CreatedAt = *e.CreatedAt",
+		"d.CreatedAt = nil",
+		"return d",
+	}
+	for _, s := range want {
+		if !strings.Contains(got, s) {
+			t.Errorf("buildToDOMethod 指针字段输出缺少: %s\n输出:\n%s", s, got)
+		}
+	}
+}

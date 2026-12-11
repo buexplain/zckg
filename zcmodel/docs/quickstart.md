@@ -59,7 +59,7 @@ type UserOrderEntity struct {
 	OrderNo   string    `json:"orderNo" db:"order_no" ddl:"varchar(64) NOT NULL" description:"订单号"`
 	Amount    float64   `json:"amount" db:"amount" ddl:"decimal(10,2) NOT NULL DEFAULT 0.00"`
 	Remark    string    `json:"remark" db:"remark" ddl:"varchar(255) DEFAULT NULL" description:"备注"`
-	CreatedAt time.Time `json:"createdAt" db:"created_at" ddl:"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP" description:"创建时间"`
+	CreatedAt *time.Time `json:"createdAt" db:"created_at" ddl:"datetime NOT NULL DEFAULT CURRENT_TIMESTAMP" description:"创建时间"`
 }
 ```
 
@@ -75,6 +75,8 @@ DO 结构体字段类型全部是 `any`，tag 与 Entity 完全一致；`ToDO` �
 - `TableComment`：进入结构体 doc 注释；为空时用“表”。
 - `ColumnTagName`：列映射 tag 名（如 `db`）；为空则不生成列映射 tag。
 - `JsonTagValueCase`：json tag 风格；留空不自动生成 json tag，但单列显式 `StructFieldInfo.JsonTagValue` 仍会生成。
+- `NullableAsPointer`：是否把可空列生成为指针（`*T`）；默认关闭，可空列仍是值类型。
+- `TimeAsValue`：时间列是否使用值类型 `time.Time`；默认关闭，即时间列恒为 `*time.Time`（NULL 在 JSON 中输出 `null`）。
 - `Columns`：列定义；为空时生成仅含空结构体与 `ToDO` 方法的文件；元素不得为 `nil`。
 - `Indexes`：索引元数据，非空时渲染为结构体 doc 注释中的索引块；排序固定为 PRIMARY → UNIQUE（名字典序）→ 普通（名字典序）。
 
