@@ -102,3 +102,13 @@ func TestScanLocFromDSN(t *testing.T) {
 		})
 	}
 }
+
+// TestParseMySQLDSNLoc_UnknownZone 覆盖「编码后的未知时区」分支：
+// url.QueryUnescape 成功后 time.LoadLocation 失败，必须回退 UTC。
+// 用编码形式是因为未编码的 / 会被当作库名分隔符，提前走不到该分支。
+func TestParseMySQLDSNLoc_UnknownZone(t *testing.T) {
+	const dsn = "root:root@tcp(127.0.0.1:3306)/zckg?loc=Not%2FAZone"
+	if got := parseMySQLDSNLoc(dsn); got.String() != "UTC" {
+		t.Fatalf("parseMySQLDSNLoc(%q) = %q, want UTC", dsn, got.String())
+	}
+}

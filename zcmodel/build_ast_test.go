@@ -5,6 +5,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -436,6 +438,103 @@ func helper() {
 		}
 		if got := sortedBoolKeys(usedRefs); len(got) != 0 {
 			t.Errorf("usedRefs 应为空，实际 %v", got)
+		}
+	})
+}
+
+// TestCheckFieldMethodConflicts 覆盖落盘前冲突检查的全部分支：
+// 文件不存在 / 为空 / 解析失败 / 方法属其它类型 / 无冲突 → 放行；
+// Entity 或 DO（含值接收者）上出现与待生成字段同名的方法 → 报错并指出方法名；
+// 读取失败（路径为目录）必须上报而不是静默放行。
+func TestCheckFieldMethodConflicts(t *testing.T) {
+	const entityName, doName = "UserEntity", "UserDO"
+	fieldNames := []string{"ID", "Nickname"}
+
+	write := func(t *testing.T, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "user.go")
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("写入测试文件失败: %v", err)
+		}
+		return path
+	}
+
+	t.Run("文件不存在放行", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing.go")
+		if err := checkFieldMethodConflicts(missing, entityName, doName, fieldNames); err != nil {
+			t.Fatalf("文件不存在应放行，实际: %v", err)
+		}
+	})
+
+	t.Run("空文件放行", func(t *testing.T) {
+		path := write(t, "   ")
+		if err := checkFieldMethodConflicts(path, entityName, doName, fieldNames); err != nil {
+			t.Fatalf("空文件应放行，实际: %v", err)
+		}
+	})
+
+	t.Run("解析失败放行", func(t *testing.T) {
+		path := write(t, `package model
+
+type {`)
+		if err := checkFieldMethodConflicts(path, entityName, doName, fieldNames); err != nil {
+			t.Fatalf("解析失败应由 writeOrReplaceStruct 统一报错，此处应放行，实际: %v", err)
+		}
+	})
+
+	t.Run("其它类型的方法放行", func(t *testing.T) {
+		path := write(t, `package model
+
+type Other struct{}
+
+func (o *Other) Nickname() {}
+`)
+		if err := checkFieldMethodConflicts(path, entityName, doName, fieldNames); err != nil {
+			t.Fatalf("其它类型上的同名方法不应算冲突，实际: %v", err)
+		}
+	})
+
+	t.Run("无冲突时放行", func(t *testing.T) {
+		path := write(t, `package model
+
+type UserEntity struct{}
+
+func (e *UserEntity) ToDO() {}
+`)
+		if err := checkFieldMethodConflicts(path, entityName, doName, fieldNames); err != nil {
+			t.Fatalf("无冲突应放行，实际: %v", err)
+		}
+	})
+
+	t.Run("Entity 上冲突", func(t *testing.T) {
+		path := write(t, `package model
+
+type UserEntity struct{}
+
+func (e *UserEntity) Nickname() {}
+`)
+		err := checkFieldMethodConflicts(path, entityName, doName, fieldNames)
+		if err == nil || !strings.Contains(err.Error(), "Nickname") {
+			t.Fatalf("Entity 冲突应报错并指出方法名，实际: %v", err)
+		}
+	})
+
+	t.Run("DO 上值接收者冲突", func(t *testing.T) {
+		path := write(t, `package model
+
+type UserDO struct{}
+
+func (d UserDO) ID() {}
+`)
+		err := checkFieldMethodConflicts(path, entityName, doName, fieldNames)
+		if err == nil || !strings.Contains(err.Error(), "ID") {
+			t.Fatalf("DO 值接收者冲突应报错并指出方法名，实际: %v", err)
+		}
+	})
+
+	t.Run("读取失败上报", func(t *testing.T) {
+		if err := checkFieldMethodConflicts(t.TempDir(), entityName, doName, fieldNames); err == nil {
+			t.Fatal("路径为目录时读取必然失败，应上报错误")
 		}
 	})
 }

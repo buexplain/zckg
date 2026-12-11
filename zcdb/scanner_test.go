@@ -977,3 +977,16 @@ func TestParseTimeText_ExpectedTable(t *testing.T) {
 		})
 	}
 }
+
+// TestNullSafeFieldScan_ByteSliceToNonByteArray 锁定 []byte → [N]非 byte 元素数组的拒绝分支：
+// 目标数组元素不是 uint8 时无法按字节铺设，必须返回 ErrScanConvert 而不是 panic 或静默截断。
+func TestNullSafeFieldScan_ByteSliceToNonByteArray(t *testing.T) {
+	var dst [2]int
+	err := (&nullSafeField{field: reflect.ValueOf(&dst).Elem()}).Scan([]byte{1, 2})
+	if !errors.Is(err, ErrScanConvert) {
+		t.Fatalf("err = %v, want ErrScanConvert", err)
+	}
+	if dst != [2]int{} {
+		t.Fatalf("失败时目标不应被修改，实际 %v", dst)
+	}
+}

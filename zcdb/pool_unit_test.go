@@ -758,3 +758,12 @@ func TestPool_PickReadDBPassesCtxToStrategy(t *testing.T) {
 		t.Fatalf("Pick 收到的 ctx 不是调用方 ctx，Value=%v", got)
 	}
 }
+
+// TestPool_ScanLocation_ZeroValuePool 覆盖 scanLocation 的防御分支：
+// 手工构造的零值 Pool（scanLoc 为 nil）必须回退 UTC，而不是返回 nil 时区。
+func TestPool_ScanLocation_ZeroValuePool(t *testing.T) {
+	p := &Pool{}
+	if got := p.scanLocation(); got == nil || got.String() != "UTC" {
+		t.Fatalf("零值 Pool 的 scanLocation() = %v, want UTC", got)
+	}
+}
