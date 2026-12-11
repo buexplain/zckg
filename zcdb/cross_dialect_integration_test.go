@@ -2262,3 +2262,64 @@ func scannerPlaceholderStat(sqlStr string, syntax sqlScanSyntax) (count, maxInde
 	}
 	return count, maxIndex
 }
+
+// crossDialectTestBatchInsertNilColumnUnion 端到端锁定批量插入的列集合是各行非 nil 字段的并集：
+// 首行 nil 不得让后续行的值被静默丢弃（修复前整列从 INSERT 中消失），
+// 首行缺失的列必须落库为 SQL NULL。
+func crossDialectTestBatchInsertNilColumnUnion(t *testing.T, dao *DBDao) {
+	ctx := context.Background()
+	crossDialectDrop(t, dao, "cross_dialect_batch_nil")
+	crossDialectExec(t, dao, `CREATE TABLE cross_dialect_batch_nil (id INTEGER PRIMARY KEY, name TEXT, note TEXT)`)
+
+	type insertRow struct {
+		ID   int64  `db:"id"`
+		Name string `db:"name"`
+		Note any    `db:"note"`
+	}
+	affected, err := dao.Builder().Table("cross_dialect_batch_nil").Insert(ctx, []insertRow{
+		{ID: 1, Name: "first"},                // 首行 note 为 nil
+		{ID: 2, Name: "second", Note: "kept"}, // 次行有值
+	})
+	if err != nil || affected != 2 {
+		t.Fatalf("批量插入失败: affected=%d err=%v", affected, err)
+	}
+
+	type readRow struct {
+		ID   int64   `db:"id"`
+		Note *string `db:"note"`
+	}
+	var second readRow
+	if err := dao.Builder().Table("cross_dialect_batch_nil").Select("id", "note").
+		Where("id", "=", 2).First(ctx, &second); err != nil {
+		t.Fatalf("回读次行失败: %v", err)
+	}
+	if second.Note == nil || *second.Note != "kept" {
+		t.Fatalf("次行 note 应为 kept（修复前整列被丢弃），实际 %v", second.Note)
+	}
+
+	var first readRow
+	if err := dao.Builder().Table("cross_dialect_batch_nil").Select("id", "note").
+		Where("id", "=", 1).First(ctx, &first); err != nil {
+		t.Fatalf("回读首行失败: %v", err)
+	}
+	if first.Note != nil {
+		t.Fatalf("首行 note 应为 NULL，实际 %q", *first.Note)
+	}
+
+	// 所有行都为 nil 的列整列跳过：插入后 note 仍为 NULL，且不因缺列而报错。
+	affected, err = dao.Builder().Table("cross_dialect_batch_nil").Insert(ctx, []insertRow{
+		{ID: 3, Name: "third"},
+		{ID: 4, Name: "fourth"},
+	})
+	if err != nil || affected != 2 {
+		t.Fatalf("全 nil 列的批量插入失败: affected=%d err=%v", affected, err)
+	}
+	var third readRow
+	if err := dao.Builder().Table("cross_dialect_batch_nil").Select("id", "note").
+		Where("id", "=", 3).First(ctx, &third); err != nil {
+		t.Fatalf("回读第三行失败: %v", err)
+	}
+	if third.Note != nil {
+		t.Fatalf("全 nil 列插入后 note 应为 NULL，实际 %q", *third.Note)
+	}
+}

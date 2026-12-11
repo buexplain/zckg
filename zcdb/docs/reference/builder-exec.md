@@ -74,7 +74,7 @@ Truncate(ctx context.Context) error
 - 嵌入结构体中的字段按映射规则展开；嵌入指针为 nil 时该字段不可用，按跳过处理。
 - data 形态非法（数字、字符串、非结构体切片、nil 等）返回 `ErrInvalidStruct`；插入切片为空返回 `ErrEmptyData`。
 
-批量插入以**首行**为模板确定列集合；后续行对应列为 nil 时传入 SQL `NULL`，而不是把该列从整条 INSERT 中删掉。切片中任一元素是 nil 指针时返回 `ErrInvalidStruct`。
+批量插入的列集合是**各行**「非 nil 且可用」字段的并集（按结构体字段顺序）；某行对应列为 nil 时传入 SQL `NULL`，而不是把该列从整条 INSERT 中删掉——首行缺失的列不会让后续行的值被静默丢弃，所有行都为 nil 的列仍然整列跳过。切片中任一元素是 nil 指针时返回 `ErrInvalidStruct`。
 
 字段映射的完整规则（嵌入、同名遮蔽、缓存）见 [mapping](../concepts/mapping.md)。
 
@@ -106,7 +106,7 @@ func example() {
 - 结构体切片 `[]struct{}`；
 - 结构体指针切片 `[]*struct{}`。
 
-切片生成一条多行 `VALUES` 的 INSERT；列集合由首行决定（规则见上一节）。`Expression` 字段值直接内联，因此同一条 INSERT 里可以混用占位符与数据库函数。
+切片生成一条多行 `VALUES` 的 INSERT；列集合是各行非 nil 字段的并集（规则见上一节）。`Expression` 字段值直接内联，因此同一条 INSERT 里可以混用占位符与数据库函数。
 
 ```go
 func example() {

@@ -26,7 +26,7 @@ func TestSQLiteInteg_ScanStruct_ErrorSentinels(t *testing.T) {
 		}(rows)
 		err = ScanStruct(rows, struct {
 			Name string `db:"name"`
-		}{})
+		}{}, nil)
 		if err == nil {
 			t.Fatal("expected error for non-pointer dest, got nil")
 		}
@@ -43,7 +43,7 @@ func TestSQLiteInteg_ScanStruct_ErrorSentinels(t *testing.T) {
 		defer func(rows *sql.Rows) {
 			_ = rows.Close()
 		}(rows)
-		err = ScanStruct(rows, new(int))
+		err = ScanStruct(rows, new(int), nil)
 		if err == nil {
 			t.Fatal("expected error for *int dest, got nil")
 		}
@@ -61,7 +61,7 @@ func TestSQLiteInteg_ScanStruct_ErrorSentinels(t *testing.T) {
 			_ = rows.Close()
 		}(rows)
 		var ints []int
-		err = ScanStruct(rows, &ints)
+		err = ScanStruct(rows, &ints, nil)
 		if err == nil {
 			t.Fatal("expected error for *[]int dest, got nil")
 		}

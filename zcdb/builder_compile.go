@@ -100,7 +100,8 @@ func (b *Builder) ToSelect() (string, []any, error) {
 //   - 指针类型字段（*string、*int 等）：nil → 该列被跳过；非 nil → 自动解引用为具体值
 //   - 其它类型（含 Expression）：直接取值
 //
-// 切片输入时以首行为模板确定列，后续行对应列若为 nil 则传入 nil（SQL NULL）。
+// 切片输入时列集合取各行「非 nil 且可用」字段的并集（按结构体字段顺序）；
+// 某行对应列为 nil 或不可用（nil 嵌入指针）时传入 nil（SQL NULL），所有行都为 nil 的列整列跳过。
 //
 // 示例：
 //
@@ -119,7 +120,7 @@ func (b *Builder) ToSelect() (string, []any, error) {
 //	// SQL:  INSERT INTO `users` (`name`, `age`) VALUES (?, ?)
 //	// args: ["alice", 25]
 //
-//	// 批量插入
+//	// 批量插入：列集合是各行非 nil 字段的并集，首行缺失的 email 写 NULL
 //	age2 := 30
 //	sql, args, err = NewBuilder(g, nil).
 //	    Table("users").
@@ -127,8 +128,8 @@ func (b *Builder) ToSelect() (string, []any, error) {
 //	        {Name: &name, Age: &age},
 //	        {Name: &name, Age: &age2, Email: "bob@test.com"},
 //	    })
-//	// SQL:  INSERT INTO `users` (`name`, `age`) VALUES (?, ?), (?, ?)
-//	// args: ["alice", 25, "alice", 30]
+//	// SQL:  INSERT INTO `users` (`name`, `age`, `email`) VALUES (?, ?, ?), (?, ?, ?)
+//	// args: ["alice", 25, nil, "alice", 30, "bob@test.com"]
 //
 // 返回 (SQL, 绑定参数, 错误)
 func (b *Builder) ToInsert(data any) (string, []any, error) {

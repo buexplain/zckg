@@ -185,7 +185,7 @@ func connectionMdExamples(ctx context.Context) error {
 	rows, _ := dbZc.Query(ctx, "SELECT user_name, age FROM users")
 	defer rows.Close()
 	var zcUsers []zcUser
-	_ = zcdb.ScanStruct(rows, &zcUsers, "zc") // 第三个参数指定标签名，缺省为 "db"
+	_ = zcdb.ScanStruct(rows, &zcUsers, nil, "zc") // 第三个参数指定标签名，缺省为 "db"
 
 	// 事务
 	err = db.Transaction(ctx, func(ctx context.Context) error {
@@ -225,7 +225,7 @@ func connectionMdExamples(ctx context.Context) error {
 	}
 	defer rows2.Close()
 	var users []readmeUser
-	if err := zcdb.ScanStruct(rows2, &users); err != nil {
+	if err := zcdb.ScanStruct(rows2, &users, nil); err != nil {
 		return err
 	}
 	rows3, err := db.QueryPrimary(ctx, "SELECT * FROM users WHERE id = ? FOR UPDATE", 1)
@@ -658,11 +658,11 @@ func queryExecMdExamples(ctx context.Context, db *zcdb.DBDao) error {
 	}
 	defer rows.Close()
 	var scanned []User
-	if err := zcdb.ScanStruct(rows, &scanned); err != nil {
+	if err := zcdb.ScanStruct(rows, &scanned, nil); err != nil {
 		return err
 	}
 	var one User
-	if err := zcdb.ScanStruct(rows, &one); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := zcdb.ScanStruct(rows, &one, nil); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 
@@ -671,7 +671,7 @@ func queryExecMdExamples(ctx context.Context, db *zcdb.DBDao) error {
 		return err
 	}
 	var one2 User
-	err = zcdb.ScanStructClose(rows2, &one2)
+	err = zcdb.ScanStructClose(rows2, &one2, nil)
 	return err
 }
 

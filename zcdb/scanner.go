@@ -40,7 +40,8 @@ func isTimeTarget(target reflect.Type) bool {
 //   - 日期（DATE）；
 //   - 纯时间（MySQL/PostgreSQL TIME 文本），年份为 0，与 lib/pq 的 TIME 解析一致。
 //
-// 时区支持 Z、±hh、±hhmm、±hh:mm；无时区文本按 UTC 解释（与 PostgreSQL/SQLite 驱动的裸时间语义一致）。
+// 时区支持 Z、±hh、±hhmm、±hh:mm；无时区文本按调用方给定的 loc 解释（loc 为 nil 时按 UTC），
+// 与 go-sql-driver 在 parseTime=true 时按 DSN 的 loc 解析文本的行为一致。
 // MySQL TIME 的负数与超过 24 小时的形态（如 -838:59:59、100:00:00）无法表示为时间点，解析失败报 ErrScanConvert。
 var timeTextLayouts = []string{
 	time.RFC3339Nano,
@@ -62,25 +63,35 @@ var timeTextLayouts = []string{
 // parseTimeText 按 timeTextLayouts 解析文本时间；MySQL 零日期返回零值 time.Time
 // （与 parseTime=true 时驱动 parseDateTime 的返回值一致）；其余均失败时兼容旧的 JSON 形态
 // （带引号的 RFC3339 字符串），仍失败返回 ErrScanConvert。
-func parseTimeText(text string, targetType reflect.Type) (time.Time, error) {
+//
+// loc 是无时区文本的解释位置（nil 按 UTC），必须与连接 DSN 的 loc 保持一致，
+// 否则同一列在 parseTime=true 与文本路径下会得到不同时刻。
+func parseTimeText(text string, targetType reflect.Type, loc *time.Location) (time.Time, error) {
 	if isZeroDateTimeText(text) {
 		return time.Time{}, nil
 	}
+	if loc == nil {
+		loc = time.UTC
+	}
 	for _, layout := range timeTextLayouts {
-		if t, err := time.Parse(layout, text); err == nil {
+		if t, err := time.ParseInLocation(layout, text, loc); err == nil {
 			return t, nil
 		}
 	}
-	var t time.Time
-	if err := json.Unmarshal([]byte(text), &t); err == nil {
-		return t, nil
+	// 兜底只接受带引号的 JSON 字符串：裸值与 null 不是时间文本，必须报错而不是静默得到零值。
+	if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
+		var t time.Time
+		if err := json.Unmarshal([]byte(text), &t); err == nil {
+			return t, nil
+		}
 	}
 	return time.Time{}, fmt.Errorf("%w: cannot parse %q as %s", ErrScanConvert, text, targetType)
 }
 
 // isZeroDateTimeText 判定 MySQL 的「零日期」文本：0000-00-00、
-// 0000-00-00 00:00:00，以及小数秒全为 0 的 0000-00-00 00:00:00.0…（最多 6 位）。
+// 0000-00-00 00:00:00，以及小数秒全为 0 的 0000-00-00 00:00:00.0…（1~6 位）。
 // parseTime=true 时 go-sql-driver 对零日期返回 time.Time{}，文本路径必须保持一致。
+// 尾随小数点但没有任何小数位（0000-00-00 00:00:00.）不是合法零日期，返回 false 交由格式清单报错。
 func isZeroDateTimeText(text string) bool {
 	const zeroDate = "0000-00-00"
 	if text == zeroDate {
@@ -150,6 +161,12 @@ func buildScanFields(t reflect.Type, info *scanFieldInfo, tagName string) {
 //   - *[]struct 指针：扫描所有行到结构体切片
 //   - *[]*struct 指针：扫描所有行到结构体指针切片
 //
+// loc 是「无时区时间文本」的解释位置（nil 按 UTC）：驱动未主动返回 time.Time 的
+// DATE/DATETIME/TIME 文本按它解析。它与连接 DSN 的 loc 一致时，文本路径才与
+// parseTime=true 的驱动路径得到同一时刻；本函数拿不到 DSN，必须由调用方传入——
+// 经 zcdb 连接池与 Builder 扫描时由连接池按主库 DSN 自动推导，直接持有 *sql.Rows 时
+// 传连接对应的时区（MySQL 的 loc 参数），无时区概念时传 nil。
+//
 // 变参 tagName 可指定列映射标签名（默认 "db"）。
 // 根据标签或 snake_case 自动匹配列名到字段。
 // 调用方负责关闭 rows。
@@ -157,8 +174,15 @@ func buildScanFields(t reflect.Type, info *scanFieldInfo, tagName string) {
 //	rows, err := db.Query(ctx, sqlStr, args...)
 //	if err != nil { ... }
 //	defer rows.Close()
-//	err = zcdb.ScanStruct(rows, &users)
-func ScanStruct(rows *sql.Rows, dest any, tagName ...string) error {
+//	err = zcdb.ScanStruct(rows, &users, nil)
+func ScanStruct(rows *sql.Rows, dest any, loc *time.Location, tagName ...string) error {
+	return scanStruct(rows, dest, loc, tagName...)
+}
+
+func scanStruct(rows *sql.Rows, dest any, loc *time.Location, tagName ...string) error {
+	if loc == nil {
+		loc = time.UTC
+	}
 	tag := pickTagName(tagName)
 	destValue := reflect.ValueOf(dest)
 	if destValue.Kind() != reflect.Ptr {
@@ -173,9 +197,9 @@ func ScanStruct(rows *sql.Rows, dest any, tagName ...string) error {
 
 	switch destValue.Kind() {
 	case reflect.Struct:
-		return scanOneRow(rows, columns, destValue, tag)
+		return scanOneRow(rows, columns, destValue, tag, loc)
 	case reflect.Slice:
-		return scanAllRows(rows, columns, destValue, tag)
+		return scanAllRows(rows, columns, destValue, tag, loc)
 	default:
 		return fmt.Errorf("%w, got *%s", ErrScanDest, destValue.Kind())
 	}
@@ -183,16 +207,16 @@ func ScanStruct(rows *sql.Rows, dest any, tagName ...string) error {
 
 // ScanStructClose 将 *sql.Rows 扫描到 dest 中，完成后自动关闭 rows。
 // 是 ScanStruct 的便捷包装，适用于不需要流式读取的场景；
-// 变参 tagName 语义同 ScanStruct。
-func ScanStructClose(rows *sql.Rows, dest any, tagName ...string) error {
+// loc 与变参 tagName 语义同 ScanStruct。
+func ScanStructClose(rows *sql.Rows, dest any, loc *time.Location, tagName ...string) error {
 	defer func(rows *sql.Rows) {
 		_ = rows.Close()
 	}(rows)
-	return ScanStruct(rows, dest, tagName...)
+	return scanStruct(rows, dest, loc, tagName...)
 }
 
 // scanOneRow 扫描第一行到结构体，未找到返回 sql.ErrNoRows。
-func scanOneRow(rows *sql.Rows, columns []string, dest reflect.Value, tagName string) error {
+func scanOneRow(rows *sql.Rows, columns []string, dest reflect.Value, tagName string, loc *time.Location) error {
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return err
@@ -201,7 +225,7 @@ func scanOneRow(rows *sql.Rows, columns []string, dest reflect.Value, tagName st
 	}
 
 	fieldInfo := getScanFieldInfo(dest.Type(), tagName)
-	values := makeScanValues(columns, fieldInfo, dest)
+	values := makeScanValues(columns, fieldInfo, dest, loc)
 	if err := rows.Scan(values...); err != nil {
 		return fmt.Errorf("zcdb: scan row failed: %w", err)
 	}
@@ -209,7 +233,7 @@ func scanOneRow(rows *sql.Rows, columns []string, dest reflect.Value, tagName st
 }
 
 // scanAllRows 扫描所有行到结构体切片。
-func scanAllRows(rows *sql.Rows, columns []string, dest reflect.Value, tagName string) error {
+func scanAllRows(rows *sql.Rows, columns []string, dest reflect.Value, tagName string, loc *time.Location) error {
 	elemType := dest.Type().Elem()
 	isPtr := elemType.Kind() == reflect.Ptr
 	if isPtr {
@@ -223,7 +247,7 @@ func scanAllRows(rows *sql.Rows, columns []string, dest reflect.Value, tagName s
 
 	for rows.Next() {
 		elem := reflect.New(elemType).Elem()
-		values := makeScanValues(columns, fieldInfo, elem)
+		values := makeScanValues(columns, fieldInfo, elem, loc)
 		if err := rows.Scan(values...); err != nil {
 			return fmt.Errorf("zcdb: scan row failed: %w", err)
 		}
@@ -241,7 +265,7 @@ func scanAllRows(rows *sql.Rows, columns []string, dest reflect.Value, tagName s
 // makeScanValues 为每一行创建扫描目标值切片。
 // 按列名匹配结构体字段，未匹配的列扫描到 discard（忽略）。
 // 支持 NULL 值：非指针字段遇到 NULL 时保留零值，指针字段遇到 NULL 时设为 nil。
-func makeScanValues(columns []string, info *scanFieldInfo, structValue reflect.Value) []any {
+func makeScanValues(columns []string, info *scanFieldInfo, structValue reflect.Value, loc *time.Location) []any {
 	values := make([]any, len(columns))
 	for i, col := range columns {
 		idx, ok := info.columnIndex[col]
@@ -254,7 +278,7 @@ func makeScanValues(columns []string, info *scanFieldInfo, structValue reflect.V
 			values[i] = &discard{}
 			continue
 		}
-		values[i] = &nullSafeField{field: field}
+		values[i] = &nullSafeField{field: field, loc: loc}
 	}
 	return values
 }
@@ -271,6 +295,8 @@ func (d *discard) Scan(_ any) error {
 // 遇到 NULL 时保留零值（非指针）或设为 nil（指针），避免扫描报错。
 type nullSafeField struct {
 	field reflect.Value
+	// loc 是「无时区时间文本」的解释位置，nil 按 UTC；由扫描入口按连接 DSN 的 loc 传入。
+	loc *time.Location
 }
 
 // Scan 实现 sql.Scanner：将 src 按目标字段类型转换后写入包裹的结构体字段；
@@ -364,7 +390,7 @@ func (n *nullSafeField) Scan(src any) error {
 			// []byte → 时间字段：驱动把 DATE/DATETIME/TIME 以文本返回时按常见格式解析，
 			// 避免「驱动不主动返回 time.Time 就无法映射」的割裂。
 			if isTimeTarget(targetType) {
-				t, err := parseTimeText(string(val.Bytes()), targetType)
+				t, err := parseTimeText(string(val.Bytes()), targetType, n.loc)
 				if err != nil {
 					return err
 				}
@@ -465,7 +491,7 @@ func (n *nullSafeField) Scan(src any) error {
 		case reflect.Struct:
 			// string → 时间字段：与 []byte 分支对称，按常见时间文本格式解析。
 			if isTimeTarget(targetType) {
-				t, err := parseTimeText(val.String(), targetType)
+				t, err := parseTimeText(val.String(), targetType, n.loc)
 				if err != nil {
 					return err
 				}

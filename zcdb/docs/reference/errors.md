@@ -42,7 +42,7 @@ zcdb 的可导出错误都是 `errors.New` 生成的**哨兵值**（`errors.go` 
 |---|---|---|---|
 | `ErrEmptyTable` | 未设置 `Table`/`TableSub` 就编译 | `ToSelect`、`ToInsert`、`ToInsertOrIgnore`、`ToUpsert`、`ToInsertUsing`、`ToInsertOrIgnoreUsing`、`ToUpdate`、`ToDelete`、`ToDeleteJoin`、`ToTruncate`、`ToIncrement`、`ToDecrement`、`ToCount`、`ToExists`、`ToAggregate` 及其终端方法 | 裸返回。例外：`ToCount`/`ToExists`/`ToAggregate` 允许「只有 UNION、没有主表」 |
 | `ErrInvalidStruct` | 数据不是结构体/结构体指针/它们的切片（含 `nil`、`nil` 指针、切片元素非结构体）；`InsertGetId` 传入非空切片 | `ToInsert`、`ToInsertOrIgnore`、`ToUpsert`、`ToUpdate`、`InsertGetId` | 裸返回；`ScanStruct` 的「切片元素非结构体」分支为 `%w` 包装（`...: slice element must be struct or *struct, got ...`） |
-| `ErrNoFields` | 结构体没有可用导出字段，或首行的字段全部是 nil 的 `any`/指针/不可用的嵌入字段 | `ToInsert`、`ToInsertOrIgnore`、`ToUpsert`、`ToUpdate`、`KeyBy`（目标结构体无可用字段） | 裸返回 |
+| `ErrNoFields` | 结构体没有可用导出字段，或所有行的字段全部是 nil 的 `any`/指针/不可用的嵌入字段 | `ToInsert`、`ToInsertOrIgnore`、`ToUpsert`、`ToUpdate`、`KeyBy`（目标结构体无可用字段） | 裸返回 |
 | `ErrEmptyData` | 传入空切片 | `ToInsert`、`ToInsertOrIgnore`、`ToUpsert`（`Insert` 族经它们） | 裸返回（`zcdb: data is empty`） |
 | `ErrInvalidOperator` | 运算符不在白名单（`=`、`!=`、`<>`、`<`、`>`、`<=`、`>=`、`LIKE`、`NOT LIKE`、`IS`、`IS NOT`），或三参形式的值位置不是字符串运算符 | `Where`/`OrWhere`、`WhereColumn`、`WhereSub`/`OrWhereSub`、`Join`/`LeftJoin`/`RightJoin`/`CrossJoinOn`、`JoinBuilder.On`/`OrOn`/`Where`/`OrWhere`/`CrossJoinOn`、`Having`/`OrHaving` | 裸返回；构造期写入 `b.err`，在编译入口返回 |
 | `ErrInvalidSubQuery` | `WhereExists`/`OrWhereExists`/`WhereNotExists`/`OrWhereNotExists` 的 `sub` 既不是 `*Builder` 也不是 `func(*Builder)`；`JoinBuilder.WhereExists` 在 Grammar 缺失时也返回它 | 上述 `Where*Exists` 方法、`JoinBuilder.WhereExists` | 裸返回；构造期累积，编译入口返回 |

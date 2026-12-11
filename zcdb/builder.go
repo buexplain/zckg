@@ -2,6 +2,7 @@ package zcdb
 
 import (
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -82,6 +83,15 @@ func (b *Builder) tagName() string {
 		return b.dao.tagName
 	}
 	return defaultTagName
+}
+
+// scanLocation 返回扫描「无时区时间文本」时使用的时区：
+// DAO 存在时取连接池按主库 DSN 推导的值，仅编译不执行时按 UTC。
+func (b *Builder) scanLocation() *time.Location {
+	if b.dao == nil {
+		return time.UTC
+	}
+	return b.dao.scanLocation()
 }
 
 // validOperators 运算符白名单，防止 SQL 注入。

@@ -738,7 +738,7 @@ func TestMySQLInteg_NullSafeField_TextToTime(t *testing.T) {
 		Timestamp time.Time `db:"timestamp_val"`
 		Time      time.Time `db:"time_val"`
 	}
-	if err := ScanStruct(rows, &got); err != nil {
+	if err := ScanStruct(rows, &got, nil); err != nil {
 		_ = rows.Close()
 		t.Fatalf("文本时间 → time.Time 扫描失败: %v", err)
 	}
@@ -806,7 +806,7 @@ func TestMySQLInteg_NullSafeField_ZeroDateToZeroTime(t *testing.T) {
 				DateTime  time.Time `db:"dt"`
 				Timestamp time.Time `db:"ts"`
 			}
-			if err := ScanStruct(rows, &got); err != nil {
+			if err := ScanStruct(rows, &got, nil); err != nil {
 				_ = rows.Close()
 				t.Fatalf("零日期扫描失败: %v", err)
 			}
@@ -824,6 +824,172 @@ func TestMySQLInteg_NullSafeField_ZeroDateToZeroTime(t *testing.T) {
 			}
 			if !got.Timestamp.IsZero() {
 				t.Errorf("TIMESTAMP 零日期 = %v, want 零值", got.Timestamp)
+			}
+		})
+	}
+}
+
+// TestMySQLInteg_TextTimeMatchesDriverLocation 端到端锁定文本时间路径与 parseTime=true 驱动路径时刻一致：
+// 同一张表同一行、仅 parseTime 不同的两种 DSN（loc 相同），扫入 time.Time 的时刻必须相等。
+// 覆盖两条路径：ScanStruct 显式传入 loc、Builder/DAO（连接池按 DSN 推导 loc）；
+// 并锁定 loc 传 nil 时按 UTC 解释。
+// 修复前文本路径恒按 UTC 解释，loc=Local 时与驱动相差 8 小时。
+func TestMySQLInteg_TextTimeMatchesDriverLocation(t *testing.T) {
+	openMySQLTestDB(t) // 确保测试库存在并清理旧表
+	ctx := context.Background()
+	const table = "text_loc_test"
+
+	for _, locName := range []string{"Local", "UTC"} {
+		t.Run("loc="+locName, func(t *testing.T) {
+			loc, err := time.LoadLocation(locName)
+			if err != nil {
+				t.Fatalf("加载时区 %s 失败: %v", locName, err)
+			}
+			base := "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&loc=" + locName
+			driverDSN := base + "&parseTime=true"
+			textDSN := base + "&parseTime=false"
+
+			// 建表与写入固定在一条连接上（零日期与时区均与会话相关）
+			db, err := sql.Open("mysql", driverDSN)
+			if err != nil {
+				t.Fatalf("打开驱动连接失败: %v", err)
+			}
+			defer closeTestResource(t, "driver DB", db.Close)
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatalf("获取固定连接失败: %v", err)
+			}
+			defer closeTestResource(t, "driver conn", conn.Close)
+			for _, stmt := range []string{
+				"DROP TABLE IF EXISTS " + table,
+				"CREATE TABLE " + table + " (dt DATETIME, ts TIMESTAMP NULL)",
+				"INSERT INTO " + table + " VALUES ('2024-06-15 14:30:00', '2024-06-15 14:30:00')",
+			} {
+				if _, err := conn.ExecContext(ctx, stmt); err != nil {
+					t.Fatalf("exec %q 失败: %v", stmt, err)
+				}
+			}
+			// 清理用独立连接：子测试内的 conn 会先被 defer 关闭，不能复用
+			t.Cleanup(func() {
+				cleanupDB, err := sql.Open("mysql", driverDSN)
+				if err != nil {
+					t.Errorf("打开清理连接失败: %v", err)
+					return
+				}
+				defer func() { _ = cleanupDB.Close() }()
+				if _, err := cleanupDB.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+table); err != nil {
+					t.Errorf("清理表失败: %v", err)
+				}
+			})
+
+			type row struct {
+				Dt time.Time `db:"dt"`
+				Ts time.Time `db:"ts"`
+			}
+			scanVia := func(scan func(rows *sql.Rows, dest any) error) row {
+				t.Helper()
+				rows, err := conn.QueryContext(ctx, "SELECT dt, ts FROM "+table)
+				if err != nil {
+					t.Fatalf("查询失败: %v", err)
+				}
+				var got row
+				scanErr := scan(rows, &got)
+				if cerr := rows.Close(); cerr != nil {
+					t.Fatalf("关闭结果集失败: %v", cerr)
+				}
+				if scanErr != nil {
+					t.Fatalf("扫描失败: %v", scanErr)
+				}
+				return got
+			}
+
+			// oracle：驱动 parseTime=true 直接返回 time.Time
+			want := scanVia(func(rows *sql.Rows, dest any) error {
+				return ScanStruct(rows, dest, loc)
+			})
+
+			// 文本路径 + 显式 loc：必须与驱动完全一致
+			textDB, err := sql.Open("mysql", textDSN)
+			if err != nil {
+				t.Fatalf("打开文本连接失败: %v", err)
+			}
+			defer closeTestResource(t, "text DB", textDB.Close)
+			textConn, err := textDB.Conn(ctx)
+			if err != nil {
+				t.Fatalf("获取文本连接失败: %v", err)
+			}
+			defer closeTestResource(t, "text conn", textConn.Close)
+			// 前提校验：文本连接确实以 []byte 返回时间列
+			premise, err := textConn.QueryContext(ctx, "SELECT dt FROM "+table)
+			if err != nil {
+				t.Fatalf("前提查询失败: %v", err)
+			}
+			var rawDt any
+			if !premise.Next() {
+				_ = premise.Close()
+				t.Fatal("前提查询无结果行")
+			}
+			if err := premise.Scan(&rawDt); err != nil {
+				_ = premise.Close()
+				t.Fatalf("前提扫描失败: %v", err)
+			}
+			if err := premise.Close(); err != nil {
+				t.Fatalf("关闭前提结果集失败: %v", err)
+			}
+			if _, ok := rawDt.([]byte); !ok {
+				t.Fatalf("文本连接未按 []byte 返回时间列: %T", rawDt)
+			}
+
+			scanTextConn := func(scanLoc *time.Location) row {
+				t.Helper()
+				rows, err := textConn.QueryContext(ctx, "SELECT dt, ts FROM "+table)
+				if err != nil {
+					t.Fatalf("文本查询失败: %v", err)
+				}
+				var got row
+				scanErr := ScanStruct(rows, &got, scanLoc)
+				if cerr := rows.Close(); cerr != nil {
+					t.Fatalf("关闭文本结果集失败: %v", cerr)
+				}
+				if scanErr != nil {
+					t.Fatalf("文本扫描失败: %v", scanErr)
+				}
+				return got
+			}
+
+			// 显式 loc：必须与驱动完全一致
+			gotExplicit := scanTextConn(loc)
+			if !gotExplicit.Dt.Equal(want.Dt) || !gotExplicit.Ts.Equal(want.Ts) {
+				t.Fatalf("显式 loc 路径与驱动不一致: dt=%v/%v ts=%v/%v",
+					gotExplicit.Dt, want.Dt, gotExplicit.Ts, want.Ts)
+			}
+
+			// loc 传 nil 按 UTC：loc=UTC 时与驱动一致，loc=Local 时刻意不同（契约见 ScanStruct 注释）
+			gotNil := scanTextConn(nil)
+			utcInterpreted := time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)
+			if !gotNil.Dt.Equal(utcInterpreted) {
+				t.Fatalf("loc=nil 应按 UTC 解释，实际 dt=%v", gotNil.Dt)
+			}
+			if locName == "Local" && gotNil.Dt.Equal(want.Dt) {
+				t.Fatal("loc=Local 时 nil（UTC）路径不应与驱动时刻相同（loc 未生效）")
+			}
+
+			// Builder/DAO 路径：连接池按主库 DSN 推导 loc，无需调用方显式传入
+			pool, err := NewPool(ctx, PoolConfig{DriverName: "mysql", DSN: textDSN, MaxOpenConns: 1})
+			if err != nil {
+				t.Fatalf("建池失败: %v", err)
+			}
+			dao, err := NewDBDao(pool, "mysql", nil, "", "")
+			if err != nil {
+				t.Fatalf("建 DAO 失败: %v", err)
+			}
+			defer closeTestResource(t, "text DAO", dao.Close)
+			var gotDAO row
+			if err := dao.Builder().Table(table).First(ctx, &gotDAO); err != nil {
+				t.Fatalf("Builder 扫描失败: %v", err)
+			}
+			if !gotDAO.Dt.Equal(want.Dt) || !gotDAO.Ts.Equal(want.Ts) {
+				t.Fatalf("Builder 路径与驱动不一致: dt=%v/%v ts=%v/%v", gotDAO.Dt, want.Dt, gotDAO.Ts, want.Ts)
 			}
 		})
 	}

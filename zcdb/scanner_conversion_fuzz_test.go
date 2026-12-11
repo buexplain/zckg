@@ -58,11 +58,15 @@ var fuzzScanTargetTypes = []reflect.Type{
 	reflect.TypeOf((*fuzzScanJSONValue)(nil)),
 }
 
-// FuzzNullSafeFieldScan 覆盖 nullSafeField.Scan 的目标类型 × 源类型矩阵：
+// FuzzNullSafeFieldScan 覆盖 nullSafeField.Scan 的目标类型 × 源类型 × 扫描时区矩阵：
 // 0 nil、1 []byte、2 string、3 int64、4 uint64、5 float64、6 bool、7 time.Time。
 // 普通 go test 只运行种子；探索命令：
 //
 //	go test ./zcdb -run '^$' -fuzz '^FuzzNullSafeFieldScan$' -fuzztime=30s
+//
+// 参考模型与实现同规格（同一格式清单、同一零日期规则），只能证明两侧自洽；
+// 语义正确性由 scanner_test.go 的手写期望表与 scanner_mysql_integration_test.go 的
+// 「parseTime=true 驱动路径 vs 文本路径」差分集成用例锁死。
 func FuzzNullSafeFieldScan(f *testing.F) {
 	type seedValue struct {
 		kind uint8
@@ -87,8 +91,10 @@ func FuzzNullSafeFieldScan(f *testing.F) {
 		{2, "2026-10-17 12:00:00.123456+0800", 0, 0, 0, false},
 		{2, "\"2026-10-17T12:00:00Z\"", 0, 0, 0, false},
 		{2, "not-a-time", 0, 0, 0, false},
+		{2, "null", 0, 0, 0, false},
 		{2, "0000-00-00", 0, 0, 0, false},
 		{2, "0000-00-00 00:00:00", 0, 0, 0, false},
+		{2, "0000-00-00 00:00:00.", 0, 0, 0, false},
 		{1, "0000-00-00 00:00:00.000000", 0, 0, 0, false},
 		{1, "2026-10-17 12:00:00", 0, 0, 0, false},
 		{2, "3.5e38", 0, 0, 0, false},
@@ -104,15 +110,18 @@ func FuzzNullSafeFieldScan(f *testing.F) {
 	}
 	for targetIndex := range fuzzScanTargetTypes {
 		for _, seed := range seedValues {
-			f.Add(uint8(targetIndex), seed.kind, seed.text, seed.i, seed.u, seed.f, seed.b)
+			for locIndex := range fuzzScanLocations {
+				f.Add(uint8(targetIndex), seed.kind, seed.text, seed.i, seed.u, seed.f, seed.b, uint8(locIndex))
+			}
 		}
 	}
 
-	f.Fuzz(func(t *testing.T, targetIndex, sourceKind uint8, text string, i int64, u uint64, fv float64, b bool) {
+	f.Fuzz(func(t *testing.T, targetIndex, sourceKind uint8, text string, i int64, u uint64, fv float64, b bool, locIndex uint8) {
 		if len(text) > 4<<10 {
 			return
 		}
 		targetType := fuzzScanTargetTypes[int(targetIndex)%len(fuzzScanTargetTypes)]
+		loc := fuzzScanLocations[int(locIndex)%len(fuzzScanLocations)]
 
 		var src any
 		switch sourceKind % 8 {
@@ -135,10 +144,10 @@ func FuzzNullSafeFieldScan(f *testing.F) {
 		}
 
 		field := reflect.New(targetType).Elem()
-		err := (&nullSafeField{field: field}).Scan(src)
-		want, wantErr := fuzzScanExpected(src, targetType)
+		err := (&nullSafeField{field: field, loc: loc}).Scan(src)
+		want, wantErr := fuzzScanExpected(src, targetType, loc)
 		if (err != nil) != (wantErr != nil) {
-			t.Fatalf("target=%v src=%T(%v): err=%v, want %v", targetType, src, src, err, wantErr)
+			t.Fatalf("target=%v loc=%v src=%T(%v): err=%v, want %v", targetType, loc, src, src, err, wantErr)
 		}
 		if wantErr != nil {
 			if !errors.Is(err, ErrScanConvert) {
@@ -147,12 +156,19 @@ func FuzzNullSafeFieldScan(f *testing.F) {
 			return
 		}
 		if !fuzzScanValuesEqual(field, want) {
-			t.Fatalf("target=%v src=%T(%v): got %#v, want %#v", targetType, src, src, field.Interface(), want.Interface())
+			t.Fatalf("target=%v loc=%v src=%T(%v): got %#v, want %#v", targetType, loc, src, src, field.Interface(), want.Interface())
 		}
 	})
 }
 
-func fuzzScanExpected(src any, targetType reflect.Type) (reflect.Value, error) {
+// fuzzScanLocations 是扫描时区维度：固定偏移，避免依赖宿主机 tzdata。
+var fuzzScanLocations = []*time.Location{
+	time.UTC,
+	time.FixedZone("fuzz+08", 8*3600),
+	time.FixedZone("fuzz-05", -5*3600),
+}
+
+func fuzzScanExpected(src any, targetType reflect.Type, loc *time.Location) (reflect.Value, error) {
 	zero := reflect.Zero(targetType)
 	if src == nil {
 		return zero, nil
@@ -162,7 +178,7 @@ func fuzzScanExpected(src any, targetType reflect.Type) (reflect.Value, error) {
 	if isPtr {
 		elemType = targetType.Elem()
 	}
-	value, err := fuzzScanConvert(src, elemType)
+	value, err := fuzzScanConvert(src, elemType, loc)
 	if err != nil {
 		return zero, err
 	}
@@ -174,13 +190,13 @@ func fuzzScanExpected(src any, targetType reflect.Type) (reflect.Value, error) {
 	return value, nil
 }
 
-func fuzzScanConvert(src any, target reflect.Type) (reflect.Value, error) {
+func fuzzScanConvert(src any, target reflect.Type, loc *time.Location) (reflect.Value, error) {
 	zero := reflect.Zero(target)
 	switch value := src.(type) {
 	case []byte:
-		return fuzzScanConvertBytes(value, target)
+		return fuzzScanConvertBytes(value, target, loc)
 	case string:
-		return fuzzScanConvertBytes([]byte(value), target)
+		return fuzzScanConvertBytes([]byte(value), target, loc)
 	case time.Time:
 		if target.Kind() == reflect.String {
 			return reflect.ValueOf(value.Format(time.RFC3339)).Convert(target), nil
@@ -280,7 +296,7 @@ func fuzzScanIsNumeric(k reflect.Kind) bool {
 	}
 }
 
-func fuzzScanConvertBytes(value []byte, target reflect.Type) (reflect.Value, error) {
+func fuzzScanConvertBytes(value []byte, target reflect.Type, loc *time.Location) (reflect.Value, error) {
 	zero := reflect.Zero(target)
 	switch target.Kind() {
 	case reflect.String:
@@ -299,7 +315,7 @@ func fuzzScanConvertBytes(value []byte, target reflect.Type) (reflect.Value, err
 		return fuzzScanUnmarshalJSON(value, target)
 	case reflect.Struct:
 		if fuzzScanIsTimeType(target) {
-			return fuzzScanTimeText(value, target)
+			return fuzzScanTimeText(value, target, loc)
 		}
 		return fuzzScanUnmarshalJSON(value, target)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -369,26 +385,32 @@ func fuzzScanIsTimeType(target reflect.Type) bool {
 }
 
 // fuzzScanTimeText 是文本 → 时间的参考模型：MySQL 零日期映射零值；
-// 其余按固定格式清单解析，兜底兼容带引号的 JSON RFC3339 文本；均失败返回 ErrScanConvert。
-func fuzzScanTimeText(value []byte, target reflect.Type) (reflect.Value, error) {
+// 其余按固定格式清单在 loc 下解析，兜底只接受带引号的 JSON 字符串；均失败返回 ErrScanConvert。
+func fuzzScanTimeText(value []byte, target reflect.Type, loc *time.Location) (reflect.Value, error) {
 	text := string(value)
 	if fuzzScanIsZeroDateTime(text) {
 		return reflect.ValueOf(time.Time{}).Convert(target), nil
 	}
+	if loc == nil {
+		loc = time.UTC
+	}
 	for _, layout := range fuzzScanTimeLayouts {
-		if t, err := time.Parse(layout, text); err == nil {
+		if t, err := time.ParseInLocation(layout, text, loc); err == nil {
 			return reflect.ValueOf(t).Convert(target), nil
 		}
 	}
-	var t time.Time
-	if err := json.Unmarshal(value, &t); err == nil {
-		return reflect.ValueOf(t).Convert(target), nil
+	if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
+		var t time.Time
+		if err := json.Unmarshal(value, &t); err == nil {
+			return reflect.ValueOf(t).Convert(target), nil
+		}
 	}
 	return reflect.Zero(target), ErrScanConvert
 }
 
 // fuzzScanIsZeroDateTime 判定 MySQL 零日期文本：0000-00-00、
-// 0000-00-00 00:00:00，以及小数秒全 0 的 0000-00-00 00:00:00.0…（最多 6 位）。
+// 0000-00-00 00:00:00，以及小数秒全 0 的 0000-00-00 00:00:00.0…（1~6 位）。
+// 尾随小数点但没有小数位不是合法零日期。
 func fuzzScanIsZeroDateTime(text string) bool {
 	const zeroDate = "0000-00-00"
 	const zeroDateTime = "0000-00-00 00:00:00"
@@ -399,7 +421,7 @@ func fuzzScanIsZeroDateTime(text string) bool {
 		return false
 	}
 	frac := text[len(zeroDateTime)+1:]
-	if len(frac) > 6 {
+	if len(frac) == 0 || len(frac) > 6 {
 		return false
 	}
 	for i := 0; i < len(frac); i++ {

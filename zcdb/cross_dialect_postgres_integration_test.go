@@ -30,6 +30,7 @@ func TestCrossDialect_PostgreSQL_Integration(t *testing.T) {
 		{"LeftJoinWriteGuard", crossDialectTestLeftJoinWriteGuard},
 		{"InsertUsing", crossDialectTestInsertUsing},
 		{"BatchInsertAndExpressionValue", crossDialectTestBatchInsertAndExpressionValue},
+		{"BatchInsertNilColumnUnion", crossDialectTestBatchInsertNilColumnUnion},
 		{"UpsertMultiUniqueBy", crossDialectTestUpsertMultiUniqueBy},
 		{"WhereNotInVariants", crossDialectTestWhereNotInVariants},
 		{"EffectiveWhereGuards", crossDialectTestEffectiveWhereGuards},

@@ -60,7 +60,7 @@ func example() {
 | `NULL` | 非指针字段 | 保持零值 |
 | `NULL` | 指针字段 | 置 `nil` |
 | `time.Time` | `string` | 格式化为 RFC3339（需驱动返回 `time.Time`，如 MySQL `parseTime=true`；驱动返回文本时字符串目标保留原文） |
-| `[]byte`/`string` 时间文本 | 时间类型（`time.Time` 及命名类型） | 按常见格式解析：日期、日期时间、RFC3339、纯时间；无时区按 UTC；解析失败返回 `ErrScanConvert` |
+| `[]byte`/`string` 时间文本 | 时间类型（`time.Time` 及命名类型） | 按常见格式解析：日期、日期时间、RFC3339、纯时间；无时区按扫描入口给定的时区（缺省 UTC，见 [scanner](../reference/scanner.md)）；解析失败返回 `ErrScanConvert` |
 | `[]byte`/`string` 的数字文本 | 数值字段 | 按目标位宽解析，溢出/非法返回 `ErrScanConvert` |
 | `[]byte`/`string` | `bool` | `strconv.ParseBool` |
 | `[]byte`/`string` | 切片/其它结构体/map | 按 JSON 反序列化（时间类型除外）；失败返回 `ErrScanConvert` |
@@ -73,7 +73,7 @@ func example() {
 
 `extractInsertData`/`extractUpdateData` 负责：
 
-- **列集合**：由字段映射决定；批量插入以**首行**为模板，后续行同列取各自的值；
+- **列集合**：由字段映射决定；批量插入的列集合是**各行**「非 nil 且可用」字段的并集（按结构体字段顺序），后续行同列取各自的值；
 - **nil 跳过**：指针字段为 nil、`any` 字段为 nil 时不参与该行的列集合；
 - **解引用**：非 nil 指针自动取指向的值；非 nil 的 `driver.Valuer` 在参数绑定时由驱动处理；
 - **Expression**：直接内联为 SQL 文本，不进 args；

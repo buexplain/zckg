@@ -71,6 +71,13 @@ type DBDao struct {
 	comment string
 }
 
+// scanLocation 返回本 DAO 扫描「无时区时间文本」时使用的时区（包内使用）：
+// 由连接池按主库 DSN 推导（MySQL 取 loc 参数，其余驱动为 UTC）。
+// 需要自定义时区的调用方可绕过 Builder，直接 Query 后以 ScanStruct 显式传入。
+func (d *DBDao) scanLocation() *time.Location {
+	return d.pool.scanLocation()
+}
+
 // NewDBDao 创建数据库访问对象。
 // dialect 用于推导 Grammar 编译器：
 //

@@ -150,7 +150,7 @@ func TestMakeScanValues_MatchingColumns(t *testing.T) {
 
 	user := User{}
 	structValue := reflect.ValueOf(&user).Elem()
-	values := makeScanValues([]string{"id", "name"}, info, structValue)
+	values := makeScanValues([]string{"id", "name"}, info, structValue, nil)
 
 	if len(values) != 2 {
 		t.Fatalf("expected 2 values, got %d", len(values))
@@ -178,7 +178,7 @@ func TestMakeScanValues_UnmatchedColumns(t *testing.T) {
 
 	user := User{}
 	structValue := reflect.ValueOf(&user).Elem()
-	values := makeScanValues([]string{"id", "extra_col"}, info, structValue)
+	values := makeScanValues([]string{"id", "extra_col"}, info, structValue, nil)
 
 	if len(values) != 2 {
 		t.Fatalf("expected 2 values, got %d", len(values))
@@ -214,7 +214,7 @@ func TestMakeScanValues_EmbeddedStruct(t *testing.T) {
 
 	user := User{}
 	structValue := reflect.ValueOf(&user).Elem()
-	values := makeScanValues([]string{"id", "name"}, info, structValue)
+	values := makeScanValues([]string{"id", "name"}, info, structValue, nil)
 
 	if len(values) != 2 {
 		t.Fatalf("expected 2 values, got %d", len(values))
@@ -819,4 +819,161 @@ func TestNullSafeFieldScan_TextToTime(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestNullSafeFieldScan_TextToTimeLocation 锁定扫描入口传入的时区对「无时区时间文本」生效，
+// 与 go-sql-driver 在 parseTime=true 时按 DSN loc 解析文本的行为一致：
+// 带显式偏移的文本不受 loc 影响，零日期恒为零值。
+func TestNullSafeFieldScan_TextToTimeLocation(t *testing.T) {
+	type namedTime time.Time
+	plus8 := time.FixedZone("UTC+8", 8*3600)
+	scan := func(dst any, src any, loc *time.Location) error {
+		return (&nullSafeField{field: reflect.ValueOf(dst).Elem(), loc: loc}).Scan(src)
+	}
+
+	t.Run("无时区文本按 loc 解释", func(t *testing.T) {
+		var got time.Time
+		if err := scan(&got, "2024-06-15 14:30:00", plus8); err != nil {
+			t.Fatalf("Scan error = %v", err)
+		}
+		want := time.Date(2024, 6, 15, 14, 30, 0, 0, plus8)
+		if !got.Equal(want) || got.Location() != plus8 {
+			t.Fatalf("got %v (loc=%v), want %v (loc=%v)", got, got.Location(), want, plus8)
+		}
+		// loc 未生效时结果会与「按 UTC 解释」完全相同，必须显式区分。
+		utcSame := time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)
+		if got.Equal(utcSame) {
+			t.Fatalf("loc 未生效：结果与按 UTC 解释相同（%v）", got)
+		}
+		if got.Sub(utcSame) != -8*time.Hour {
+			t.Fatalf("与 UTC 解释的差值 = %v, want -8h", got.Sub(utcSame))
+		}
+	})
+
+	t.Run("纯时间与日期同样按 loc", func(t *testing.T) {
+		var timeOnly, dateOnly time.Time
+		if err := scan(&timeOnly, "14:30:00", plus8); err != nil {
+			t.Fatalf("纯时间 Scan error = %v", err)
+		}
+		if err := scan(&dateOnly, []byte("2024-06-15"), plus8); err != nil {
+			t.Fatalf("日期 Scan error = %v", err)
+		}
+		if !timeOnly.Equal(time.Date(0, 1, 1, 14, 30, 0, 0, plus8)) {
+			t.Errorf("纯时间 = %v, want 年份 0 的 +08:00 时间点", timeOnly)
+		}
+		if !dateOnly.Equal(time.Date(2024, 6, 15, 0, 0, 0, 0, plus8)) {
+			t.Errorf("日期 = %v, want +08:00 的当日零点", dateOnly)
+		}
+	})
+
+	t.Run("带显式偏移的文本不受 loc 影响", func(t *testing.T) {
+		var got time.Time
+		if err := scan(&got, "2024-06-15T14:30:00Z", plus8); err != nil {
+			t.Fatalf("Scan error = %v", err)
+		}
+		if !got.Equal(time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)) {
+			t.Fatalf("got %v, want UTC 时刻", got)
+		}
+	})
+
+	t.Run("零日期恒为零值", func(t *testing.T) {
+		var got time.Time
+		if err := scan(&got, "0000-00-00 00:00:00", plus8); err != nil || !got.IsZero() {
+			t.Fatalf("零日期 = %v, err = %v, want 零值", got, err)
+		}
+	})
+
+	t.Run("指针与命名类型同样按 loc", func(t *testing.T) {
+		var p *time.Time
+		if err := scan(&p, "2024-06-15 14:30:00", plus8); err != nil || p == nil {
+			t.Fatalf("*time.Time 失败: p=%v err=%v", p, err)
+		}
+		if !p.Equal(time.Date(2024, 6, 15, 14, 30, 0, 0, plus8)) {
+			t.Errorf("*time.Time = %v, want +08:00", p)
+		}
+		var nt namedTime
+		if err := scan(&nt, "2024-06-15 14:30:00", plus8); err != nil {
+			t.Fatalf("命名时间类型失败: %v", err)
+		}
+		if !time.Time(nt).Equal(time.Date(2024, 6, 15, 14, 30, 0, 0, plus8)) {
+			t.Errorf("命名时间类型 = %v, want +08:00", time.Time(nt))
+		}
+	})
+}
+
+// TestParseTimeText_ExpectedTable 用手写期望锁死文本时间解析语义。
+// 期望值逐条独立写出（不引用实现的格式清单），覆盖：loc 生效、显式偏移、零日期边界与
+// 必须报 ErrScanConvert 的非法文本（null、裸 JSON、尾随小数点、超范围 TIME、非法日期）。
+func TestParseTimeText_ExpectedTable(t *testing.T) {
+	plus8 := time.FixedZone("UTC+8", 8*3600)
+	tests := []struct {
+		name    string
+		text    string
+		loc     *time.Location
+		want    time.Time
+		wantLoc *time.Location
+		wantErr bool
+	}{
+		{name: "日期时间按 UTC", text: "2024-06-15 14:30:00", loc: nil,
+			want: time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC), wantLoc: time.UTC},
+		{name: "日期时间按 loc", text: "2024-06-15 14:30:00", loc: plus8,
+			want: time.Date(2024, 6, 15, 14, 30, 0, 0, plus8), wantLoc: plus8},
+		{name: "T 分隔按 loc", text: "2024-06-15T14:30:00", loc: plus8,
+			want: time.Date(2024, 6, 15, 14, 30, 0, 0, plus8), wantLoc: plus8},
+		{name: "日期按 loc", text: "2024-06-15", loc: plus8,
+			want: time.Date(2024, 6, 15, 0, 0, 0, 0, plus8), wantLoc: plus8},
+		{name: "纯时间年份为 0", text: "14:30:00", loc: time.UTC,
+			want: time.Date(0, 1, 1, 14, 30, 0, 0, time.UTC), wantLoc: time.UTC},
+		{name: "小数秒", text: "2024-06-15 14:30:00.123456", loc: time.UTC,
+			want: time.Date(2024, 6, 15, 14, 30, 0, 123456000, time.UTC), wantLoc: time.UTC},
+		{name: "RFC3339 Z 忽略 loc", text: "2024-06-15T14:30:00Z", loc: plus8,
+			want: time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)},
+		{name: "显式偏移忽略 loc", text: "2024-06-15 22:30:00+08:00", loc: time.UTC,
+			want: time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)},
+		{name: "带引号 JSON 兼容", text: `"2024-06-15T14:30:00Z"`, loc: plus8,
+			want: time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)},
+		{name: "零日期", text: "0000-00-00", want: time.Time{}},
+		{name: "零日期时间", text: "0000-00-00 00:00:00", want: time.Time{}},
+		{name: "零日期时间 6 位小数", text: "0000-00-00 00:00:00.000000", want: time.Time{}},
+		{name: "零日期时间 1 位小数", text: "0000-00-00 00:00:00.0", want: time.Time{}},
+
+		{name: "零日期尾随小数点", text: "0000-00-00 00:00:00.", wantErr: true},
+		{name: "零日期 7 位小数", text: "0000-00-00 00:00:00.0000000", wantErr: true},
+		{name: "零日期小数非零", text: "0000-00-00 00:00:00.000001", wantErr: true},
+		{name: "JSON null", text: "null", wantErr: true},
+		{name: "JSON null 带空格", text: " null", wantErr: true},
+		{name: "JSON 对象", text: "{}", wantErr: true},
+		{name: "JSON 数组", text: "[]", wantErr: true},
+		{name: "负时长 TIME", text: "-838:59:59", wantErr: true},
+		{name: "超 24 小时 TIME", text: "100:00:00", wantErr: true},
+		{name: "非法日期", text: "2024-02-30", wantErr: true},
+		{name: "前后空白", text: " 2024-01-02 ", wantErr: true},
+		{name: "非时间文本", text: "not-a-time", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseTimeText(tt.text, timeType, tt.loc)
+			if tt.wantErr {
+				if !errors.Is(err, ErrScanConvert) {
+					t.Fatalf("parseTimeText(%q) err = %v, want ErrScanConvert", tt.text, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseTimeText(%q) err = %v", tt.text, err)
+			}
+			if !got.Equal(tt.want) {
+				t.Fatalf("parseTimeText(%q) = %v, want %v", tt.text, got, tt.want)
+			}
+			if tt.want.IsZero() {
+				if !got.IsZero() {
+					t.Fatalf("parseTimeText(%q) = %v, want 零值", tt.text, got)
+				}
+				return
+			}
+			if tt.wantLoc != nil && got.Location() != tt.wantLoc {
+				t.Fatalf("parseTimeText(%q) location = %v, want %v", tt.text, got.Location(), tt.wantLoc)
+			}
+		})
+	}
 }

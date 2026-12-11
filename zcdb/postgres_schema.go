@@ -28,6 +28,9 @@ func (s *PostgresSchemaInspector) Tables(ctx context.Context) ([]TableInfo, erro
 // is_primary 用 EXISTS 子查询判定（pg_index.indkey 为 int2vector，可直接用 ANY 比较）；
 // Nullable 与 information_schema.columns.is_nullable 对齐：列自身 attnotnull 或列类型为带 NOT NULL
 // 的 DOMAIN（pg_type.typnotnull）都视为不可空。
+// 判定只取「直接」domain 的 typnotnull：嵌套 domain（CREATE DOMAIN d2 AS d1，d1 带 NOT NULL）
+// 与 information_schema 一样报可空，但实际写入 NULL 仍被基 domain 拒绝——属 PostgreSQL 元数据限制，
+// 刻意不递归判定以保持与 information_schema 一致（见 docs/reference/schema.md 的「三方言局限」）。
 // PostgreSQL 无 MySQL 的 EXTRA 元数据列，ColumnInfo.Extra 恒为空
 // （serial/bigserial 的自增语义经 Default 的 nextval(...) 表达式呈现）。
 func (s *PostgresSchemaInspector) Columns(ctx context.Context, table string) ([]ColumnInfo, error) {

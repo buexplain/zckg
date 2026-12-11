@@ -114,7 +114,7 @@ func FuzzScanRoundTrip(f *testing.F) {
 				t.Fatalf("query: %v", err)
 			}
 			var got fuzzScanRow
-			if err := ScanStructClose(rows, &got); err != nil {
+			if err := ScanStructClose(rows, &got, nil); err != nil {
 				t.Fatalf("scan: %v", err)
 			}
 			assertFuzzScanRow(t, got, s, i, r, b, nullableSet, nullable)
@@ -127,7 +127,7 @@ func FuzzScanRoundTrip(f *testing.F) {
 			}
 			if shape == 1 {
 				var got []fuzzScanRow
-				if err := ScanStructClose(rows, &got); err != nil {
+				if err := ScanStructClose(rows, &got, nil); err != nil {
 					t.Fatalf("scan slice: %v", err)
 				}
 				if len(got) != 2 {
@@ -139,7 +139,7 @@ func FuzzScanRoundTrip(f *testing.F) {
 				return
 			}
 			var got []*fuzzScanRow
-			if err := ScanStructClose(rows, &got); err != nil {
+			if err := ScanStructClose(rows, &got, nil); err != nil {
 				t.Fatalf("scan ptr slice: %v", err)
 			}
 			if len(got) != 2 || got[0] == nil || got[1] == nil {
@@ -155,7 +155,7 @@ func FuzzScanRoundTrip(f *testing.F) {
 				t.Fatalf("query nullable: %v", err)
 			}
 			var got fuzzScanNullRow
-			if err := ScanStructClose(rows, &got); err != nil {
+			if err := ScanStructClose(rows, &got, nil); err != nil {
 				t.Fatalf("scan nullable: %v", err)
 			}
 			want := ""
@@ -172,7 +172,7 @@ func FuzzScanRoundTrip(f *testing.F) {
 				t.Fatalf("query blob pointer: %v", err)
 			}
 			var got fuzzScanBlobPtrRow
-			if err := ScanStructClose(rows, &got); err != nil {
+			if err := ScanStructClose(rows, &got, nil); err != nil {
 				t.Fatalf("scan blob pointer: %v", err)
 			}
 			if b == nil {
@@ -194,7 +194,7 @@ func FuzzScanRoundTrip(f *testing.F) {
 				t.Fatalf("query empty: %v", err)
 			}
 			var single fuzzScanRow
-			if err := ScanStructClose(rows, &single); !errors.Is(err, sql.ErrNoRows) {
+			if err := ScanStructClose(rows, &single, nil); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("empty single scan err = %v, want sql.ErrNoRows", err)
 			}
 			rows, err = db.Query(`SELECT s, i, r, b, nullable FROM fuzz_scan WHERE id = 999`)
@@ -202,7 +202,7 @@ func FuzzScanRoundTrip(f *testing.F) {
 				t.Fatalf("query empty slice: %v", err)
 			}
 			var all []fuzzScanRow
-			if err := ScanStructClose(rows, &all); err != nil {
+			if err := ScanStructClose(rows, &all, nil); err != nil {
 				t.Fatalf("empty slice scan: %v", err)
 			}
 			if len(all) != 0 {

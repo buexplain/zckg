@@ -3,8 +3,8 @@
 `ScanStruct` / `ScanStructClose` 是**包级函数**（不是 Builder 方法），把原始 SQL 的 `*sql.Rows` 扫描进结构体。`Find`、`First`、`Paginate`、`KeyBy`、`Cursor`、`CursorBy` 内部复用同一套列映射与类型转换逻辑，因此本文的规则同样适用于这些终端方法。
 
 ```text
-func ScanStruct(rows *sql.Rows, dest any, tagName ...string) error
-func ScanStructClose(rows *sql.Rows, dest any, tagName ...string) error
+func ScanStruct(rows *sql.Rows, dest any, loc *time.Location, tagName ...string) error
+func ScanStructClose(rows *sql.Rows, dest any, loc *time.Location, tagName ...string) error
 ```
 
 典型用法是配合 [builder-exec](builder-exec.md) 中的原始 `DAO.Query`；示例统一包在 `func example()` 中，仅用于语法检查（`db`、`ctx`、`User` 是外部占位）。
@@ -29,7 +29,7 @@ func example() {
 	defer func() { _ = rows.Close() }() // ScanStruct 不关闭 rows，调用方负责
 
 	var users []User
-	if err := zcdb.ScanStruct(rows, &users); err != nil {
+	if err := zcdb.ScanStruct(rows, &users, nil); err != nil {
 		slog.Default().Error("scan users", "err", err)
 		return
 	}
@@ -40,7 +40,7 @@ func example() {
 		return
 	}
 	var user User
-	err = zcdb.ScanStructClose(rows2, &user) // 自动 rows2.Close()，无需 defer
+	err = zcdb.ScanStructClose(rows2, &user, nil) // 自动 rows2.Close()，无需 defer
 	if errors.Is(err, sql.ErrNoRows) {
 		slog.Default().Info("未找到记录")
 	}
@@ -83,7 +83,7 @@ func example() {
 		return
 	}
 	var users []zcUser
-	err = zcdb.ScanStructClose(rows, &users, "zc") // 第三个参数指定标签名，缺省为 "db"
+	err = zcdb.ScanStructClose(rows, &users, nil, "zc") // 第四个参数指定标签名，缺省为 "db"
 	_ = err
 }
 ```
@@ -123,7 +123,7 @@ func example() {
 		return
 	}
 	var rowsOut []userRow
-	err = zcdb.ScanStructClose(rows, &rowsOut) // id → Base.ID，extra 未匹配被忽略
+	err = zcdb.ScanStructClose(rows, &rowsOut, nil) // id → Base.ID，extra 未匹配被忽略
 	_ = err
 }
 ```
@@ -140,7 +140,7 @@ NULL 永远不是错误：非指针字段置零值，指针字段置 nil（`*[]b
 | `[]byte` | `[N]byte` 或命名 byte 数组 | 长度 ≥ N 时取前 N 个字节；长度不足返回 `ErrScanConvert` 且目标字段不变 |
 | `[]byte` / `string` | 其它切片（`[]int`、`[]string` 等） | 按 JSON 反序列化 |
 | `[]byte` / `string` | map（键为 string） | 按 JSON 反序列化；键非 string 的 map 不支持 |
-| `[]byte` / `string` | 时间类型（`time.Time` 及命名时间类型） | 按常见时间格式解析（日期、日期时间、RFC3339、纯时间；无时区按 UTC） |
+| `[]byte` / `string` | 时间类型（`time.Time` 及命名时间类型） | 按常见时间格式解析（日期、日期时间、RFC3339、纯时间；无时区按扫描入口给定的时区，缺省 UTC） |
 | `[]byte` / `string` | 其它结构体 | 按 JSON 反序列化 |
 | `[]byte` / `string` | 整数 | `strconv` 按**目标类型位宽**解析，溢出报错 |
 | `[]byte` / `string` | 无符号整数 | 按位宽解析，负值与溢出报错 |
@@ -163,7 +163,8 @@ NULL 永远不是错误：非指针字段置零值，指针字段置 nil（`*[]b
 - **字节切片→数组/命名 slice 不 panic**：短数组返回 `ErrScanConvert` 且不部分写入目标；等长/超长数组取前 N 个；命名 byte 元素 slice 逐元素转换。
 - **JSON 列**：数据库以文本/BLOB 存 JSON 时，扫入切片、string 键的 map、其它结构体都会自动反序列化（时间类型除外，见下条）；反序列化失败返回 `ErrScanConvert`，且错误链保留 `*json.SyntaxError`（可用 `errors.As` 提取）。
 - **时间列 → `string` 的 RFC3339 前提**：只有当驱动把时间列以 `time.Time` 返回时才会格式化为 RFC3339。MySQL 需要在 DSN 开启 `parseTime=true`（本库测试统一用 `parseTime=true&loc=Local`）；驱动返回文本且目标是 `string` 时按**原文本**保留。目标为 `time.Time` 时走下面的文本解析。
-- **文本 → 时间类型**：驱动把时间列以文本/BLOB 返回时（如 MySQL `parseTime=false` 的 DATE/DATETIME/TIMESTAMP、始终为文本的 `TIME`），扫描器按固定格式清单依次解析：RFC3339（含空格分隔变体）、日期时间（`2006-01-02 15:04:05[.fraction]`、可到分钟）、日期（`2006-01-02`）、纯时间（`15:04:05[.fraction]`）；时区支持 `Z`、`±hh`、`±hhmm`、`±hh:mm`，**无时区文本按 UTC 解释**（与 PostgreSQL/SQLite 驱动的裸时间语义一致）。纯时间解析为年份 0、1 月 1 日的时间点（与 lib/pq 一致）；MySQL `TIME` 的负值或超过 24 小时形态（`-838:59:59`、`100:00:00`）无法表示为时间点，返回 `ErrScanConvert`。**MySQL 零日期**（`0000-00-00`、`0000-00-00 00:00:00[.000000]`）解析为零值 `time.Time`，与 `parseTime=true` 时驱动的行为一致（文本与二进制协议均是）。带引号的 JSON RFC3339 文本仍兼容。
+- **文本 → 时间类型**：驱动把时间列以文本/BLOB 返回时（如 MySQL `parseTime=false` 的 DATE/DATETIME/TIMESTAMP、始终为文本的 `TIME`），扫描器按固定格式清单依次解析：RFC3339（含空格分隔变体）、日期时间（`2006-01-02 15:04:05[.fraction]`、可到分钟）、日期（`2006-01-02`）、纯时间（`15:04:05[.fraction]`）；时区支持 `Z`、`±hh`、`±hhmm`、`±hh:mm`，**无时区文本按扫描入口给定的时区解释**。纯时间解析为年份 0、1 月 1 日的时间点（与 lib/pq 一致）；MySQL `TIME` 的负值或超过 24 小时形态（`-838:59:59`、`100:00:00`）无法表示为时间点，返回 `ErrScanConvert`。**MySQL 零日期**（`0000-00-00`、`0000-00-00 00:00:00[.0…0]`，小数秒 1~6 位且全为 0）解析为零值 `time.Time`，与 `parseTime=true` 时驱动的行为一致（文本与二进制协议均是）；尾随小数点但没有小数位（`0000-00-00 00:00:00.`）不是合法零日期，报 `ErrScanConvert`。兜底只接受**带引号**的 JSON 字符串（兼容旧的 JSON RFC3339 文本），裸值与 `null` 一律报 `ErrScanConvert`。
+- **扫描时区（`loc`）与驱动对齐**：`ScanStruct`/`ScanStructClose` 的第三个参数就是「无时区时间文本」的解释位置，传 `nil` 按 UTC。它与连接 DSN 的 `loc` 一致时，文本路径才与 `parseTime=true` 的驱动路径得到同一时刻。Builder 的终端方法（`First`/`Find`/`Paginate` 等）无需调用方传参——连接池按**主库** DSN 自动推导（MySQL 取 `loc` 参数，其余驱动为 UTC）并透传到扫描入口；读写分离下扫描路径无法区分结果集来自主库还是从库，主从 DSN 的 `loc` 应保持一致。直接持有 `*sql.Rows` 时，由调用方把自己连接对应的时区传给 `ScanStruct`（无时区概念时传 `nil`）。
 - **命名类型的赋值安全**：`type status string` 之类的命名类型会先 `Convert` 到目标类型再赋值；这是 fuzz 发现过的 `reflect.Set` panic 防护点。
 - 无法转换时的兜底错误形如 `zcdb: scan value conversion failed: cannot convert <源类型> to <目标类型>`，时间文本解析失败形如 `cannot parse "<文本>" as time.Time`；行扫描层再包一层 `zcdb: scan row failed: %w`，`errors.Is` 仍可命中 `ErrScanConvert`。
 
@@ -184,7 +185,7 @@ NULL 永远不是错误：非指针字段置零值，指针字段置 nil（`*[]b
 ```go
 func example() {
 	var user User
-	err := zcdb.ScanStruct(rows, &user)
+	err := zcdb.ScanStruct(rows, &user, nil)
 	switch {
 	case err == nil:
 		fmt.Println(user.Name)

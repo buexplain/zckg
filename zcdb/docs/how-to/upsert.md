@@ -41,7 +41,7 @@ func example() {
 }
 ```
 
-SQL 的插入列顺序由**实际参与插入的字段**决定（结构体声明顺序、`db` 标签映射、nil 指针 / nil `any` 跳过），与 `uniqueBy`、`updateColumns` 的书写顺序无关。批量插入以首行为模板确定列集合，后续行缺失的列写入 `NULL`：
+SQL 的插入列顺序由**实际参与插入的字段**决定（结构体声明顺序、`db` 标签映射、nil 指针 / nil `any` 跳过），与 `uniqueBy`、`updateColumns` 的书写顺序无关。批量插入的列集合是各行非 nil 字段的并集，某行缺失的列写入 `NULL`：
 
 ```go
 func example() {

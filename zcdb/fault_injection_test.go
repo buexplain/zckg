@@ -461,7 +461,7 @@ func TestFaultInjection_RowsNext(t *testing.T) {
 		var dest []struct {
 			ID int `db:"id"`
 		}
-		if err := ScanStructClose(rows, &dest); !errors.Is(err, errInjectedFault) {
+		if err := ScanStructClose(rows, &dest, nil); !errors.Is(err, errInjectedFault) {
 			t.Fatalf("scan all rows err=%v, want injected fault (rows=%d)", err, len(dest))
 		}
 	})
@@ -477,7 +477,7 @@ func TestFaultInjection_ScanConversion(t *testing.T) {
 	var dest struct {
 		ID int `db:"id"`
 	}
-	if err := ScanStructClose(rows, &dest); !errors.Is(err, ErrScanConvert) {
+	if err := ScanStructClose(rows, &dest, nil); !errors.Is(err, ErrScanConvert) {
 		t.Fatalf("scan err=%v, want ErrScanConvert", err)
 	}
 }

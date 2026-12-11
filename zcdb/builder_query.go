@@ -47,7 +47,7 @@ func (b *Builder) First(ctx context.Context, dest any) error {
 	if err != nil {
 		return err
 	}
-	return ScanStructClose(rows, dest, b.tagName())
+	return ScanStructClose(rows, dest, b.scanLocation(), b.tagName())
 }
 
 // Find 查询多条记录，扫描到 dest。
@@ -68,7 +68,7 @@ func (b *Builder) Find(ctx context.Context, dest any) error {
 		return err
 	}
 
-	return ScanStructClose(rows, dest, b.tagName())
+	return ScanStructClose(rows, dest, b.scanLocation(), b.tagName())
 }
 
 // Pluck 提取单列值到切片。
@@ -253,12 +253,12 @@ func (b *Builder) keyBy(ctx context.Context, destMap reflect.Value, keyColumn st
 	fieldInfo := getScanFieldInfo(elemType, b.tagName())
 	for rows.Next() {
 		elem := reflect.New(elemType).Elem()
-		values := makeScanValues(columns, fieldInfo, elem)
+		values := makeScanValues(columns, fieldInfo, elem, b.scanLocation())
 		// 键列不在结构体字段中时，将其扫描目标替换为 key（在字段中时扫描后从字段取值）
 		key := reflect.New(destMap.Type().Key()).Elem()
 		keyInFields := keyIndex < len(info.Fields)
 		if !keyInFields {
-			values[keyIndex] = &nullSafeField{field: key}
+			values[keyIndex] = &nullSafeField{field: key, loc: b.scanLocation()}
 		}
 		if err := rows.Scan(values...); err != nil {
 			return fmt.Errorf("zcdb: keyBy scan row failed: %w", err)
@@ -317,7 +317,7 @@ func (b *Builder) Paginate(ctx context.Context, dest any) (totalCount int, err e
 		return 0, err
 	}
 
-	return total, ScanStructClose(rows, dest, b.tagName())
+	return total, ScanStructClose(rows, dest, b.scanLocation(), b.tagName())
 }
 
 // Count 查询记录总数。

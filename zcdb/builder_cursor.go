@@ -66,7 +66,7 @@ func (b *Builder) Cursor(ctx context.Context, dest any) iter.Seq[error] {
 
 		fieldInfo := getScanFieldInfo(destElem.Type(), b.tagName())
 		for rows.Next() {
-			values := makeScanValues(columns, fieldInfo, destElem)
+			values := makeScanValues(columns, fieldInfo, destElem, b.scanLocation())
 			if err := rows.Scan(values...); err != nil {
 				yield(fmt.Errorf("zcdb: cursor scan failed: %w", err))
 				return
@@ -206,7 +206,7 @@ func (b *Builder) CursorBy(ctx context.Context, dest any, chunkSize int, cursorC
 						more = true
 						break
 					}
-					values := makeScanValues(columns, fieldInfo, destElem)
+					values := makeScanValues(columns, fieldInfo, destElem, b.scanLocation())
 					if err := rows.Scan(values...); err != nil {
 						return false, fmt.Errorf("zcdb: cursor scan failed: %w", err)
 					}

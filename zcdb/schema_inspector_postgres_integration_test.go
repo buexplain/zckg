@@ -387,3 +387,68 @@ func TestPgInteg_SchemaInspector_DomainNotNull(t *testing.T) {
 		t.Error("向 NOT NULL DOMAIN 列插入 NULL 应失败")
 	}
 }
+
+// TestPgInteg_SchemaInspector_NestedDomainNotNull 锁定嵌套 domain 的判定边界：
+// pg_type.typnotnull 只反映「直接」domain，故 domain 套 domain 时实现与 information_schema
+// 都报可空，而实际写入 NULL 会被基 domain 拒绝——属 PostgreSQL 元数据限制，
+// docs/reference/schema.md 已注明。本用例锁死「与 information_schema 对齐」这一契约，
+// 避免后续误改为递归判定而与 information_schema 分叉。
+func TestPgInteg_SchemaInspector_NestedDomainNotNull(t *testing.T) {
+	db := openPgTestDB(t)
+	ctx := context.Background()
+	mustExec(t, db, `DROP TABLE IF EXISTS "test_nested_domain_cols"`)
+	mustExec(t, db, `DROP DOMAIN IF EXISTS "test_domain_nested"`)
+	mustExec(t, db, `DROP DOMAIN IF EXISTS "test_domain_base"`)
+	mustExec(t, db, `CREATE DOMAIN "test_domain_base" AS text NOT NULL`)
+	mustExec(t, db, `CREATE DOMAIN "test_domain_nested" AS "test_domain_base"`)
+	mustExec(t, db, `CREATE TABLE "test_nested_domain_cols" ("n" "test_domain_nested")`)
+	t.Cleanup(func() {
+		mustExec(t, db, `DROP TABLE IF EXISTS "test_nested_domain_cols"`)
+		mustExec(t, db, `DROP DOMAIN IF EXISTS "test_domain_nested"`)
+		mustExec(t, db, `DROP DOMAIN IF EXISTS "test_domain_base"`)
+	})
+
+	inspector, err := db.Schema()
+	if err != nil {
+		t.Fatalf("Schema() error: %v", err)
+	}
+	columns, err := inspector.Columns(ctx, "test_nested_domain_cols")
+	if err != nil {
+		t.Fatalf("Columns() error: %v", err)
+	}
+	if len(columns) != 1 || columns[0].Name != "n" {
+		t.Fatalf("列 = %+v, want 单列 n", columns)
+	}
+	if !columns[0].Nullable {
+		t.Errorf("嵌套 domain 列应与 information_schema 一致报可空，实际 nullable=%v", columns[0].Nullable)
+	}
+
+	// 外部权威对照：information_schema 同样报 YES
+	rows, err := db.Query(ctx, `SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'test_nested_domain_cols'`)
+	if err != nil {
+		t.Fatalf("查询 information_schema 失败: %v", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			t.Errorf("关闭 information_schema 结果集失败: %v", cerr)
+		}
+	}()
+	if !rows.Next() {
+		t.Fatal("information_schema 无结果行")
+	}
+	var isNullable string
+	if err := rows.Scan(&isNullable); err != nil {
+		t.Fatalf("扫描 information_schema 失败: %v", err)
+	}
+	if isNullable != "YES" {
+		t.Errorf("information_schema is_nullable = %s, want YES（实现与之对齐）", isNullable)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("information_schema 遍历失败: %v", err)
+	}
+
+	// 实际约束仍由基 domain 强制：写入 NULL 必须失败
+	if _, err := db.Exec(ctx, `INSERT INTO "test_nested_domain_cols" ("n") VALUES (NULL)`); err == nil {
+		t.Error("向嵌套 domain 列插入 NULL 应被基 domain 拒绝")
+	}
+}

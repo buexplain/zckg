@@ -1,6 +1,7 @@
 package zcdb
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -861,4 +862,98 @@ func TestToSnakeCase(t *testing.T) {
 			t.Errorf("toSnakeCase(%q) = %q, want %q", tt.input, result, tt.expected)
 		}
 	}
+}
+
+// TestExtractInsertData_BatchNilColumnUnion 锁定批量插入的列集合是各行「非 nil 且可用」字段的并集：
+// 首行 nil 不得让后续行的值被静默丢弃（修复前整列被丢弃），首行缺失的列传 nil；
+// 所有行都为 nil 的列仍然整列跳过；全部行都没有可用字段时返回 ErrNoFields。
+func TestExtractInsertData_BatchNilColumnUnion(t *testing.T) {
+	type row struct {
+		ID   int64  `db:"id"`
+		Name string `db:"name"`
+		Note any    `db:"note"`
+	}
+
+	t.Run("首行 nil 次行有值", func(t *testing.T) {
+		cols, rows, err := extractInsertData([]row{
+			{ID: 1, Name: "first"},
+			{ID: 2, Name: "second", Note: "kept"},
+		}, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantCols := []string{"id", "name", "note"}
+		if !reflect.DeepEqual(cols, wantCols) {
+			t.Fatalf("cols = %v, want %v", cols, wantCols)
+		}
+		if len(rows) != 2 || len(rows[0]) != 3 || len(rows[1]) != 3 {
+			t.Fatalf("rows = %v, want 2 行 × 3 列", rows)
+		}
+		if rows[0][2] != nil {
+			t.Errorf("首行缺失列应传 nil，实际 %v", rows[0][2])
+		}
+		if rows[1][2] != "kept" {
+			t.Errorf("次行值被丢弃：%v", rows[1][2])
+		}
+	})
+
+	t.Run("次行 nil 首行有值", func(t *testing.T) {
+		cols, rows, err := extractInsertData([]row{
+			{ID: 1, Name: "first", Note: "kept"},
+			{ID: 2, Name: "second"},
+		}, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(cols, []string{"id", "name", "note"}) {
+			t.Fatalf("cols = %v", cols)
+		}
+		if rows[0][2] != "kept" || rows[1][2] != nil {
+			t.Fatalf("rows = %v, want 首行 kept、次行 nil", rows)
+		}
+	})
+
+	t.Run("所有行都为 nil 的列整列跳过", func(t *testing.T) {
+		cols, rows, err := extractInsertData([]row{
+			{ID: 1, Name: "a"},
+			{ID: 2, Name: "b"},
+		}, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(cols, []string{"id", "name"}) {
+			t.Fatalf("cols = %v, want [id name]", cols)
+		}
+		if len(rows[0]) != 2 || len(rows[1]) != 2 {
+			t.Fatalf("rows = %v, want 每行 2 列", rows)
+		}
+	})
+
+	t.Run("指针字段同样取并集", func(t *testing.T) {
+		type ptrRow struct {
+			ID    int64   `db:"id"`
+			Email *string `db:"email"`
+		}
+		mail := "b@test.com"
+		cols, rows, err := extractInsertData([]ptrRow{{ID: 1}, {ID: 2, Email: &mail}}, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(cols, []string{"id", "email"}) {
+			t.Fatalf("cols = %v, want [id email]", cols)
+		}
+		if rows[0][1] != nil || rows[1][1] != mail {
+			t.Fatalf("rows = %v, want 首行 nil、次行 %q", rows, mail)
+		}
+	})
+
+	t.Run("所有行全部字段为 nil 返回 ErrNoFields", func(t *testing.T) {
+		type nilRow struct {
+			Note any     `db:"note"`
+			Mail *string `db:"mail"`
+		}
+		if _, _, err := extractInsertData([]nilRow{{}, {}}, ""); !errors.Is(err, ErrNoFields) {
+			t.Fatalf("err = %v, want ErrNoFields", err)
+		}
+	})
 }

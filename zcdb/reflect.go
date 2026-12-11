@@ -151,13 +151,14 @@ func collectStructFields(t reflect.Type, tagName string) []structField {
 //
 // 非结构体/切片类型返回 ErrInvalidStruct；空切片返回 ErrEmptyData；所有字段均为 nil 返回 ErrNoFields。
 //
-// 字段值处理规则（单结构体 & 切片首行）：
+// 字段值处理规则（单结构体）：
 //   - any(interface{}) 字段：nil → 该列被跳过；非 nil → fv.Elem().Interface()
 //   - 指针（*T）字段：nil → 该列被跳过；非 nil → fv.Elem().Interface() 解引用
 //   - 其它类型：直接 fv.Interface()（含 Expression 与具体值类型）
 //
-// 切片逐行填值规则（列由首行确定）：
-//   - any/指针字段：nil → 传入 nil（SQL NULL）；非 nil → 解引用
+// 切片逐行填值规则（列由**所有行**共同确定）：
+//   - 列集合 = 各行「可用且非 nil」字段的并集（按结构体字段顺序），所有行都为 nil 的列仍然跳过；
+//   - any/指针字段：nil 或不可用（nil 嵌入指针）→ 传入 nil（SQL NULL）；非 nil → 解引用
 //   - 其它类型：直接 fv.Interface()
 //
 // 返回 (列名列表, 值的二维切片, error)
@@ -234,31 +235,8 @@ func extractInsertRows(v reflect.Value, tagName string) (columns []string, rows 
 		return nil, nil, ErrNoFields
 	}
 
-	// 用首行的非 nil、可用字段确定所有行共用的列。
-	first := v.Index(0)
-	if first.Kind() == reflect.Ptr {
-		if first.IsNil() {
-			return nil, nil, ErrInvalidStruct
-		}
-		first = first.Elem()
-	}
-
-	var colIndices [][]int
-	for _, f := range info.Fields {
-		fv, ok := fieldByIndexSafe(first, f.Index)
-		if !ok {
-			continue
-		}
-		if (fv.Kind() == reflect.Interface || fv.Kind() == reflect.Ptr) && fv.IsNil() {
-			continue
-		}
-		columns = append(columns, f.Column)
-		colIndices = append(colIndices, f.Index)
-	}
-	if len(columns) == 0 {
-		return nil, nil, ErrNoFields
-	}
-
+	// 先把每一行解引用成结构体值；nil 指针元素无法提供任何字段，按既有契约报错。
+	elems := make([]reflect.Value, v.Len())
 	for i := 0; i < v.Len(); i++ {
 		elem := v.Index(i)
 		if elem.Kind() == reflect.Ptr {
@@ -267,8 +245,33 @@ func extractInsertRows(v reflect.Value, tagName string) (columns []string, rows 
 			}
 			elem = elem.Elem()
 		}
-		row := make([]any, 0, len(colIndices))
-		for _, idx := range colIndices {
+		elems[i] = elem
+	}
+
+	// 列集合取所有行「可用且非 nil」字段的并集：首行 nil 不再让后续行的值被静默丢弃，
+	// 所有行都为 nil 的列仍然跳过（与单结构体的 nil 跳过语义一致）。
+	var selected [][]int
+	for _, f := range info.Fields {
+		for _, elem := range elems {
+			fv, ok := fieldByIndexSafe(elem, f.Index)
+			if !ok {
+				continue
+			}
+			if (fv.Kind() == reflect.Interface || fv.Kind() == reflect.Ptr) && fv.IsNil() {
+				continue
+			}
+			columns = append(columns, f.Column)
+			selected = append(selected, f.Index)
+			break
+		}
+	}
+	if len(columns) == 0 {
+		return nil, nil, ErrNoFields
+	}
+
+	for _, elem := range elems {
+		row := make([]any, 0, len(selected))
+		for _, idx := range selected {
 			fv, ok := fieldByIndexSafe(elem, idx)
 			if !ok {
 				// nil 嵌入指针：该列取不到值，按 NULL 处理。

@@ -229,6 +229,7 @@ SQLite 的表名与索引名都要拼进 `PRAGMA` 语句：两者都经 `Grammar
 | 降序标注缺失 | 三方言 | `DESC` 不体现在 `Columns` 中 |
 | 生成列表达式缺失 | MySQL | `Extra` 只标注 `STORED/VIRTUAL GENERATED`，不含 `GENERATION_EXPRESSION` |
 | 主键列可存 NULL 的反直觉行为 | SQLite | rowid 表的非 `INTEGER` 主键（如 `k TEXT PRIMARY KEY`、联合主键）可以存 NULL（历史行为），`Nullable` 为 `true` 是准确的；`WITHOUT ROWID` 主键与 `INTEGER PRIMARY KEY` 别名不可存 NULL，前者由 PRAGMA `notnull=1` 给出、后者由列查询修正为 `false` |
+| 嵌套 DOMAIN 的 NOT NULL 不计入 | PostgreSQL | 判定式只取**直接** domain 的 `typnotnull`，与 `information_schema.columns.is_nullable` 逐字一致；`CREATE DOMAIN d2 AS d1`（`d1` 带 NOT NULL）时两者都报可空，但实际写入 NULL 仍被基 domain 拒绝——属 PostgreSQL 元数据限制，zcdb 刻意不递归判定以保持与 information_schema 对齐 |
 | 主键命名不统一 | 三方言 | MySQL 固定 `PRIMARY`；SQLite 合成行固定 `PRIMARY`；PostgreSQL 用实际名（如 `users_pkey`），按 `Primary` 标记而非名字定位 |
 | 自增/生成列默认值缺失 | MySQL / SQLite | 自增与生成列的 `Default` 为 `nil`，语义只在 `Extra`（MySQL）或建表语句中 |
 | 显式 `DEFAULT NULL` 与无默认值不可区分 | MySQL | `COLUMN_DEFAULT` 同为 SQL NULL，`SHOW CREATE TABLE` 也一律打印 `DEFAULT NULL`；`Default=nil` 只表示未取得非 NULL 默认值 |

@@ -1506,7 +1506,7 @@ func TestPgInteg_Bug_OnSQLPanicRecovered(t *testing.T) {
 	var dest []struct {
 		Cnt int `db:"cnt"`
 	}
-	err = ScanStructClose(rows, &dest)
+	err = ScanStructClose(rows, &dest, nil)
 	assertNoError(t, err)
 	if len(dest) != 1 || dest[0].Cnt != 6 {
 		t.Errorf("query after panicked callback: expected cnt=6, got %+v", dest)

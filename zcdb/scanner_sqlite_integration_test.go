@@ -22,7 +22,7 @@ func TestSQLiteInteg_ScanStruct_ErrorPaths(t *testing.T) {
 	}
 	if err := ScanStruct(rows, struct {
 		Name string `db:"name"`
-	}{}); err == nil {
+	}{}, nil); err == nil {
 		t.Error("expected error for non-pointer dest, got nil")
 	}
 	rows.Close()
@@ -32,7 +32,7 @@ func TestSQLiteInteg_ScanStruct_ErrorPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query error: %v", err)
 	}
-	if err := ScanStruct(rows, new(int)); err == nil {
+	if err := ScanStruct(rows, new(int), nil); err == nil {
 		t.Error("expected error for *int dest, got nil")
 	}
 	rows.Close()
@@ -43,7 +43,7 @@ func TestSQLiteInteg_ScanStruct_ErrorPaths(t *testing.T) {
 		t.Fatalf("query error: %v", err)
 	}
 	var ints []int
-	if err := ScanStruct(rows, &ints); err == nil {
+	if err := ScanStruct(rows, &ints, nil); err == nil {
 		t.Error("expected error for *[]int dest, got nil")
 	}
 	rows.Close()
@@ -53,7 +53,7 @@ func TestSQLiteInteg_ScanStruct_ErrorPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query error: %v", err)
 	}
-	if err := ScanStructClose(rows, new(int)); err == nil {
+	if err := ScanStructClose(rows, new(int), nil); err == nil {
 		t.Error("expected error for *int dest via ScanStructClose, got nil")
 	}
 }

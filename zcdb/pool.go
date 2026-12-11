@@ -28,6 +28,18 @@ type Pool struct {
 	maxIdleConns          int
 	connMaxLifetimeSecond int
 	connectTimeout        time.Duration
+	// scanLoc 是主库 DSN 推导出的「无时区时间文本」解释位置（建池时确定、不可变）。
+	scanLoc *time.Location
+}
+
+// scanLocation 返回本连接池扫描文本时间列时使用的时区（包内使用，不对外暴露）。
+// 由主库 DSN 推导（MySQL 取 loc 参数，其余驱动为 UTC），从库 DSN 不参与推导——
+// 扫描路径无法区分结果集来自主库还是从库，读写分离部署应保持主从 DSN 的 loc 一致。
+func (p *Pool) scanLocation() *time.Location {
+	if p.scanLoc == nil {
+		return time.UTC
+	}
+	return p.scanLoc
 }
 
 // PoolConfig 连接池配置。
@@ -104,6 +116,7 @@ func NewPool(ctx context.Context, cfg PoolConfig) (*Pool, error) {
 	pool := &Pool{
 		master:                master,
 		driverName:            cfg.DriverName,
+		scanLoc:               scanLocFromDSN(cfg.DriverName, cfg.DSN),
 		maxOpenConns:          maxOpenConns,
 		maxIdleConns:          maxIdleConns,
 		connMaxLifetimeSecond: connMaxLifetimeSecond,
