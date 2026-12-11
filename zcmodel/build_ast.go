@@ -5,6 +5,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"strings"
 )
 
 // genKind 标识骨架中的生成声明种类（Entity/DO 结构体、ToDO 方法），
@@ -209,4 +211,45 @@ func collectRegenerationRefs(file *ast.File, entityName, entityCode, doName, doC
 	}
 	collectSelectorRefs(genFile, usedRefs)
 	return oldGenRefs, usedRefs, nil
+}
+
+// checkFieldMethodConflicts 检查既有文件中 Entity/DO 上的方法是否与待生成字段同名。
+// Go 不允许结构体字段与方法同名（编译期错误），而落盘前只做 go/format 语法自校验，
+// 因此必须在写入前判定并返回错误，保持原文件不变。
+// 存量文件里的用户方法（含遗留的 ToEntity）不会被生成器移除，一旦与新字段同名产物即不可编译。
+// 文件不存在、为空或解析失败时不做判定（解析失败由 writeOrReplaceStruct 统一报错）。
+func checkFieldMethodConflicts(filePath, entityName, doName string, fieldNames []string) error {
+	content, err := os.ReadFile(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if strings.TrimSpace(string(content)) == "" {
+		return nil
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), filePath, content, parser.ParseComments)
+	if err != nil {
+		return nil
+	}
+	fields := make(map[string]bool, len(fieldNames))
+	for _, name := range fieldNames {
+		fields[name] = true
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil {
+			continue
+		}
+		recv := receiverTypeName(fn)
+		if recv != entityName && recv != doName {
+			continue
+		}
+		if fields[fn.Name.Name] {
+			return fmt.Errorf("既有文件 %s 中 %s 上的方法 %s 与待生成的字段同名，产物无法编译；请先改名或删除该方法",
+				filePath, recv, fn.Name.Name)
+		}
+	}
+	return nil
 }

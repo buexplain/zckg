@@ -74,7 +74,8 @@
 
 1. **落盘前语法自校验**：`writeGeneratedFile` 在写出前对完整文件内容执行 `go/format.Source`（内部含 `go/parser` 解析），任何语法非法的产物都直接报错、不落盘；
 2. **原子写入**：`writeFileAtomic` 在同目录创建临时文件写入后 rename 覆盖目标（Windows 上 rename 可直接覆盖已存在文件），进程中断/磁盘满不留下截断的目标文件，且保留目标文件原权限位（不存在时用 `0644`）；Write/Chmod/Close/Rename 任一失败都保持目标原字节并清理临时文件。内部 `writeFileAtomicWithOps` seam 允许测试注入 Write/Chmod/Close 故障；
-3. **存量文件解析失败不覆盖**：已有文件无法被 `go/parser` 解析时直接报错返回，绝不覆盖用户代码。
+3. **存量文件解析失败不覆盖**：已有文件无法被 `go/parser` 解析时直接报错返回，绝不覆盖用户代码；
+4. **字段与方法同名不覆盖**：既有文件里 Entity/DO 上的用户方法（含遗留的 `ToEntity`）与待生成字段同名时，产物会「字段与方法同名」而无法编译，`checkFieldMethodConflicts` 在写入前报错并保持原文件逐字节不变。
 
 ### 失败矩阵
 

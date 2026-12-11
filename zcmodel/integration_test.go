@@ -1278,7 +1278,7 @@ func TestInteg_MySQL_TimeTextToTime(t *testing.T) {
 	var asTime struct {
 		Time time.Time `db:"c_time"`
 	}
-	if err := zcdb.ScanStruct(rows, &asTime); err != nil {
+	if err := zcdb.ScanStruct(rows, &asTime, nil); err != nil {
 		_ = rows.Close()
 		t.Fatalf("TIME → time.Time 应成功，实际 %v", err)
 	}
@@ -1297,7 +1297,7 @@ func TestInteg_MySQL_TimeTextToTime(t *testing.T) {
 	var asString struct {
 		Time string `db:"c_time"`
 	}
-	if err := zcdb.ScanStruct(rows, &asString); err != nil {
+	if err := zcdb.ScanStruct(rows, &asString, nil); err != nil {
 		_ = rows.Close()
 		t.Fatalf("TIME → string 应成功，实际 %v", err)
 	}
@@ -1400,7 +1400,7 @@ func scanGeneratedEntity(t *testing.T, dao *zcdb.DBDao, generated, entityName st
 	}()
 
 	dest := reflect.New(dynType)
-	if err := zcdb.ScanStruct(rows, dest.Interface(), "db"); err != nil {
+	if err := zcdb.ScanStruct(rows, dest.Interface(), nil, "db"); err != nil {
 		t.Fatalf("ScanStruct 失败（生成类型与驱动返回值不兼容）: %v", err)
 	}
 

@@ -28,7 +28,9 @@ import (
 //  5. 将生成代码写入 {OutputDir}/{文件名}.go（OutputDir 为空时报错），已存在的文件采用「骨架保持式合并」——
 //     顶层声明的排列结构不变，生成声明（Entity/DO 结构体、ToDO 方法）在原位替换，
 //     用户代码的内容与顺序原位保留（整个产物最终统一经 go/format 格式化）；
-//     落盘前对完整内容做 go/format 自校验，非法产物直接报错不写文件。
+//     落盘前对完整内容做 go/format 自校验，非法产物直接报错不写文件；
+//     写入前还要判定既有文件里 Entity/DO 上的用户方法是否与待生成字段同名（字段与方法同名无法编译，
+//     而 go/format 只校验语法），命中即报错并保持原文件不变。
 func Generate(input Input) error {
 	// 校验数据库方言
 	switch input.Dialect {
@@ -168,6 +170,16 @@ func Generate(input Input) error {
 	// 防御性二次校验：清理后仍必须位于输出目录内，双保险防止任何意外逃逸
 	if !isPathWithinDir(input.OutputDir, filePath) {
 		return fmt.Errorf("输出文件路径逃逸输出目录: %s", filePath)
+	}
+
+	// 落盘前判定：既有文件里 Entity/DO 上的用户方法若与待生成字段同名，产物无法编译
+	// （go/format 只校验语法），必须报错并保持原文件不变。
+	fieldNames := make([]string, 0, len(columns))
+	for i := range columns {
+		fieldNames = append(fieldNames, columns[i].StructFieldInfo.Name)
+	}
+	if err := checkFieldMethodConflicts(filePath, entityName, doName, fieldNames); err != nil {
+		return err
 	}
 
 	if err := writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode, neededImports); err != nil {

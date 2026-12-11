@@ -42,7 +42,7 @@
 13. **不生成 `ToEntity`**：DO 字段为 `any`，还原成 Entity 只能靠精确类型断言，而 `database/sql` 扫描（整型给 `int64`）、JSON 反序列化（数字给 `float64`）与指针赋值都会让断言失败并被静默跳过，全量转换形态不可安全使用；生成器只产出 Entity → DO 的 `ToDO`（值类型赋给 `any` 必然成功），字段名 `ToEntity` 也因此不再被拒绝。实现：`build.go` `buildToDOMethod`、`generate.go` `Generate`；测试：`TestGenerate`（断言产物不含 `ToEntity`）、`TestGenerate_ToEntityFieldNameAllowed`。
 14. **元数据是快照**：`ddl`/`primary_key`/索引块不自动刷新，表结构变化需重新 `Generate`。实现：`generate.go` `Generate` 透传 `Column`/`Indexes`；测试：`TestGenerate_SampleWithMetadataGolden`、`TestGenerate_LegacyInputDelta`。
 15. **表名/文件名主动校验**：空名、非法 UTF-8、`.`/`..`、路径分隔符、Windows 非法字符、首字符、导出结构体名前缀、Go 文件名构建规则都在写文件前拒绝。实现：`generate.go` `validateTableName`、`resolveFileName`、`goFileNameConflict`；测试：`TestGenerate_TableNameEscape`、`TestGenerate_FileNameConflictWithGoRules`、`TestGenerate_InvalidFileName`、`TestGoFileNameConflict`。
-16. **指针开关与 ToDO nil 语义**：`NullableAsPointer` 默认关闭、`TimeAsValue` 默认关闭（时间列恒 `*time.Time`）；`[]byte` 不加指针，显式 `StructFieldInfo.Type` 不受开关影响。`ToDO` 对指针列解引用赋值、nil 时把 DO 字段置 nil（zcdb 写路径跳过该列），不把 `*T` 直接放进 `any`。实现：`generate.go` `resolveStructFieldType`、`build.go` `buildToDOMethod`；测试：`TestResolveStructFieldType`、`TestBuildToDOMethod_PointerFields`、`TestGenerate_NullablePointerFields`。
+16. **指针开关与 ToDO nil 语义**：`NullableAsPointer` 默认关闭、`TimeAsValue` 默认关闭（时间列恒 `*time.Time`）；`[]byte` 不加指针，显式 `StructFieldInfo.Type` 不受开关影响。`ToDO` 对指针列解引用赋值、nil 时把 DO 字段置 nil（zcdb 单条写路径跳过该列；批量 Insert 的列集合是各行非 nil 字段的并集、nil 行写 SQL NULL），不把 `*T` 直接放进 `any`。实现：`generate.go` `resolveStructFieldType`、`build.go` `buildToDOMethod`；测试：`TestResolveStructFieldType`、`TestBuildToDOMethod_PointerFields`、`TestGenerate_NullablePointerFields`。
 
 ## 相关
 

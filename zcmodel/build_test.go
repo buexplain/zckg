@@ -872,7 +872,7 @@ func fuzzExpectedDDLExtra(extra string) []string {
 }
 
 // TestBuildToDOMethod_PointerFields 验证指针字段的 ToDO 生成：
-// 非 nil 时解引用赋值（DO 的 any 不能承载指针），nil 时把 DO 字段置 nil（zcdb 跳过该列）。
+// 非 nil 时解引用赋值（DO 的 any 不能承载指针），nil 时把 DO 字段置 nil（zcdb 单条写路径跳过该列）。
 func TestBuildToDOMethod_PointerFields(t *testing.T) {
 	columns := []Column{
 		{StructFieldInfo: StructFieldInfo{Name: "Name", Type: "*string"}},

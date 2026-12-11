@@ -2179,3 +2179,161 @@ func TestGenerate_NullablePointerFields(t *testing.T) {
 	}, "可空指针产物")
 	requireGoBuildSource(t, got)
 }
+
+// TestGenerate_LegacyUserMethodFieldConflict 锁定失败安全：存量文件里 Entity/DO 上有用户手写方法时，
+// 若待生成字段与该方法同名，产物会「字段与方法同名」而无法编译（go/format 只校验语法），
+// Generate 必须返回错误、保持原文件逐字节不变且不留临时文件。
+// 触发条件：v1.12.1 及更早生成的文件带 DO.ToEntity，且表新增映射为 ToEntity 的列。
+// 同时锁定反向：方法名不与任何字段冲突时，再生成照常进行且用户方法原位保留。
+func TestGenerate_LegacyUserMethodFieldConflict(t *testing.T) {
+	legacy := `package model
+
+type UserInfoEntity struct {
+	ID int64
+}
+
+func (e *UserInfoEntity) ToDO(userInfoDO ...*UserInfoDO) *UserInfoDO {
+	var d *UserInfoDO
+	if len(userInfoDO) > 0 && userInfoDO[0] != nil {
+		d = userInfoDO[0]
+	} else {
+		d = &UserInfoDO{}
+	}
+	d.ID = e.ID
+	return d
+}
+
+type UserInfoDO struct {
+	ID any
+}
+
+func (d *UserInfoDO) ToEntity(e ...*UserInfoEntity) *UserInfoEntity {
+	var ent *UserInfoEntity
+	if len(e) > 0 && e[0] != nil {
+		ent = e[0]
+	} else {
+		ent = &UserInfoEntity{}
+	}
+	if v, ok := d.ID.(int64); ok {
+		ent.ID = v
+	}
+	return ent
+}
+`
+	setup := func(t *testing.T) (string, string, []byte) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "model")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("创建输出目录失败: %v", err)
+		}
+		path := filepath.Join(dir, "user_info.go")
+		if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+			t.Fatalf("写入存量文件失败: %v", err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读取存量文件失败: %v", err)
+		}
+		return dir, path, before
+	}
+
+	t.Run("存量 ToEntity 与同名列冲突", func(t *testing.T) {
+		dir, path, before := setup(t)
+		err := Generate(Input{
+			OutputDir: dir,
+			Dialect:   DialectMysql,
+			TableName: "user_info",
+			Columns: []*Column{
+				{Name: "id", Type: "bigint"},
+				{Name: "to_entity", Type: "text"},
+			},
+		})
+		if err == nil {
+			t.Fatal("字段与存量方法同名时应报错，实际成功")
+		}
+		if !strings.Contains(err.Error(), "ToEntity") {
+			t.Errorf("错误信息应指出冲突方法名 ToEntity，实际: %v", err)
+		}
+		after, rerr := os.ReadFile(path)
+		if rerr != nil {
+			t.Fatalf("读取生成后文件失败: %v", rerr)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatalf("原文件必须逐字节不变\n原内容:\n%s\n现内容:\n%s", before, after)
+		}
+		entries, derr := os.ReadDir(dir)
+		if derr != nil {
+			t.Fatalf("读取目录失败: %v", derr)
+		}
+		if len(entries) != 1 || entries[0].Name() != "user_info.go" {
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Fatalf("目录应只含原文件，实际 %v", names)
+		}
+	})
+
+	t.Run("Entity 上的用户方法与同名列冲突", func(t *testing.T) {
+		dir, path, before := setup(t)
+		// 在 Entity 上补一个与列同名的用户方法
+		withEntityMethod := strings.Replace(legacy,
+			"func (e *UserInfoEntity) ToDO(",
+			"func (e *UserInfoEntity) Nickname() string { return \"\" }\n\nfunc (e *UserInfoEntity) ToDO(", 1)
+		if err := os.WriteFile(path, []byte(withEntityMethod), 0o644); err != nil {
+			t.Fatalf("改写存量文件失败: %v", err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读取存量文件失败: %v", err)
+		}
+		err = Generate(Input{
+			OutputDir: dir,
+			Dialect:   DialectMysql,
+			TableName: "user_info",
+			Columns: []*Column{
+				{Name: "id", Type: "bigint"},
+				{Name: "nickname", Type: "varchar(32)"},
+			},
+		})
+		if err == nil {
+			t.Fatal("Entity 上的用户方法与字段同名时应报错，实际成功")
+		}
+		if !strings.Contains(err.Error(), "Nickname") {
+			t.Errorf("错误信息应指出冲突方法名 Nickname，实际: %v", err)
+		}
+		after, rerr := os.ReadFile(path)
+		if rerr != nil {
+			t.Fatalf("读取生成后文件失败: %v", rerr)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatal("原文件必须逐字节不变")
+		}
+	})
+
+	t.Run("无冲突时照常再生成并保留用户方法", func(t *testing.T) {
+		dir, path, _ := setup(t)
+		if err := Generate(Input{
+			OutputDir: dir,
+			Dialect:   DialectMysql,
+			TableName: "user_info",
+			Columns: []*Column{
+				{Name: "id", Type: "bigint"},
+				{Name: "nickname", Type: "varchar(32)"},
+			},
+		}); err != nil {
+			t.Fatalf("无冲突时再生成应成功: %v", err)
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读取生成文件失败: %v", err)
+		}
+		got := string(content)
+		if !strings.Contains(got, "func (d *UserInfoDO) ToEntity(") {
+			t.Errorf("存量用户 ToEntity 应原位保留:\n%s", got)
+		}
+		if !regexp.MustCompile(`Nickname\s+string\s`).MatchString(got) {
+			t.Errorf("新字段应写入 Entity:\n%s", got)
+		}
+	})
+}

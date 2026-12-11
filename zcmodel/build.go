@@ -32,7 +32,8 @@ func generatedLocalNames(reserved map[string]bool, bases ...string) []string {
 // 变参语义为「无条件覆盖 dst 并返回 dst」：传入的 DO 实例被逐字段整体覆盖（不保留旧值、不拷贝），
 // 返回的就是该实例本身；因此调用方不得跨迭代持有同一指针——复用同一个 dst 会让先前的转换结果被后续调用覆盖。
 // 值类型字段直接赋给 DO 的 any 字段；指针字段（时间列或可空列）解引用后赋值，nil 时把 DO 字段置为 nil
-// （zcdb 对 any == nil 的字段跳过该列，从而支持部分写入；显式写 SQL NULL 需调用方自行使用 Expression）。
+// （zcdb 单条 Insert/Update 对 any == nil 的字段跳过该列，从而支持部分写入；批量 Insert 的列集合是各行
+// 非 nil 字段的并集，nil 行写 SQL NULL；显式写 SQL NULL 需调用方自行使用 Expression）。
 // reserved 为字段类型引用到的 import 本地名，生成方法必须避开这些标识符。
 func buildToDOMethod(entityName, doName string, columns []Column, reserved map[string]bool) string {
 	var buf bytes.Buffer

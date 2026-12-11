@@ -115,7 +115,7 @@ if e.Nickname != nil {
 
 > 变参语义是「无条件覆盖 dst 并返回 dst」：值类型字段直接覆盖，指针字段非 nil 时解引用覆盖、nil 时清空为 nil（不保留旧值）。因此**不可跨迭代持有同一指针**——在循环中复用同一个 dst 会让先前迭代的转换结果被后续调用覆盖；需要保留多个结果时每次传入新的实例或不传参。
 >
-> 指针字段 nil 在 zcdb 写路径中表示**跳过该列**（部分写入），不是 SQL NULL；需要显式写 NULL 时请自行使用 `zcdb.Expression("NULL")`。DO 的 `any` 不能直接承载 `*T`（database/sql 不接受指针参数），因此生成的方法一律解引用后再赋值。
+> 指针字段 nil 在 zcdb 写路径中表示**跳过该列**（部分写入），不是 SQL NULL；需要显式写 NULL 时请自行使用 `zcdb.Expression("NULL")`。批量 `Insert`（切片）时列集合是**各行**非 nil 字段的并集：某行该列为 nil 会写入 SQL NULL，所有行都为 nil 才整列跳过。DO 的 `any` 不能直接承载 `*T`（database/sql 不接受指针参数），因此生成的方法一律解引用后再赋值。
 >
 > 生成器**不再产出** DO → Entity 的 `ToEntity` 方法：DO 字段是 `any`，还原成 Entity 只能靠精确类型断言，而 `database/sql` 扫描（整型给 `int64`）、JSON 反序列化（数字给 `float64`）与指针赋值都会让断言失败并被静默跳过，全量转换形态不可安全使用。DO → Entity 由用户按实际数据来源自行实现；存量文件里遗留的 `ToEntity` 视为用户代码，再生成时原位保留，既不删除也不替换。
 >
