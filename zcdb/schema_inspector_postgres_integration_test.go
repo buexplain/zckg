@@ -313,3 +313,77 @@ func TestPgInteg_SchemaInspector_IndexesNonexistentTable(t *testing.T) {
 		t.Errorf("expected empty indexes, got %v", indexes)
 	}
 }
+
+// TestPgInteg_SchemaInspector_DomainNotNull 验证 Nullable 覆盖 DOMAIN 的 NOT NULL：
+// 与 information_schema.columns.is_nullable 的判定一致（attnotnull 或 domain 的 typnotnull）。
+// DOMAIN 的 NOT NULL 由数据库强制，插入 NULL 必须失败。
+func TestPgInteg_SchemaInspector_DomainNotNull(t *testing.T) {
+	db := openPgTestDB(t)
+	ctx := context.Background()
+	mustExec(t, db, `DROP TABLE IF EXISTS "test_domain_cols"`)
+	mustExec(t, db, `DROP DOMAIN IF EXISTS "test_domain_notnull"`)
+	mustExec(t, db, `DROP DOMAIN IF EXISTS "test_domain_plain"`)
+	mustExec(t, db, `CREATE DOMAIN "test_domain_notnull" AS text NOT NULL`)
+	mustExec(t, db, `CREATE DOMAIN "test_domain_plain" AS text`)
+	mustExec(t, db, `CREATE TABLE "test_domain_cols" ("a" "test_domain_notnull", "b" "test_domain_plain", "c" text NOT NULL)`)
+	t.Cleanup(func() {
+		mustExec(t, db, `DROP TABLE IF EXISTS "test_domain_cols"`)
+		mustExec(t, db, `DROP DOMAIN IF EXISTS "test_domain_notnull"`)
+		mustExec(t, db, `DROP DOMAIN IF EXISTS "test_domain_plain"`)
+	})
+
+	inspector, err := db.Schema()
+	if err != nil {
+		t.Fatalf("Schema() error: %v", err)
+	}
+	columns, err := inspector.Columns(ctx, "test_domain_cols")
+	if err != nil {
+		t.Fatalf("Columns() error: %v", err)
+	}
+	want := map[string]bool{"a": false, "b": true, "c": false}
+	for _, c := range columns {
+		wantNullable, ok := want[c.Name]
+		if !ok {
+			t.Fatalf("未预期的列 %s", c.Name)
+		}
+		if c.Nullable != wantNullable {
+			t.Errorf("列 %s nullable = %v, want %v", c.Name, c.Nullable, wantNullable)
+		}
+	}
+	if len(columns) != len(want) {
+		t.Fatalf("列数 = %d, want %d", len(columns), len(want))
+	}
+
+	// 外部权威对照：information_schema 对同一列给出相同判定
+	rows, err := db.Query(ctx, `SELECT column_name, is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'test_domain_cols' ORDER BY ordinal_position`)
+	if err != nil {
+		t.Fatalf("查询 information_schema 失败: %v", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			t.Errorf("关闭 information_schema 结果集失败: %v", cerr)
+		}
+	}()
+	seen := 0
+	for rows.Next() {
+		var name, isNullable string
+		if err := rows.Scan(&name, &isNullable); err != nil {
+			t.Fatalf("扫描 information_schema 失败: %v", err)
+		}
+		seen++
+		if got := isNullable == "YES"; got != want[name] {
+			t.Errorf("information_schema 列 %s is_nullable=%s 与期望 nullable=%v 不一致", name, isNullable, want[name])
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("information_schema 遍历失败: %v", err)
+	}
+	if seen != len(want) {
+		t.Fatalf("information_schema 行数 = %d, want %d", seen, len(want))
+	}
+
+	// DOMAIN 的 NOT NULL 由数据库强制
+	if _, err := db.Exec(ctx, `INSERT INTO "test_domain_cols" ("a") VALUES (NULL)`); err == nil {
+		t.Error("向 NOT NULL DOMAIN 列插入 NULL 应失败")
+	}
+}

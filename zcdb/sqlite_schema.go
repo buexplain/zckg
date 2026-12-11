@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"sort"
+	"strings"
 )
 
 // SQLiteSchemaInspector SQLite 数据库元数据查询。
@@ -31,8 +32,14 @@ func (s *SQLiteSchemaInspector) Tables(ctx context.Context) ([]TableInfo, error)
 
 // Columns 通过 PRAGMA table_info 查询字段信息（注释始终为空，EXTRA 恒为空）。
 // 表名通过 WrapTable 引用后拼接到 SQL，防止注入。pk 列为联合主键时的列序（1,2,3…，0 为非主键），
-// 此处仅用于判定是否主键；SQLite 的 INTEGER PRIMARY KEY 是 rowid 别名，PRAGMA 中 notnull=0
-// （Nullable 为 true，非元数据错误），AUTOINCREMENT 关键字不在 table_info 中。
+// 此处仅用于判定是否主键；AUTOINCREMENT 关键字不在 table_info 中。
+//
+// Nullable 修正：SQLite 的 INTEGER PRIMARY KEY 是 rowid 别名，PRAGMA table_info 中 notnull=0，
+// 但该列实际不能存 NULL（插入 NULL 会自动生成 rowid）。因此当主键恰为一个 INTEGER 列、且
+// index_list 中没有 origin='pk' 的索引时，Nullable 记为 false——rowid 别名不建主键索引，而
+// INTEGER PRIMARY KEY DESC、非 INTEGER 主键、联合主键与 WITHOUT ROWID 主键都会建 origin='pk' 索引
+// （WITHOUT ROWID 的 notnull 本就为 1）。rowid 表的非 INTEGER 主键允许 NULL（SQLite 历史行为），
+// 按元数据保持 Nullable=true。
 func (s *SQLiteSchemaInspector) Columns(ctx context.Context, table string) ([]ColumnInfo, error) {
 	wrappedTable := s.dao.grammar.WrapTable(table)
 	query := "PRAGMA table_info(" + wrappedTable + ")"
@@ -40,17 +47,20 @@ func (s *SQLiteSchemaInspector) Columns(ctx context.Context, table string) ([]Co
 	if err != nil {
 		return nil, err
 	}
-	defer func(rows *sql.Rows) {
-		_ = rows.Close()
-	}(rows)
 
 	var columns []ColumnInfo
+	type pkColumn struct {
+		name     string
+		declType string
+	}
+	var pkColumns []pkColumn
 	for rows.Next() {
 		var cid int
 		var name, colType string
 		var notNull, pk int
 		var dfltValue *string
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		columns = append(columns, ColumnInfo{
@@ -61,8 +71,49 @@ func (s *SQLiteSchemaInspector) Columns(ctx context.Context, table string) ([]Co
 			Default:    dfltValue,
 			PrimaryKey: pk > 0,
 		})
+		if pk > 0 {
+			pkColumns = append(pkColumns, pkColumn{name: name, declType: colType})
+		}
 	}
-	return columns, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	// 结果集必须在发起下一个 PRAGMA 前关闭：连接池 MaxOpenConns 为 1 时嵌套查询会互相等待。
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	if len(pkColumns) == 1 && sqliteIsRowidAliasType(pkColumns[0].declType) {
+		entries, err := s.sqliteIndexList(ctx, wrappedTable)
+		if err != nil {
+			return nil, err
+		}
+		hasPKIndex := false
+		for _, entry := range entries {
+			if entry.origin == "pk" {
+				hasPKIndex = true
+				break
+			}
+		}
+		if !hasPKIndex {
+			for i := range columns {
+				if columns[i].Name == pkColumns[0].name {
+					columns[i].Nullable = false
+				}
+			}
+		}
+	}
+	return columns, nil
+}
+
+// sqliteIsRowidAliasType 判断列声明类型能否构成 rowid 别名：SQLite 只认恰好 INTEGER（大小写不敏感）。
+// 类型名允许被引号或方括号包裹（如 "INTEGER"、[INTEGER]），PRAGMA 会原样返回这些符号；
+// 带长度/精度的 INTEGER(8) 不是别名。
+func sqliteIsRowidAliasType(declType string) bool {
+	t := strings.TrimSpace(declType)
+	t = strings.Trim(t, "\"'`[]")
+	return strings.EqualFold(t, "INTEGER")
 }
 
 // sqliteIndexEntry 是 PRAGMA index_list 的一行（seq 由结果集顺序隐含）。

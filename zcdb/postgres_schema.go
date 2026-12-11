@@ -26,10 +26,12 @@ func (s *PostgresSchemaInspector) Tables(ctx context.Context) ([]TableInfo, erro
 
 // Columns 查询指定表中所有字段的名称、类型、注释、是否可空、默认值与是否主键。
 // is_primary 用 EXISTS 子查询判定（pg_index.indkey 为 int2vector，可直接用 ANY 比较）；
+// Nullable 与 information_schema.columns.is_nullable 对齐：列自身 attnotnull 或列类型为带 NOT NULL
+// 的 DOMAIN（pg_type.typnotnull）都视为不可空。
 // PostgreSQL 无 MySQL 的 EXTRA 元数据列，ColumnInfo.Extra 恒为空
 // （serial/bigserial 的自增语义经 Default 的 nextval(...) 表达式呈现）。
 func (s *PostgresSchemaInspector) Columns(ctx context.Context, table string) ([]ColumnInfo, error) {
-	query := `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(col_description(c.oid, a.attnum), ''), NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid), EXISTS (SELECT 1 FROM pg_catalog.pg_index ix WHERE ix.indrelid = c.oid AND ix.indisprimary AND a.attnum = ANY(ix.indkey)) FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum WHERE c.relname = $1 AND n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`
+	query := `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(col_description(c.oid, a.attnum), ''), NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)), pg_get_expr(d.adbin, d.adrelid), EXISTS (SELECT 1 FROM pg_catalog.pg_index ix WHERE ix.indrelid = c.oid AND ix.indisprimary AND a.attnum = ANY(ix.indkey)) FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_type t ON t.oid = a.atttypid LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum WHERE c.relname = $1 AND n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`
 	rows, err := s.dao.Query(ctx, query, table)
 	if err != nil {
 		return nil, err

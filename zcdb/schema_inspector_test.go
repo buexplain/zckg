@@ -205,3 +205,29 @@ func TestScanTableInfo(t *testing.T) {
 		}
 	})
 }
+
+// TestSQLiteIsRowidAliasType 验证 rowid 别名类型判定：恰好 INTEGER（大小写不敏感、允许引号/方括号包裹）为 true；
+// 带长度/精度或其它类型名为 false。
+func TestSQLiteIsRowidAliasType(t *testing.T) {
+	tests := []struct {
+		declType string
+		want     bool
+	}{
+		{"INTEGER", true},
+		{"integer", true},
+		{" INTEGER ", true},
+		{`"INTEGER"`, true},
+		{"'INTEGER'", true},
+		{"[INTEGER]", true},
+		{"`INTEGER`", true},
+		{"INT", false},
+		{"INTEGER(8)", false},
+		{"BIGINT", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := sqliteIsRowidAliasType(tt.declType); got != tt.want {
+			t.Errorf("sqliteIsRowidAliasType(%q) = %v, want %v", tt.declType, got, tt.want)
+		}
+	}
+}

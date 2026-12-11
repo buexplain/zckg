@@ -72,8 +72,8 @@ func TestSQLiteInteg_SchemaInspector_Columns(t *testing.T) {
 		nullable bool
 		hasDef   bool
 	}{
-		// SQLite 的 INTEGER PRIMARY KEY 是 rowid 别名，PRAGMA 中 notnull=0
-		{"id", "INTEGER", true, false},
+		// INTEGER PRIMARY KEY 是 rowid 别名，实际不能存 NULL，Nullable 修正为 false
+		{"id", "INTEGER", false, false},
 		{"name", "TEXT", false, false},
 		{"age", "INTEGER", true, false},
 		{"email", "TEXT", true, true},
@@ -465,5 +465,57 @@ func TestSQLiteInteg_SchemaInspector(t *testing.T) {
 	}
 	if _, ok := byName["name"]; !ok {
 		t.Fatalf("expected name column, got %+v", cols)
+	}
+}
+
+// TestSQLiteInteg_SchemaInspector_ColumnsRowidAliasNullable 验证主键语义下的 Nullable 修正：
+// INTEGER PRIMARY KEY（rowid 别名，含 AUTOINCREMENT/ASC 与带引号类型名）实际不能存 NULL → false；
+// INT 主键、INTEGER PRIMARY KEY DESC、TEXT 主键与联合主键按 SQLite 语义允许 NULL → true；
+// WITHOUT ROWID 主键由 PRAGMA 给出 notnull=1 → false。
+func TestSQLiteInteg_SchemaInspector_ColumnsRowidAliasNullable(t *testing.T) {
+	db := openSQLiteTestDB(t)
+	inspector, err := db.Schema()
+	if err != nil {
+		t.Fatalf("Schema() error: %v", err)
+	}
+	cases := []struct {
+		name         string
+		table        string
+		ddl          string
+		pkColumn     string
+		wantNullable bool
+	}{
+		{"rowid 别名", "t_alias", `CREATE TABLE t_alias (id INTEGER PRIMARY KEY, a TEXT)`, "id", false},
+		{"自增", "t_autoinc", `CREATE TABLE t_autoinc (id INTEGER PRIMARY KEY AUTOINCREMENT, a TEXT)`, "id", false},
+		{"显式 ASC", "t_asc", `CREATE TABLE t_asc (id INTEGER PRIMARY KEY ASC, a TEXT)`, "id", false},
+		{"带引号类型名", "t_quoted", `CREATE TABLE t_quoted (id "INTEGER" PRIMARY KEY, a TEXT)`, "id", false},
+		{"INT 主键非别名", "t_int_pk", `CREATE TABLE t_int_pk (id INT PRIMARY KEY, a TEXT)`, "id", true},
+		{"DESC 非别名", "t_desc", `CREATE TABLE t_desc (id INTEGER PRIMARY KEY DESC, a TEXT)`, "id", true},
+		{"TEXT 主键允许 NULL", "t_text_pk", `CREATE TABLE t_text_pk (k TEXT PRIMARY KEY, a TEXT)`, "k", true},
+		{"联合主键允许 NULL", "t_composite", `CREATE TABLE t_composite (a INTEGER, b INTEGER, PRIMARY KEY (a, b))`, "a", true},
+		{"WITHOUT ROWID 主键", "t_without_rowid", `CREATE TABLE t_without_rowid (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID`, "k", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mustExec(t, db, tc.ddl)
+			t.Cleanup(func() { mustExec(t, db, `DROP TABLE IF EXISTS "`+tc.table+`"`) })
+			columns, err := inspector.Columns(context.Background(), tc.table)
+			if err != nil {
+				t.Fatalf("Columns() error: %v", err)
+			}
+			found := false
+			for _, c := range columns {
+				if c.Name != tc.pkColumn {
+					continue
+				}
+				found = true
+				if c.Nullable != tc.wantNullable {
+					t.Errorf("主键列 %s nullable = %v, want %v", c.Name, c.Nullable, tc.wantNullable)
+				}
+			}
+			if !found {
+				t.Fatalf("未找到主键列 %s: %+v", tc.pkColumn, columns)
+			}
+		})
 	}
 }

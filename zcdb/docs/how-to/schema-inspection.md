@@ -88,7 +88,7 @@ func example() {
 |---|---|
 | MySQL | `Default` 来自 `COLUMN_DEFAULT`（`NULL` 表示无默认值，`AUTO_INCREMENT` 也是 NULL，自增语义在 `Extra`）；`Comment` 有值 |
 | PostgreSQL | 默认值是 `pg_get_expr` 表达式（`nextval(...)`、`'x'::text`）；`Extra` 恒空；索引过滤 `INCLUDE` 列 |
-| SQLite | 注释恒空；`INTEGER PRIMARY KEY` 是 rowid 别名，`Nullable` 仍为 `true`（元数据局限）；表达式索引以 `#expr` 占位 |
+| SQLite | 注释恒空；`INTEGER PRIMARY KEY` 是 rowid 别名，`Nullable` 已修正为 `false`；rowid 表的非 INTEGER 主键可存 NULL（`Nullable=true`）；表达式索引以 `#expr` 占位 |
 
 完整字段与底层 SQL 见 [reference/schema](../reference/schema.md)；方言差异全景见 [dialect-matrix](../reference/dialect-matrix.md)。
 

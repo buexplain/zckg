@@ -92,7 +92,8 @@ ORDER BY ORDINAL_POSITION
 
 -- PostgreSQL（仅 public；attisdropped 过滤已删除列）
 SELECT a.attname, format_type(a.atttypid, a.atttypmod),
-       COALESCE(col_description(c.oid, a.attnum), ''), NOT a.attnotnull,
+       COALESCE(col_description(c.oid, a.attnum), ''),
+       NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)),
        pg_get_expr(d.adbin, d.adrelid),
        EXISTS (
            SELECT 1 FROM pg_catalog.pg_index ix
@@ -101,6 +102,7 @@ SELECT a.attname, format_type(a.atttypid, a.atttypmod),
 FROM pg_catalog.pg_attribute a
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
 LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
 WHERE c.relname = $1 AND n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY a.attnum
@@ -112,8 +114,8 @@ PRAGMA table_info("users")
 | 方言 | `Nullable` 来源 | `PrimaryKey` 来源 | `Extra` |
 |---|---|---|---|
 | MySQL | `IS_NULLABLE = 'YES'` | `COLUMN_KEY = 'PRI'` | `EXTRA` 列原样 |
-| PostgreSQL | `NOT attnotnull` | `EXISTS (pg_index ... indisprimary AND attnum = ANY(indkey))` | 恒为空 |
-| SQLite | `notnull = 0` | `pk > 0` | 恒为空 |
+| PostgreSQL | `NOT (attnotnull OR (typtype = 'd' AND typnotnull))`（与 `information_schema.columns.is_nullable` 对齐，含 DOMAIN 的 NOT NULL） | `EXISTS (pg_index ... indisprimary AND attnum = ANY(indkey))` | 恒为空 |
+| SQLite | `notnull = 0`，并对 rowid 别名（单列 `INTEGER PRIMARY KEY` 且无 `origin='pk'` 索引）修正为 `false` | `pk > 0` | 恒为空 |
 
 `ColumnInfo` 字段：
 
@@ -122,7 +124,7 @@ PRAGMA table_info("users")
 | `Name` | `string` | 字段名 |
 | `Type` | `string` | 方言原生类型文本（如 `varchar(64)`、`character varying(64)`、`INTEGER`） |
 | `Comment` | `string` | 字段注释；MySQL 来自 `COLUMN_COMMENT`，PostgreSQL 来自 `col_description`，SQLite 恒为空 |
-| `Nullable` | `bool` | 是否允许 NULL。SQLite 的 `INTEGER PRIMARY KEY` 报 `true`，见「三方言局限」 |
+| `Nullable` | `bool` | 是否允许 NULL。PostgreSQL 包含 DOMAIN 的 NOT NULL；SQLite 的 rowid 别名（`INTEGER PRIMARY KEY`）已修正为 `false`，见「三方言局限」 |
 | `Default` | `*string` | 默认值文本；`nil` 只表示**未取得非 NULL 默认值**，不等于「确定没有默认值」（MySQL 的显式 `DEFAULT NULL` 与无默认值不可区分，见下）。文本是**方言原生格式**，不做归一化 |
 | `PrimaryKey` | `bool` | 是否主键列；联合主键的每一列都是 `true` |
 | `Extra` | `string` | MySQL `EXTRA` 原样；PostgreSQL/SQLite 恒为空 |
@@ -226,7 +228,7 @@ SQLite 的表名与索引名都要拼进 `PRAGMA` 语句：两者都经 `Grammar
 | 部分索引谓词缺失 | PostgreSQL / SQLite | 索引按普通索引输出，谓词丢失；MySQL 无部分索引能力 |
 | 降序标注缺失 | 三方言 | `DESC` 不体现在 `Columns` 中 |
 | 生成列表达式缺失 | MySQL | `Extra` 只标注 `STORED/VIRTUAL GENERATED`，不含 `GENERATION_EXPRESSION` |
-| `Nullable` 失真 | SQLite | `INTEGER PRIMARY KEY` 是 rowid 别名，`PRAGMA` 中 `notnull = 0`，因此 `Nullable` 为 `true`；该列实际不可能为 NULL，属元数据固有局限 |
+| 主键列可存 NULL 的反直觉行为 | SQLite | rowid 表的非 `INTEGER` 主键（如 `k TEXT PRIMARY KEY`、联合主键）可以存 NULL（历史行为），`Nullable` 为 `true` 是准确的；`WITHOUT ROWID` 主键与 `INTEGER PRIMARY KEY` 别名不可存 NULL，前者由 PRAGMA `notnull=1` 给出、后者由列查询修正为 `false` |
 | 主键命名不统一 | 三方言 | MySQL 固定 `PRIMARY`；SQLite 合成行固定 `PRIMARY`；PostgreSQL 用实际名（如 `users_pkey`），按 `Primary` 标记而非名字定位 |
 | 自增/生成列默认值缺失 | MySQL / SQLite | 自增与生成列的 `Default` 为 `nil`，语义只在 `Extra`（MySQL）或建表语句中 |
 | 显式 `DEFAULT NULL` 与无默认值不可区分 | MySQL | `COLUMN_DEFAULT` 同为 SQL NULL，`SHOW CREATE TABLE` 也一律打印 `DEFAULT NULL`；`Default=nil` 只表示未取得非 NULL 默认值 |

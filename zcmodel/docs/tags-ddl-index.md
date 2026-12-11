@@ -35,7 +35,7 @@
 - **MySQL 裸值默认值的数字形态有歧义**：`varchar(10) DEFAULT '0'` 在元数据里是裸值 `0`，片段渲染为 `DEFAULT 0`（读起来像数值默认值）；列类型紧邻其前可消除歧义，如需精确语义请回查建表语句；
 - **MySQL 的「无默认值」与「显式 `DEFAULT NULL`」在元数据中不可区分**（`information_schema.COLUMNS.COLUMN_DEFAULT` 同为 SQL NULL，`SHOW CREATE TABLE` 也一律打印 `DEFAULT NULL`）；zcmodel 按 MySQL 的有效默认语义归一化，见下节。PostgreSQL 给出表达式 `NULL::character varying`、SQLite 给出字面量 `NULL`，二者都会如实渲染出 DEFAULT 段（判定只看指针，不做特殊抹平）；
 - MySQL 版本间差异（如 8.0.13+ 才支持表达式默认值）未逐一验证（测试基准为 MySQL 8.4）；
-- SQLite 的 `INTEGER PRIMARY KEY` 在 `table_info` 中 `notnull=0`，会渲染为 `INTEGER NULL`——该列实为 rowid 别名、不可能为 NULL，属元数据固有局限，不做特判修正。
+- SQLite 的 `INTEGER PRIMARY KEY` 是 rowid 别名（实际不能存 NULL），zcdb 已把 `Nullable` 修正为 `false`，因此 `ddl` 片段渲染为 `INTEGER NOT NULL`；若建表语句未显式写 NOT NULL，片段文本会与原始 DDL 不同（语义一致）。
 
 > 实现：`build.go` `assembleDDLFragment`、`formatDDLDefault`、`ddLExtraParts`、`precisionSuffix`；测试：`TestAssembleDDLFragment_NullableTriState`、`TestAssembleDDLFragment_Default`、`TestAssembleDDLFragment_ExtraWhiteList`、`TestAssembleDDLFragment_TypePreservedVerbatim`。
 
