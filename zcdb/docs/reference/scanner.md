@@ -140,7 +140,8 @@ NULL 永远不是错误：非指针字段置零值，指针字段置 nil（`*[]b
 | `[]byte` | `[N]byte` 或命名 byte 数组 | 长度 ≥ N 时取前 N 个字节；长度不足返回 `ErrScanConvert` 且目标字段不变 |
 | `[]byte` / `string` | 其它切片（`[]int`、`[]string` 等） | 按 JSON 反序列化 |
 | `[]byte` / `string` | map（键为 string） | 按 JSON 反序列化；键非 string 的 map 不支持 |
-| `[]byte` / `string` | 结构体（含 `time.Time`） | 按 JSON 反序列化 |
+| `[]byte` / `string` | 时间类型（`time.Time` 及命名时间类型） | 按常见时间格式解析（日期、日期时间、RFC3339、纯时间；无时区按 UTC） |
+| `[]byte` / `string` | 其它结构体 | 按 JSON 反序列化 |
 | `[]byte` / `string` | 整数 | `strconv` 按**目标类型位宽**解析，溢出报错 |
 | `[]byte` / `string` | 无符号整数 | 按位宽解析，负值与溢出报错 |
 | `[]byte` / `string` | 浮点 | `strconv.ParseFloat` 按**目标类型位宽**解析，溢出报错 |
@@ -160,11 +161,11 @@ NULL 永远不是错误：非指针字段置零值，指针字段置 nil（`*[]b
 - **数值溢出报错而非截断**：`"300"` 扫入 `int8`、`"-1"` 扫入 `uint`、`"3.5e38"` 扫入 `float32` 都返回 `ErrScanConvert`，不会静默回绕或窄化为 `+Inf`。**驱动直接返回数值时同样受检**：`int64(300)` 扫入 `int8`、`uint64(math.MaxUint64)` 扫入 `int64`、`float64(3.5e38)` 扫入 `float32` 也报 `ErrScanConvert`（错误文本含 `value out of range`），不走反射 `Convert` 的静默回绕。浮点 → 整数的小数截断是刻意保留的 Go 语义，只有越界与 `NaN`/`±Inf` 才报错。
 - **数值→string 是格式化**：`int64(123)` 扫入 `string` 得到 `"123"`；若走反射 `Convert` 会被当成 rune 码点（`123` → `"{"`），因此该路径被显式拦截。
 - **字节切片→数组/命名 slice 不 panic**：短数组返回 `ErrScanConvert` 且不部分写入目标；等长/超长数组取前 N 个；命名 byte 元素 slice 逐元素转换。
-- **JSON 列**：数据库以文本/BLOB 存 JSON 时，扫入切片、string 键的 map、结构体都会自动反序列化；反序列化失败返回 `ErrScanConvert`，且错误链保留 `*json.SyntaxError`（可用 `errors.As` 提取）。
-- **时间列 → `string` 的 RFC3339 前提**：只有当驱动把时间列以 `time.Time` 返回时才会格式化为 RFC3339。MySQL 需要在 DSN 开启 `parseTime=true`（本库测试统一用 `parseTime=true&loc=Local`）；驱动返回文本时按**原文本**处理，不会解析后再格式化。
-- **文本 → `time.Time` 需要 JSON 形式**：目标为结构体时一律走 JSON 反序列化，`time.Time` 也在这条路径上，因此裸时间文本（如 `2024-01-02 03:04:05`）不是合法 JSON，会报 `ErrScanConvert`。要得到 `time.Time` 字段，应让驱动直接返回 `time.Time`（开启 `parseTime`）。
+- **JSON 列**：数据库以文本/BLOB 存 JSON 时，扫入切片、string 键的 map、其它结构体都会自动反序列化（时间类型除外，见下条）；反序列化失败返回 `ErrScanConvert`，且错误链保留 `*json.SyntaxError`（可用 `errors.As` 提取）。
+- **时间列 → `string` 的 RFC3339 前提**：只有当驱动把时间列以 `time.Time` 返回时才会格式化为 RFC3339。MySQL 需要在 DSN 开启 `parseTime=true`（本库测试统一用 `parseTime=true&loc=Local`）；驱动返回文本且目标是 `string` 时按**原文本**保留。目标为 `time.Time` 时走下面的文本解析。
+- **文本 → 时间类型**：驱动把时间列以文本/BLOB 返回时（如 MySQL `parseTime=false` 的 DATE/DATETIME/TIMESTAMP、始终为文本的 `TIME`），扫描器按固定格式清单依次解析：RFC3339（含空格分隔变体）、日期时间（`2006-01-02 15:04:05[.fraction]`、可到分钟）、日期（`2006-01-02`）、纯时间（`15:04:05[.fraction]`）；时区支持 `Z`、`±hh`、`±hhmm`、`±hh:mm`，**无时区文本按 UTC 解释**（与 PostgreSQL/SQLite 驱动的裸时间语义一致）。纯时间解析为年份 0、1 月 1 日的时间点（与 lib/pq 一致）；MySQL `TIME` 的负值或超过 24 小时形态（`-838:59:59`、`100:00:00`）无法表示为时间点，返回 `ErrScanConvert`。带引号的 JSON RFC3339 文本仍兼容。
 - **命名类型的赋值安全**：`type status string` 之类的命名类型会先 `Convert` 到目标类型再赋值；这是 fuzz 发现过的 `reflect.Set` panic 防护点。
-- 无法转换时的兜底错误形如 `zcdb: scan value conversion failed: cannot convert <源类型> to <目标类型>`，行扫描层再包一层 `zcdb: scan row failed: %w`，`errors.Is` 仍可命中 `ErrScanConvert`。
+- 无法转换时的兜底错误形如 `zcdb: scan value conversion failed: cannot convert <源类型> to <目标类型>`，时间文本解析失败形如 `cannot parse "<文本>" as time.Time`；行扫描层再包一层 `zcdb: scan row failed: %w`，`errors.Is` 仍可命中 `ErrScanConvert`。
 
 ## 错误哨兵
 
@@ -175,7 +176,7 @@ NULL 永远不是错误：非指针字段置零值，指针字段置 nil（`*[]b
 | `ErrNotPointer` | dest 不是指针 | `%w, got %T` |
 | `ErrScanDest` | dest 是指针但指向类型非法（必须是 `*struct`、`*[]struct`、`*[]*struct`） | `%w, got *%s` |
 | `ErrInvalidStruct` | 切片元素不是结构体/结构体指针 | `%w: slice element must be struct or *struct, got %s` |
-| `ErrScanConvert` | 列值无法转换为目标字段类型（数值解析/溢出、JSON 失败、类型不可转换） | 外层 `zcdb: scan row failed: %w` |
+| `ErrScanConvert` | 列值无法转换为目标字段类型（数值解析/溢出、JSON 失败、时间文本解析失败、类型不可转换） | 外层 `zcdb: scan row failed: %w` |
 | `sql.ErrNoRows` | `*struct` 模式下无结果行 | 未包装 |
 
 此外还有一类**非哨兵**错误：取列名失败时返回 `zcdb: get columns failed: %w`（包装驱动错误）。`ScanStructClose` 关闭 rows 的错误被忽略，不会覆盖扫描结果（与 `database/sql` 惯例一致）。

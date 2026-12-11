@@ -20,6 +20,59 @@ type scanFieldInfo struct {
 // scanCache 扫描结果的字段映射缓存，按（类型, 标签名）复合键缓存。
 var scanCache sync.Map // map[structCacheKey]*scanFieldInfo
 
+// timeType 是 time.Time 的反射类型，用于识别「文本 → 时间字段」的解析路径。
+var timeType = reflect.TypeOf(time.Time{})
+
+// isTimeTarget 判断目标类型是否为时间类型：time.Time 或底层类型与之一致的命名类型
+// （如 type LocalTime time.Time）。其它结构体字段仍走 JSON 反序列化。
+func isTimeTarget(target reflect.Type) bool {
+	if target == timeType {
+		return true
+	}
+	return target.Kind() == reflect.Struct &&
+		timeType.ConvertibleTo(target) && target.ConvertibleTo(timeType)
+}
+
+// timeTextLayouts 是驱动以文本返回时间列时依次尝试的解析格式：
+//   - RFC3339 及空格分隔的带时区日期时间（通用文本）；
+//   - 日期时间（MySQL DATETIME/TIMESTAMP 文本、SQLite 常用写法）；
+//   - 日期（DATE）；
+//   - 纯时间（MySQL/PostgreSQL TIME 文本），年份为 0，与 lib/pq 的 TIME 解析一致。
+//
+// 时区支持 Z、±hh、±hhmm、±hh:mm；无时区文本按 UTC 解释（与 PostgreSQL/SQLite 驱动的裸时间语义一致）。
+// MySQL TIME 的负数与超过 24 小时的形态（如 -838:59:59、100:00:00）无法表示为时间点，解析失败报 ErrScanConvert。
+var timeTextLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02 15:04:05.999999999Z0700",
+	"2006-01-02 15:04:05.999999999Z07",
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02 15:04",
+	"2006-01-02",
+	"15:04:05.999999999Z07:00",
+	"15:04:05.999999999Z0700",
+	"15:04:05.999999999Z07",
+	"15:04:05.999999999",
+	"15:04",
+}
+
+// parseTimeText 按 timeTextLayouts 解析文本时间，均失败时兼容旧的 JSON 形态
+// （带引号的 RFC3339 字符串）；仍失败返回 ErrScanConvert。
+func parseTimeText(text string, targetType reflect.Type) (time.Time, error) {
+	for _, layout := range timeTextLayouts {
+		if t, err := time.Parse(layout, text); err == nil {
+			return t, nil
+		}
+	}
+	var t time.Time
+	if err := json.Unmarshal([]byte(text), &t); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("%w: cannot parse %q as %s", ErrScanConvert, text, targetType)
+}
+
 // pickTagName 从变参中选取标签名：未传或为空时回退默认 db 标签。
 func pickTagName(tagName []string) string {
 	if len(tagName) > 0 && tagName[0] != "" {
@@ -276,6 +329,16 @@ func (n *nullSafeField) Scan(src any) error {
 				return nil
 			}
 		case reflect.Struct:
+			// []byte → 时间字段：驱动把 DATE/DATETIME/TIME 以文本返回时按常见格式解析，
+			// 避免「驱动不主动返回 time.Time 就无法映射」的割裂。
+			if isTimeTarget(targetType) {
+				t, err := parseTimeText(string(val.Bytes()), targetType)
+				if err != nil {
+					return err
+				}
+				setFinalValue(reflect.ValueOf(t))
+				return nil
+			}
 			// []byte → 自定义结构体（JSON 反序列化）
 			dst := reflect.New(targetType)
 			if err := json.Unmarshal(val.Bytes(), dst.Interface()); err != nil {
@@ -368,6 +431,15 @@ func (n *nullSafeField) Scan(src any) error {
 				return nil
 			}
 		case reflect.Struct:
+			// string → 时间字段：与 []byte 分支对称，按常见时间文本格式解析。
+			if isTimeTarget(targetType) {
+				t, err := parseTimeText(val.String(), targetType)
+				if err != nil {
+					return err
+				}
+				setFinalValue(reflect.ValueOf(t))
+				return nil
+			}
 			// string → 自定义结构体（JSON 反序列化，与 []byte→struct 分支对称）
 			dst := reflect.New(targetType)
 			if err := json.Unmarshal([]byte(val.String()), dst.Interface()); err != nil {

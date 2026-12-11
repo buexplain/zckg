@@ -4,8 +4,10 @@ package zcdb
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 // TestMySQLInteg_ScanStructPtrSlice 验证 ScanStruct 支持 *[]*struct 指针切片。
@@ -667,5 +669,96 @@ func TestMySQLInteg_EmbeddedShadowInsertOuterWins(t *testing.T) {
 	}
 	if exists {
 		t.Error("嵌入字段的值不应被写入")
+	}
+}
+
+// TestMySQLInteg_NullSafeField_TextToTime 验证驱动以文本返回时间列时仍能扫入 time.Time：
+// 用 parseTime=false 的连接读取 DATE/DATETIME/TIMESTAMP（驱动返回 []byte），
+// 以及始终以文本返回的 TIME 列。这是「表设计了时间列，不因驱动未主动返回 time.Time 而无法映射」的回归。
+// 用例先断言驱动确实返回文本（前提校验），避免驱动行为变化后测试退化为空转。
+func TestMySQLInteg_NullSafeField_TextToTime(t *testing.T) {
+	db := openMySQLTestDB(t)
+	mustExec(t, db, `CREATE TABLE text_time_test (
+		id            INT AUTO_INCREMENT PRIMARY KEY,
+		date_val      DATE,
+		datetime_val  DATETIME,
+		timestamp_val TIMESTAMP NULL,
+		time_val      TIME
+	)`)
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), "DROP TABLE IF EXISTS text_time_test")
+	})
+	mustExec(t, db, `INSERT INTO text_time_test (date_val, datetime_val, timestamp_val, time_val)
+		VALUES ('2024-06-15', '2024-06-15 14:30:00', '2024-06-15 14:30:00', '14:30:00')`)
+
+	// parseTime=false：DATE/DATETIME/TIMESTAMP/TIME 均按文本返回
+	const dsn = "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=false&loc=Local"
+	raw, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatalf("打开 parseTime=false 连接失败: %v", err)
+	}
+	defer closeTestResource(t, "parseTime=false DB", raw.Close)
+	ctx := context.Background()
+	if err := raw.PingContext(ctx); err != nil {
+		t.Fatalf("parseTime=false 连接 Ping 失败: %v", err)
+	}
+
+	// 前提校验：确认驱动真的以文本（[]byte）返回各时间列
+	premise, err := raw.QueryContext(ctx, "SELECT date_val, datetime_val, timestamp_val, time_val FROM text_time_test")
+	if err != nil {
+		t.Fatalf("前提查询失败: %v", err)
+	}
+	var rawDate, rawDateTime, rawTimestamp, rawTime any
+	if !premise.Next() {
+		_ = premise.Close()
+		t.Fatal("前提查询无结果行")
+	}
+	if err := premise.Scan(&rawDate, &rawDateTime, &rawTimestamp, &rawTime); err != nil {
+		_ = premise.Close()
+		t.Fatalf("前提扫描失败: %v", err)
+	}
+	if err := premise.Close(); err != nil {
+		t.Fatalf("关闭前提结果集失败: %v", err)
+	}
+	for name, v := range map[string]any{
+		"DATE": rawDate, "DATETIME": rawDateTime, "TIMESTAMP": rawTimestamp, "TIME": rawTime,
+	} {
+		if _, ok := v.([]byte); !ok {
+			t.Fatalf("驱动未按文本返回 %s: %T", name, v)
+		}
+	}
+
+	rows, err := raw.QueryContext(ctx, "SELECT date_val, datetime_val, timestamp_val, time_val FROM text_time_test")
+	if err != nil {
+		t.Fatalf("查询 text_time_test 失败: %v", err)
+	}
+	var got struct {
+		Date      time.Time `db:"date_val"`
+		DateTime  time.Time `db:"datetime_val"`
+		Timestamp time.Time `db:"timestamp_val"`
+		Time      time.Time `db:"time_val"`
+	}
+	if err := ScanStruct(rows, &got); err != nil {
+		_ = rows.Close()
+		t.Fatalf("文本时间 → time.Time 扫描失败: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("关闭结果集失败: %v", err)
+	}
+
+	wantDate := time.Date(2024, 6, 15, 0, 0, 0, 0, time.UTC)
+	wantDateTime := time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)
+	wantTime := time.Date(0, 1, 1, 14, 30, 0, 0, time.UTC)
+	if !got.Date.Equal(wantDate) {
+		t.Errorf("date_val = %v, want %v", got.Date, wantDate)
+	}
+	if !got.DateTime.Equal(wantDateTime) {
+		t.Errorf("datetime_val = %v, want %v", got.DateTime, wantDateTime)
+	}
+	if !got.Timestamp.Equal(wantDateTime) {
+		t.Errorf("timestamp_val = %v, want %v", got.Timestamp, wantDateTime)
+	}
+	if !got.Time.Equal(wantTime) {
+		t.Errorf("time_val = %v, want %v", got.Time, wantTime)
 	}
 }

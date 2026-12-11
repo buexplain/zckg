@@ -80,6 +80,14 @@ func FuzzNullSafeFieldScan(f *testing.F) {
 		{1, "not-json", 0, 0, 0, false},
 		{1, "3.5e38", 0, 0, 0, false},
 		{2, "2026-10-17T12:00:00Z", 0, 0, 0, false},
+		{2, "2026-10-17 12:00:00", 0, 0, 0, false},
+		{2, "2026-10-17", 0, 0, 0, false},
+		{2, "12:00:00", 0, 0, 0, false},
+		{2, "12:00:00+08", 0, 0, 0, false},
+		{2, "2026-10-17 12:00:00.123456+0800", 0, 0, 0, false},
+		{2, "\"2026-10-17T12:00:00Z\"", 0, 0, 0, false},
+		{2, "not-a-time", 0, 0, 0, false},
+		{1, "2026-10-17 12:00:00", 0, 0, 0, false},
 		{2, "3.5e38", 0, 0, 0, false},
 		{3, "", 300, 0, 0, false},
 		{4, "", 0, 5, 0, false},
@@ -287,6 +295,9 @@ func fuzzScanConvertBytes(value []byte, target reflect.Type) (reflect.Value, err
 		}
 		return fuzzScanUnmarshalJSON(value, target)
 	case reflect.Struct:
+		if fuzzScanIsTimeType(target) {
+			return fuzzScanTimeText(value, target)
+		}
 		return fuzzScanUnmarshalJSON(value, target)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		parsed, err := strconv.ParseInt(string(value), 10, target.Bits())
@@ -323,6 +334,51 @@ func fuzzScanUnmarshalJSON(value []byte, target reflect.Type) (reflect.Value, er
 		return reflect.Zero(target), ErrScanConvert
 	}
 	return dst.Elem(), nil
+}
+
+// fuzzScanTimeLayouts 是参考模型独立维护的时间文本格式清单（与实现同规格、不同代码）：
+// 覆盖 RFC3339、空格分隔带时区、日期时间/日期、纯时间；无时区按 UTC。
+var fuzzScanTimeLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02 15:04:05.999999999Z0700",
+	"2006-01-02 15:04:05.999999999Z07",
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02 15:04",
+	"2006-01-02",
+	"15:04:05.999999999Z07:00",
+	"15:04:05.999999999Z0700",
+	"15:04:05.999999999Z07",
+	"15:04:05.999999999",
+	"15:04",
+}
+
+// fuzzScanIsTimeType 判定目标是否时间类型：time.Time 或底层与之一致的命名类型。
+func fuzzScanIsTimeType(target reflect.Type) bool {
+	timeType := reflect.TypeOf(time.Time{})
+	if target == timeType {
+		return true
+	}
+	return target.Kind() == reflect.Struct &&
+		timeType.ConvertibleTo(target) && target.ConvertibleTo(timeType)
+}
+
+// fuzzScanTimeText 是文本 → 时间的参考模型：按固定格式清单解析，
+// 兜底兼容带引号的 JSON RFC3339 文本；均失败返回 ErrScanConvert。
+func fuzzScanTimeText(value []byte, target reflect.Type) (reflect.Value, error) {
+	text := string(value)
+	for _, layout := range fuzzScanTimeLayouts {
+		if t, err := time.Parse(layout, text); err == nil {
+			return reflect.ValueOf(t).Convert(target), nil
+		}
+	}
+	var t time.Time
+	if err := json.Unmarshal(value, &t); err == nil {
+		return reflect.ValueOf(t).Convert(target), nil
+	}
+	return reflect.Zero(target), ErrScanConvert
 }
 
 // fuzzScanValuesEqual 比较实现与参考模型的转换结果。NaN 与自身不相等，

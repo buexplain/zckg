@@ -17,7 +17,7 @@
 | `build_file_test.go` | `packageNameOf`、`buildFileContent` 内容组装、`writeGeneratedFile` 语法自校验、`writeFileAtomic` 及故障注入 |
 | `toCase_test.go` | `SplitWords`、`ToPascalCase`、六种风格、`formatJSONTag`、`joinCaseWords`、`upperFirst`、fuzz |
 | `columnTypeToGoType_test.go` | 归一化、映射表、fuzz |
-| `integration_test.go` | 真实 MySQL/PostgreSQL/SQLite 的列类型与 Schema 桥接 |
+| `integration_test.go` | 真实 MySQL/PostgreSQL/SQLite 的列类型与 Schema 桥接；生成 Entity 回扫真库行（zcdb `ScanStruct`，含驱动以文本返回时间列时的解析） |
 | `docs_examples_compile_test.go` | 文档示例的编译级镜像（手工收录，需随文档同步） |
 | `testhelpers_test.go` | 共享 helper：`writeAndVerify`、`typeCheckSingleFile`、`requireGoBuild`、`fieldTagOf`、`parseTestFile`、`sortedBoolKeys`、断言、样例字段/tag 期望 |
 
@@ -27,7 +27,7 @@
 - **端到端/golden**：临时目录 `t.TempDir()` 中调用 `Generate`，逐字段核对 tag、索引块、gofmt 一致性（`TestGenerate_SampleWithMetadataGolden`）。
 - **合并回归**：`writeAndVerify` 写存量文件 → 调用 `writeOrReplaceStruct` → 断言顺序/保留/移除；普通用例用 `typeCheckSingleFile` 做单文件 `go/types` 检查，声称“可编译”的 import/方法冲突关键用例用 `requireGoBuild` 在独立临时 module 中真实构建。
 - **增量场景**：幂等（二次生成逐字节相同）、CRLF、权限位、只读目录（Windows 按平台 Skip）。
-- **集成**：真实数据库建表 → `SchemaInspector` → 桥接 → 生成 → 核对类型/注释/索引；数据库不可达时 `t.Skip`，SQLite 用内存库始终执行。
+- **集成**：真实数据库建表 → `SchemaInspector` → 桥接 → 生成 → 核对类型/注释/索引；`TestInteg_*_GeneratedEntityScan` 进一步把生成产物接上 zcdb `ScanStruct`：按生成源码的字段名/类型/tag 构造等价动态结构体，扫真库单行并逐列断言值（含 date/datetime/time 之类时间列）。数据库不可达时 `t.Skip`，SQLite 用内存库始终执行。
 - **fuzz**：`FuzzGenerate`、`FuzzWriteOrReplaceStruct`、`FuzzAssembleDDLFragment`、`FuzzColumnTypeToGoType`、`FuzzNameConversion`；`f.Add` 种子写在测试函数内，发现的失败语料写入 `testdata/fuzz/<Target>/`，普通 `go test` 跑种子与已存语料。
 
 ## 常用命令

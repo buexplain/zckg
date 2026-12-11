@@ -1,17 +1,23 @@
 package zcmodel
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buexplain/zckg/zcdb"
 
@@ -330,7 +336,8 @@ var colComments = map[string]string{
 }
 
 // mysqlWantTypes 期望的 MySQL 各列 Go 类型。
-// 注意：MySQL 的 BOOL/BOOLEAN 实际存储类型为 TINYINT(1)，读表结构后归一化为 tinyint，映射为 int。
+// 注意：MySQL 的 BOOL/BOOLEAN 实际存储类型为 TINYINT(1)，读表结构后归一化为 tinyint，映射为 int；
+// TIME 兼有时刻/时长语义且驱动恒返回文本，映射为 string（与驱动一致）。
 var mysqlWantTypes = map[string]string{
 	"c_tinyint":    "int",
 	"c_smallint":   "int",
@@ -355,7 +362,7 @@ var mysqlWantTypes = map[string]string{
 	"c_set":        "string",
 	"c_json":       "string",
 	"c_date":       "time.Time",
-	"c_time":       "time.Time",
+	"c_time":       "string",
 	"c_datetime":   "time.Time",
 	"c_timestamp":  "time.Time",
 	"c_binary":     "[]byte",
@@ -480,7 +487,8 @@ func TestInteg_SQLite_AllTypes(t *testing.T) {
 
 // generateAndVerify 从数据库读取 all_types 表结构，组装 Input 调用 Generate 生成模型代码，
 // 然后逐列验证生成的字段名、Go 类型、json tag 与 db tag；wantComments 非 nil 时额外验证 description tag。
-func generateAndVerify(t *testing.T, dao *zcdb.DBDao, dialect Dialect, database string, wantTypes, wantComments map[string]string) {
+// 返回生成文件内容，供需要拿实体定义做回扫的用例复用（如 scanGeneratedEntity）。
+func generateAndVerify(t *testing.T, dao *zcdb.DBDao, dialect Dialect, database string, wantTypes, wantComments map[string]string) string {
 	t.Helper()
 
 	// 通过 SchemaInspector 读取真实表结构
@@ -589,6 +597,7 @@ func generateAndVerify(t *testing.T, dao *zcdb.DBDao, dialect Dialect, database 
 			t.Errorf("列 %s 的 ddl 片段应含类型 %q 与标记 %s", c.Name, c.Type, marker)
 		}
 	}
+	return got
 }
 
 // wantMySQLDefaultNull 是 DOC-12 归一化的独立判据（不复用实现侧谓词）：
@@ -1045,4 +1054,434 @@ func showCreateColumnDefs(t *testing.T, createSQL string, names []string) map[st
 		defs[name] = m[1]
 	}
 	return defs
+}
+
+// ==================== 生成产物回扫（Entity ↔ zcdb ScanStruct） ====================
+//
+// 这组用例把 zcmodel 的「DB 类型 → Go 字段类型」与 zcdb 的「驱动值 → 字段」两段链路接起来：
+// 按 all_types 的真实元数据生成 Entity 源码，再从生成源码取出字段名/类型/db tag 构造等价动态结构体，
+// 用 zcdb.ScanStruct 扫真库单行并逐列断言值。用动态类型而非编译生成包，是因为生成文件位于
+// t.TempDir()，测试编译期无法引用；字段名、Go 类型与 tag 全部取自生成产物本身。
+
+// mysqlAllTypesInsert 按 mysqlAllTypesDDL 的列顺序写入单行非 NULL 值（回扫用例专用）。
+// 值形态：整数 1、YEAR 2024、浮点 1.5、CHAR(10) 十字符、文本类 x、枚举/集合 a、
+// JSON 文档、日期时间、定长/变长二进制 0x0102。
+const mysqlAllTypesInsert = `INSERT INTO all_types VALUES (
+	1, 1, 1, 1, 1, 1, 2024, 1.5, 1.5, 1.5, 1.5, 1, 1,
+	'xxxxxxxxxx', 'x', 'x', 'x', 'x', 'x', 'a', 'a', '{"k":1}',
+	'2024-06-15', '14:30:00', '2024-06-15 14:30:00', '2024-06-15 14:30:00',
+	X'0102', X'0102', X'0102', X'0102', X'0102', X'0102'
+)`
+
+// pgAllTypesInsert 按 pgAllTypesDDL 的列顺序写入单行非 NULL 值（回扫用例专用）。
+// money 的期望值依赖容器默认的 C locale（lc_monetary=C，输出 $12.34）。
+const pgAllTypesInsert = `INSERT INTO all_types VALUES (
+	1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1.5, 1.5, 1.5, 1.5, 1.5, 1.5,
+	'$12.34', true, true,
+	'x', 'x', 'xxxxxxxxxx', 'xxxxxxxxxx', 'x', 'x',
+	'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{"k":1}', '{"k":1}', '192.168.1.1', '1 day',
+	'2024-06-15', '14:30:00', '14:30:00+08', '2024-06-15 14:30:00', '2024-06-15 14:30:00+08',
+	'\x0102'
+)`
+
+// sqliteAllTypesInsert 按 sqliteAllTypesDDL 的列顺序写入单行非 NULL 值（回扫用例专用）。
+// SQLite 无定长补齐，CHARACTER/NCHAR 等声明类型均按 TEXT 原样存储。
+const sqliteAllTypesInsert = `INSERT INTO all_types VALUES (
+	1, 1, 1, 1, 1, 1, 1, 1, 1,
+	1.5, 1.5, 1.5, 1.5, 1.5, 1.5,
+	1, 1,
+	'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x',
+	X'0102',
+	'2024-06-15', '2024-06-15 14:30:00', '2024-06-15 14:30:00',
+	'{"k":1}'
+)`
+
+// scanTimeWant 表示 time.Time 字段的期望值，按 "2006-01-02 15:04" 比较，
+// 屏蔽 MySQL 本地时区、PostgreSQL/SQLite UTC 等驱动返回形态差异。
+type scanTimeWant string
+
+// scanJSONWant 表示字符串字段承载 JSON 文本时的期望值，按 JSON 语义比较，
+// 容忍 MySQL 与 PostgreSQL jsonb 的空白/键序归一化。
+type scanJSONWant string
+
+// scanPaddedBytesWant 表示定长二进制列的期望值：前缀相等且总长固定（右侧零填充）。
+type scanPaddedBytesWant struct {
+	prefix []byte
+	total  int
+}
+
+// mysqlScanWant 是 MySQL all_types 单行回扫的期望值（按列名）。
+// c_time 映射为 string，回扫得到驱动原文 "14:30:00"。
+var mysqlScanWant = map[string]any{
+	"c_tinyint":    int64(1),
+	"c_smallint":   int64(1),
+	"c_mediumint":  int64(1),
+	"c_int":        int64(1),
+	"c_integer":    int64(1),
+	"c_bigint":     int64(1),
+	"c_year":       int64(2024),
+	"c_float":      float64(1.5),
+	"c_double":     float64(1.5),
+	"c_decimal":    float64(1.5),
+	"c_numeric":    float64(1.5),
+	"c_bool":       int64(1),
+	"c_boolean":    int64(1),
+	"c_char":       "xxxxxxxxxx",
+	"c_varchar":    "x",
+	"c_tinytext":   "x",
+	"c_text":       "x",
+	"c_mediumtext": "x",
+	"c_longtext":   "x",
+	"c_enum":       "a",
+	"c_set":        "a",
+	"c_json":       scanJSONWant(`{"k":1}`),
+	"c_date":       scanTimeWant("2024-06-15 00:00"),
+	"c_time":       "14:30:00",
+	"c_datetime":   scanTimeWant("2024-06-15 14:30"),
+	"c_timestamp":  scanTimeWant("2024-06-15 14:30"),
+	"c_binary":     scanPaddedBytesWant{prefix: []byte{0x01, 0x02}, total: 16},
+	"c_varbinary":  []byte{0x01, 0x02},
+	"c_tinyblob":   []byte{0x01, 0x02},
+	"c_blob":       []byte{0x01, 0x02},
+	"c_mediumblob": []byte{0x01, 0x02},
+	"c_longblob":   []byte{0x01, 0x02},
+}
+
+// pgScanWant 是 PostgreSQL all_types 单行回扫的期望值（按列名）。
+var pgScanWant = map[string]any{
+	"c_smallint":          int64(1),
+	"c_int2":              int64(1),
+	"c_integer":           int64(1),
+	"c_int4":              int64(1),
+	"c_bigint":            int64(1),
+	"c_int8":              int64(1),
+	"c_smallserial":       int64(1),
+	"c_serial":            int64(1),
+	"c_bigserial":         int64(1),
+	"c_real":              float64(1.5),
+	"c_float4":            float64(1.5),
+	"c_double_precision":  float64(1.5),
+	"c_float8":            float64(1.5),
+	"c_numeric":           float64(1.5),
+	"c_decimal":           float64(1.5),
+	"c_money":             "$12.34",
+	"c_boolean":           true,
+	"c_bool":              true,
+	"c_varchar":           "x",
+	"c_character_varying": "x",
+	"c_char":              "xxxxxxxxxx",
+	"c_character":         "xxxxxxxxxx",
+	"c_bpchar":            "x",
+	"c_text":              "x",
+	"c_uuid":              "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+	"c_json":              scanJSONWant(`{"k":1}`),
+	"c_jsonb":             scanJSONWant(`{"k":1}`),
+	"c_inet":              "192.168.1.1",
+	"c_interval":          "1 day",
+	"c_date":              scanTimeWant("2024-06-15 00:00"),
+	"c_time":              scanTimeWant("0000-01-01 14:30"),
+	"c_timetz":            scanTimeWant("0000-01-01 14:30"),
+	"c_timestamp":         scanTimeWant("2024-06-15 14:30"),
+	"c_timestamptz":       scanTimeWant("2024-06-15 06:30"),
+	"c_bytea":             []byte{0x01, 0x02},
+}
+
+// sqliteScanWant 是 SQLite all_types 单行回扫的期望值（按列名）。
+var sqliteScanWant = map[string]any{
+	"c_tinyint":           int64(1),
+	"c_smallint":          int64(1),
+	"c_mediumint":         int64(1),
+	"c_int":               int64(1),
+	"c_integer":           int64(1),
+	"c_bigint":            int64(1),
+	"c_int2":              int64(1),
+	"c_int8":              int64(1),
+	"c_unsigned_big_int":  int64(1),
+	"c_real":              float64(1.5),
+	"c_double":            float64(1.5),
+	"c_double_precision":  float64(1.5),
+	"c_float":             float64(1.5),
+	"c_numeric":           float64(1.5),
+	"c_decimal":           float64(1.5),
+	"c_boolean":           true,
+	"c_bool":              true,
+	"c_character":         "x",
+	"c_varchar":           "x",
+	"c_varying_character": "x",
+	"c_nchar":             "x",
+	"c_native_character":  "x",
+	"c_nvarchar":          "x",
+	"c_text":              "x",
+	"c_clob":              "x",
+	"c_blob":              []byte{0x01, 0x02},
+	"c_date":              scanTimeWant("2024-06-15 00:00"),
+	"c_datetime":          scanTimeWant("2024-06-15 14:30"),
+	"c_timestamp":         scanTimeWant("2024-06-15 14:30"),
+	"c_json":              scanJSONWant(`{"k":1}`),
+}
+
+// scanGoTypes 是回扫场景可能用到的生成字段类型 → 反射类型映射（all_types 仅覆盖这些）。
+var scanGoTypes = map[string]reflect.Type{
+	"int":       reflect.TypeOf(int(0)),
+	"int64":     reflect.TypeOf(int64(0)),
+	"float64":   reflect.TypeOf(float64(0)),
+	"bool":      reflect.TypeOf(false),
+	"string":    reflect.TypeOf(""),
+	"time.Time": reflect.TypeOf(time.Time{}),
+	"[]byte":    reflect.TypeOf([]byte(nil)),
+}
+
+// TestInteg_MySQL_GeneratedEntityScan 端到端校验 MySQL 生成类型可直接回扫真库行：
+// 建表插入单行 → 生成 Entity → 按生成产物的字段名/类型/db tag 构造动态结构体 → ScanStruct → 逐列断言。
+// TIME 默认映射为 string（驱动恒返回文本），回扫得到原文。
+func TestInteg_MySQL_GeneratedEntityScan(t *testing.T) {
+	dao := openMySQLDAO(t)
+	mustExec(t, dao, mysqlAllTypesDDL)
+	mustExec(t, dao, mysqlAllTypesInsert)
+	generated := generateAndVerify(t, dao, DialectMysql, "zckg_test_integ", mysqlWantTypes, colComments)
+	scanGeneratedEntity(t, dao, generated, "AllTypesEntity", mysqlScanWant)
+}
+
+// TestInteg_Postgres_GeneratedEntityScan 端到端校验 PostgreSQL 生成类型可直接回扫真库行，
+// 覆盖 date/time/timetz/timestamp/timestamptz 全部扫进 time.Time 的路径。
+func TestInteg_Postgres_GeneratedEntityScan(t *testing.T) {
+	dao := openPgDAO(t)
+	mustExec(t, dao, pgAllTypesDDL)
+	mustExec(t, dao, pgAllTypesInsert)
+	generated := generateAndVerify(t, dao, DialectPostgres, "zckg_test_integ", pgWantTypes, nil)
+	scanGeneratedEntity(t, dao, generated, "AllTypesEntity", pgScanWant)
+}
+
+// TestInteg_SQLite_GeneratedEntityScan 端到端校验 SQLite 生成类型可直接回扫真库行（内存库，始终执行）。
+func TestInteg_SQLite_GeneratedEntityScan(t *testing.T) {
+	dao := openSQLiteDAO(t)
+	mustExec(t, dao, sqliteAllTypesDDL)
+	mustExec(t, dao, sqliteAllTypesInsert)
+	generated := generateAndVerify(t, dao, DialectSqlite, "sqlite", sqliteWantTypes, nil)
+	scanGeneratedEntity(t, dao, generated, "AllTypesEntity", sqliteScanWant)
+}
+
+// TestInteg_MySQL_TimeTextToTime 锁定 MySQL TIME 列的两条路径：
+// 默认映射为 string（与驱动恒返回文本一致），回扫得到原文 "14:30:00"；
+// 若显式把字段声明为 time.Time，zcdb 仍会按纯时间文本解析为「0000-01-01 + 时:分」的时间点
+// （年份 0，与 PostgreSQL TIME 语义一致）。
+func TestInteg_MySQL_TimeTextToTime(t *testing.T) {
+	dao := openMySQLDAO(t)
+	mustExec(t, dao, mysqlAllTypesDDL)
+	mustExec(t, dao, mysqlAllTypesInsert)
+
+	rows, err := dao.Query(context.Background(), "SELECT c_time FROM all_types")
+	if err != nil {
+		t.Fatalf("查询 c_time 失败: %v", err)
+	}
+	var asTime struct {
+		Time time.Time `db:"c_time"`
+	}
+	if err := zcdb.ScanStruct(rows, &asTime); err != nil {
+		_ = rows.Close()
+		t.Fatalf("TIME → time.Time 应成功，实际 %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("关闭结果集失败: %v", err)
+	}
+	want := time.Date(0, 1, 1, 14, 30, 0, 0, time.UTC)
+	if !asTime.Time.Equal(want) {
+		t.Errorf("TIME → time.Time = %v, want %v", asTime.Time, want)
+	}
+
+	rows, err = dao.Query(context.Background(), "SELECT c_time FROM all_types")
+	if err != nil {
+		t.Fatalf("查询 c_time 失败: %v", err)
+	}
+	var asString struct {
+		Time string `db:"c_time"`
+	}
+	if err := zcdb.ScanStruct(rows, &asString); err != nil {
+		_ = rows.Close()
+		t.Fatalf("TIME → string 应成功，实际 %v", err)
+	}
+	if cerr := rows.Close(); cerr != nil {
+		t.Errorf("关闭结果集失败: %v", cerr)
+	}
+	if asString.Time != "14:30:00" {
+		t.Errorf("TIME → string = %q, want %q", asString.Time, "14:30:00")
+	}
+}
+
+// generatedEntityScanType 解析生成源码中的 Entity 结构体，构造与之一致的动态结构体类型，
+// 并返回按生成顺序排列的列名（取自 db tag）与「列名 → 字段名」映射。
+// 字段类型不在 scanGoTypes 内、tag 缺失或列重复时直接失败，防止静默跳过断言。
+func generatedEntityScanType(t *testing.T, src, entityName string) (reflect.Type, []string, map[string]string) {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "all_types.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("解析生成源码失败: %v", err)
+	}
+	var st *ast.StructType
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || ts.Name.Name != entityName {
+				continue
+			}
+			st, _ = ts.Type.(*ast.StructType)
+		}
+	}
+	if st == nil || st.Fields == nil {
+		t.Fatalf("生成源码中找不到 %s 结构体", entityName)
+	}
+	fields := make([]reflect.StructField, 0, len(st.Fields.List))
+	order := make([]string, 0, len(st.Fields.List))
+	columnToField := make(map[string]string, len(st.Fields.List))
+	for _, f := range st.Fields.List {
+		if len(f.Names) != 1 {
+			t.Fatalf("生成字段应只有一个名字，实际 %d 个", len(f.Names))
+		}
+		name := f.Names[0].Name
+		typeText := types.ExprString(f.Type)
+		rt, ok := scanGoTypes[typeText]
+		if !ok {
+			t.Fatalf("生成字段 %s 的类型 %q 不在回扫支持列表内", name, typeText)
+		}
+		if f.Tag == nil {
+			t.Fatalf("生成字段 %s 缺少 tag", name)
+		}
+		tagText, err := strconv.Unquote(f.Tag.Value)
+		if err != nil {
+			t.Fatalf("生成字段 %s 的 tag 无法还原: %v", name, err)
+		}
+		column := reflect.StructTag(tagText).Get("db")
+		if column == "" {
+			t.Fatalf("生成字段 %s 缺少 db tag", name)
+		}
+		if _, dup := columnToField[column]; dup {
+			t.Fatalf("生成字段的 db tag %q 重复", column)
+		}
+		fields = append(fields, reflect.StructField{Name: name, Type: rt, Tag: reflect.StructTag(tagText)})
+		order = append(order, column)
+		columnToField[column] = name
+	}
+	return reflect.StructOf(fields), order, columnToField
+}
+
+// scanGeneratedEntity 查询 all_types 的全部列，用 zcdb.ScanStruct 扫进与生成 Entity
+// 等价的动态结构体，并逐列与 expected 比对。expected 必须恰好覆盖全部列，新增列后断言不会静默遗漏。
+func scanGeneratedEntity(t *testing.T, dao *zcdb.DBDao, generated, entityName string, expected map[string]any) {
+	t.Helper()
+	dynType, order, columnToField := generatedEntityScanType(t, generated, entityName)
+
+	for _, column := range order {
+		if _, ok := expected[column]; !ok {
+			t.Fatalf("列 %s 未登记期望值（生成类型新增列后需同步 expected）", column)
+		}
+	}
+	if len(order) != len(expected) {
+		t.Fatalf("期望列数 = %d，生成列数 = %d（expected 中存在未生成的列）", len(expected), len(order))
+	}
+
+	rows, err := dao.Query(context.Background(), "SELECT "+strings.Join(order, ", ")+" FROM all_types")
+	if err != nil {
+		t.Fatalf("查询 all_types 失败: %v", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			t.Errorf("关闭结果集失败: %v", cerr)
+		}
+	}()
+
+	dest := reflect.New(dynType)
+	if err := zcdb.ScanStruct(rows, dest.Interface(), "db"); err != nil {
+		t.Fatalf("ScanStruct 失败（生成类型与驱动返回值不兼容）: %v", err)
+	}
+
+	for column, want := range expected {
+		assertScannedValue(t, column, dest.Elem().FieldByName(columnToField[column]), want)
+	}
+}
+
+// assertScannedValue 按期望值的具体类型断言回扫结果：
+// 整数/浮点/布尔/字符串/字节切片直接比较，scanTimeWant 按分钟精度格式化比较，
+// scanJSONWant 按 JSON 语义比较，scanPaddedBytesWant 校验定长二进制的前缀与总长。
+func assertScannedValue(t *testing.T, column string, field reflect.Value, want any) {
+	t.Helper()
+	if !field.IsValid() {
+		t.Fatalf("列 %s 在动态结构体中不存在", column)
+	}
+	switch want := want.(type) {
+	case int64:
+		if field.Kind() != reflect.Int && field.Kind() != reflect.Int64 {
+			t.Fatalf("列 %s 期望整数，实际字段类型 %s", column, field.Type())
+		}
+		if got := field.Int(); got != want {
+			t.Errorf("列 %s = %d, want %d", column, got, want)
+		}
+	case float64:
+		if field.Kind() != reflect.Float64 {
+			t.Fatalf("列 %s 期望浮点，实际字段类型 %s", column, field.Type())
+		}
+		if got := field.Float(); got != want {
+			t.Errorf("列 %s = %v, want %v", column, got, want)
+		}
+	case bool:
+		if field.Kind() != reflect.Bool {
+			t.Fatalf("列 %s 期望 bool，实际字段类型 %s", column, field.Type())
+		}
+		if got := field.Bool(); got != want {
+			t.Errorf("列 %s = %v, want %v", column, got, want)
+		}
+	case string:
+		if field.Kind() != reflect.String {
+			t.Fatalf("列 %s 期望字符串，实际字段类型 %s", column, field.Type())
+		}
+		if got := field.String(); got != want {
+			t.Errorf("列 %s = %q, want %q", column, got, want)
+		}
+	case []byte:
+		if field.Kind() != reflect.Slice || field.Type().Elem().Kind() != reflect.Uint8 {
+			t.Fatalf("列 %s 期望 []byte，实际字段类型 %s", column, field.Type())
+		}
+		if got := field.Bytes(); !bytes.Equal(got, want) {
+			t.Errorf("列 %s = %v, want %v", column, got, want)
+		}
+	case scanPaddedBytesWant:
+		if field.Kind() != reflect.Slice || field.Type().Elem().Kind() != reflect.Uint8 {
+			t.Fatalf("列 %s 期望 []byte，实际字段类型 %s", column, field.Type())
+		}
+		got := field.Bytes()
+		if len(got) != want.total {
+			t.Fatalf("列 %s 长度 = %d, want %d（定长二进制右填充）", column, len(got), want.total)
+		}
+		if !bytes.Equal(got[:len(want.prefix)], want.prefix) {
+			t.Errorf("列 %s 前缀 = %v, want %v", column, got[:len(want.prefix)], want.prefix)
+		}
+	case scanTimeWant:
+		tm, ok := field.Interface().(time.Time)
+		if !ok {
+			t.Fatalf("列 %s 期望 time.Time，实际字段类型 %s", column, field.Type())
+		}
+		if got := tm.Format("2006-01-02 15:04"); got != string(want) {
+			t.Errorf("列 %s 时间 = %s, want %s（完整值 %v）", column, got, string(want), tm)
+		}
+	case scanJSONWant:
+		if field.Kind() != reflect.String {
+			t.Fatalf("列 %s 期望 JSON 文本字段，实际字段类型 %s", column, field.Type())
+		}
+		var gotVal, wantVal any
+		if err := json.Unmarshal([]byte(field.String()), &gotVal); err != nil {
+			t.Fatalf("列 %s 的值不是合法 JSON: %v（%q）", column, err, field.String())
+		}
+		if err := json.Unmarshal([]byte(want), &wantVal); err != nil {
+			t.Fatalf("列 %s 的期望值不是合法 JSON: %v（%q）", column, err, string(want))
+		}
+		if !reflect.DeepEqual(gotVal, wantVal) {
+			t.Errorf("列 %s JSON = %v, want %v", column, gotVal, wantVal)
+		}
+	default:
+		t.Fatalf("列 %s 使用了未知的期望值类型 %T", column, want)
+	}
 }

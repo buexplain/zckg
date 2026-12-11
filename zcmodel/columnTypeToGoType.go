@@ -39,9 +39,11 @@ func makeColumnTypeToGoTypeMap(dialect Dialect) map[string]string {
 			"set":        "string",
 			"json":       "string",
 			"date":       "time.Time",
-			"time":       "time.Time",
 			"datetime":   "time.Time",
 			"timestamp":  "time.Time",
+			// TIME 兼具「时刻/时长」两种语义，且 go-sql-driver 恒以文本返回（parseTime 不生效），
+			// 与驱动保持一致映射为 string；需要时间点时显式指定 StructFieldInfo.Type。
+			"time":       "string",
 			"binary":     "[]byte",
 			"varbinary":  "[]byte",
 			"tinyblob":   "[]byte",

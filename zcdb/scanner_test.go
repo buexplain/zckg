@@ -735,3 +735,74 @@ func TestNullSafeFieldScanNamedTypes(t *testing.T) {
 		t.Fatalf("pointer named string scan = %#v", got)
 	}
 }
+
+// TestNullSafeFieldScan_TextToTime 验证驱动以文本返回时间列时的解析路径
+// （MySQL parseTime=false 的 DATE/DATETIME/TIMESTAMP 与恒为文本的 TIME）：
+// 日期、日期时间、RFC3339、带时区与小数秒、纯时间，以及 []byte 源、指针字段、
+// 命名时间类型、JSON 带引号兼容与非法文本边界。
+func TestNullSafeFieldScan_TextToTime(t *testing.T) {
+	type namedTime time.Time
+	scan := func(dst any, src any) error {
+		return (&nullSafeField{field: reflect.ValueOf(dst).Elem()}).Scan(src)
+	}
+	utc := func(h, mi, s, ns int) time.Time {
+		return time.Date(2024, 6, 15, h, mi, s, ns, time.UTC)
+	}
+	tests := []struct {
+		name    string
+		src     any
+		want    time.Time
+		wantUTC bool
+	}{
+		{"日期", "2024-06-15", time.Date(2024, 6, 15, 0, 0, 0, 0, time.UTC), true},
+		{"日期时间", "2024-06-15 14:30:00", utc(14, 30, 0, 0), true},
+		{"小数秒", "2024-06-15 14:30:00.123456", utc(14, 30, 0, 123456000), true},
+		{"RFC3339", "2024-06-15T14:30:00Z", utc(14, 30, 0, 0), true},
+		{"RFC3339 偏移", "2024-06-15T22:30:00+08:00", utc(14, 30, 0, 0), false},
+		{"T 分隔无时区", "2024-06-15T14:30:00", utc(14, 30, 0, 0), true},
+		{"空格 ±hh 偏移", "2024-06-15 22:30:00+08", utc(14, 30, 0, 0), false},
+		{"空格 ±hhmm 偏移", "2024-06-15 22:30:00+0800", utc(14, 30, 0, 0), false},
+		{"纯时间", "14:30:00", time.Date(0, 1, 1, 14, 30, 0, 0, time.UTC), true},
+		{"纯时间带偏移", "22:30:00+08", time.Date(0, 1, 1, 14, 30, 0, 0, time.UTC), false},
+		{"日期时间到分钟", "2024-06-15 14:30", utc(14, 30, 0, 0), true},
+		{"[]byte 源", []byte("2024-06-15 14:30:00"), utc(14, 30, 0, 0), true},
+		{"JSON 带引号兼容", `"2024-06-15T14:30:00Z"`, utc(14, 30, 0, 0), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got time.Time
+			if err := scan(&got, tt.src); err != nil {
+				t.Fatalf("Scan(%v) error = %v", tt.src, err)
+			}
+			if !got.Equal(tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+			if tt.wantUTC && got.Location() != time.UTC {
+				t.Fatalf("无时区文本应按 UTC 解释，实际 location = %v", got.Location())
+			}
+		})
+	}
+
+	t.Run("指针字段", func(t *testing.T) {
+		var p *time.Time
+		if err := scan(&p, []byte("2024-06-15 14:30:00")); err != nil || p == nil || !p.Equal(utc(14, 30, 0, 0)) {
+			t.Fatalf("[]byte → *time.Time 失败: p=%v err=%v", p, err)
+		}
+	})
+
+	t.Run("命名时间类型", func(t *testing.T) {
+		var nt namedTime
+		if err := scan(&nt, "2024-06-15"); err != nil || !time.Time(nt).Equal(utc(0, 0, 0, 0)) {
+			t.Fatalf("string → 命名时间类型失败: nt=%v err=%v", nt, err)
+		}
+	})
+
+	t.Run("非法文本报 ErrScanConvert", func(t *testing.T) {
+		for _, text := range []string{"not-a-time", "838:59:59", "-838:59:59", "2024-13-40"} {
+			var got time.Time
+			if err := scan(&got, text); !errors.Is(err, ErrScanConvert) {
+				t.Errorf("Scan(%q) error = %v, want ErrScanConvert", text, err)
+			}
+		}
+	})
+}

@@ -59,10 +59,11 @@ func example() {
 |---|---|---|
 | `NULL` | 非指针字段 | 保持零值 |
 | `NULL` | 指针字段 | 置 `nil` |
-| `time.Time` | `string` | 格式化为 RFC3339（MySQL 需 DSN 开启 `parseTime=true`，否则驱动返回 []byte，按原文本转换） |
+| `time.Time` | `string` | 格式化为 RFC3339（需驱动返回 `time.Time`，如 MySQL `parseTime=true`；驱动返回文本时字符串目标保留原文） |
+| `[]byte`/`string` 时间文本 | 时间类型（`time.Time` 及命名类型） | 按常见格式解析：日期、日期时间、RFC3339、纯时间；无时区按 UTC；解析失败返回 `ErrScanConvert` |
 | `[]byte`/`string` 的数字文本 | 数值字段 | 按目标位宽解析，溢出/非法返回 `ErrScanConvert` |
 | `[]byte`/`string` | `bool` | `strconv.ParseBool` |
-| `[]byte`/`string` | 切片/结构体/map | 按 JSON 反序列化；失败返回 `ErrScanConvert` |
+| `[]byte`/`string` | 切片/其它结构体/map | 按 JSON 反序列化（时间类型除外）；失败返回 `ErrScanConvert` |
 | 数值 | `string` | 格式化为数字文本（不会把 int64 当 rune 转字符） |
 | 其他可转换类型 | 目标字段 | 使用 `reflect` 的可转换规则；不可转换返回 `ErrScanConvert` |
 

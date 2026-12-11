@@ -175,7 +175,7 @@ func fuzzColumnTypeRefs() map[Dialect]map[string]fuzzColumnTypeRef {
 			"text": {"text", "string"}, "mediumtext": {"mediumtext", "string"},
 			"longtext": {"longtext", "string"}, "enum": {"enum", "string"},
 			"set": {"set", "string"}, "json": {"json", "string"},
-			"date": {"date", "time.Time"}, "time": {"time", "time.Time"},
+			"date": {"date", "time.Time"}, "time": {"time", "string"},
 			"datetime": {"datetime", "time.Time"}, "timestamp": {"timestamp", "time.Time"},
 			"binary": {"binary", "[]byte"}, "varbinary": {"varbinary", "[]byte"},
 			"tinyblob": {"tinyblob", "[]byte"}, "blob": {"blob", "[]byte"},
