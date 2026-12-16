@@ -2612,22 +2612,36 @@ func TestSetUnixAuto_NegativePrecision(t *testing.T) {
 	}
 }
 
-// TestBindBody_UnsupportedMapType 验证 JSON map 能力严格遵循 encoding/json，
-// 不支持的 key 类型通过绑定错误返回。
-func TestBindBody_UnsupportedMapType(t *testing.T) {
+// TestBindBody_MapKeyFollowsEncodingJSON 验证 JSON map key 能力严格遵循 encoding/json：
+// Go 1.27 encoding/json 已支持浮点等 map key，绑定层应正常解码；
+// key 类型不匹配时透传 encoding/json 的解码错误。
+func TestBindBody_MapKeyFollowsEncodingJSON(t *testing.T) {
 	type req struct {
 		Values map[float64]string `json:"values"`
 	}
-	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"values":{"1.5":"x"}}`))
-	r.Header.Set("Content-Type", "application/json")
-	err := bindBody(r, reflect.New(reflect.TypeOf(req{})), buildStructMeta(reflect.TypeOf(req{})), 0)
-	if err == nil {
-		t.Fatal("encoding/json 不支持的 map key 类型应返回绑定错误")
-	}
-	// 锁定错误来源：必须是 encoding/json 解码该 map 类型失败，而不是其它阶段的错误
-	if !strings.Contains(err.Error(), "map[float64]string") {
-		t.Fatalf("expected encoding/json decode error for map[float64]string, got %v", err)
-	}
+	t.Run("float key supported", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"values":{"1.5":"x"}}`))
+		r.Header.Set("Content-Type", "application/json")
+		dp := reflect.New(reflect.TypeOf(req{}))
+		if err := bindBody(r, dp, buildStructMeta(reflect.TypeOf(req{})), 0); err != nil {
+			t.Fatalf("encoding/json 支持的 map[float64]string 应正常绑定：%v", err)
+		}
+		got := dp.Elem().FieldByName("Values").Interface().(map[float64]string)
+		if len(got) != 1 || got[1.5] != "x" {
+			t.Fatalf("绑定结果 = %v，want map[1.5:x]", got)
+		}
+	})
+	t.Run("key type mismatch surfaces json error", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"values":{"abc":"x"}}`))
+		r.Header.Set("Content-Type", "application/json")
+		err := bindBody(r, reflect.New(reflect.TypeOf(req{})), buildStructMeta(reflect.TypeOf(req{})), 0)
+		if err == nil {
+			t.Fatal("非法浮点 key 应返回 encoding/json 解码错误")
+		}
+		if !strings.Contains(err.Error(), "float64") {
+			t.Fatalf("错误应来自 encoding/json 的 float64 解析，实际 %v", err)
+		}
+	})
 }
 
 type docUnexportedPtrInner struct {

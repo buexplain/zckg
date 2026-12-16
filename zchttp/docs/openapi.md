@@ -112,7 +112,7 @@ Go 原始字符串不能转义反引号；`\x60` 由 `reflect.StructTag.Get` 还
 
 - query/path/multipart 顶层：Form 链绑定名（`form` > 普通 `json` > 字段名）；`json:"-"`/`json:"-,"` 回退字段名，`form:"-"` 不参与。
 - multipart 顶层只展示 `bindValues` 可写入的扁平字段：标量、标量指针、标量切片、文件字段；命名 struct/map/数组/多层容器/指针包裹容器不输出。
-- JSON 请求体、响应、嵌套 struct：`encoding/json` 规则——json 名优先、空/非法名回退字段名、`json:"-"` 排除、`json:"-,"` 名为 `-`、匿名嵌入展开/带名嵌套、同深度冲突丢弃；`form` 不参与。
+- JSON 请求体、响应、嵌套 struct：`encoding/json` 规则——json 名优先、空名或按 Go 1.27 `encoding/json` 无法解析的标签回退字段名（保留字符如 `json:"a'b"` 按标识符前缀解析为 `a`）、`json:"-"` 排除、`json:"-,"` 名为 `-`、匿名嵌入展开/带名嵌套、同深度冲突丢弃；`form` 不参与。
 - 与 `encoding/json` 的差异：未导出匿名指针嵌入不展开；`,string` 不改变 schema 类型；JSON 请求体不读 `time_format`；`[]byte` 请求侧按字节数组描述；**请求侧跳过文件字段**（`*multipart.FileHeader` 及其切片，含嵌套结构里的）——文件只能来自 multipart，JSON 解码后会被清零，展示它们会误导调用方。响应角色照实描述序列化产物，不跳过。
 
 ## 五、类型映射

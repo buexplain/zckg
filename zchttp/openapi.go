@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // emptyField 供无字段上下文（如切片元素）复用，Tag 为空不会附加任何装饰信息
@@ -728,8 +729,14 @@ func isJSONTagOmitted(tag string) bool {
 }
 
 // parseJSONName 从 json 标签中提取字段名（去掉 omitempty 等选项）
+// parseJSONName 从 json 标签中提取字段名（去掉选项）：解析结果与 encoding/json 一致，
+// 无显式名或标签非法时返回空串。
 func parseJSONName(tag string) string {
-	return tagName(tag)
+	name, ok := jsonMemberName(tag)
+	if !ok {
+		return ""
+	}
+	return name
 }
 
 // registerRequestSchema 以请求角色注册结构体 schema：属性名按 form（multipart 顶层请求体）
@@ -965,8 +972,8 @@ func jsonFields(t reflect.Type) []jsonField {
 				if isJSONTagOmitted(tag) {
 					continue
 				}
-				name := tagName(tag)
-				if !isValidJSONTag(name) {
+				name, ok := jsonMemberName(tag)
+				if !ok {
 					name = ""
 				}
 				index := make([]int, len(p.index)+1)
@@ -1036,7 +1043,10 @@ func taggedEmbeddedStructs(t reflect.Type) []reflect.Type {
 			continue
 		}
 		tag := sf.Tag.Get("json")
-		if isJSONTagOmitted(tag) || !isValidJSONTag(tagName(tag)) {
+		if isJSONTagOmitted(tag) {
+			continue
+		}
+		if _, ok := jsonMemberName(tag); !ok {
 			continue
 		}
 		if et := derefType(sf.Type); et.Kind() == reflect.Struct {
@@ -1056,19 +1066,44 @@ func indexLess(a, b []int) bool {
 	return len(a) < len(b)
 }
 
-// isValidJSONTag 与 encoding/json 的标签名合法性判定一致，非法名回退为字段名
-func isValidJSONTag(s string) bool {
-	if s == "" {
-		return false
+// jsonMemberName 解析 json 标签里的成员名，规则对齐 Go 1.27 encoding/json（默认 jsonv2 实现）：
+//   - 标签为空或以 "," 开头：没有显式名，回退字段名；
+//   - 其余取第一个保留字符（逗号、反斜杠、单引号、双引号、反引号）之前的前缀作为候选名；
+//   - 前缀之后是结尾或逗号时，前缀就是成员名（空格、制表符、非 ASCII 等几乎任意未转义字符都允许）；
+//   - 前缀之后是其它保留字符时按 Go 标识符重新解析：以字母或下划线开头取连续字母/数字/下划线，
+//     否则标签非法（如单引号串、以引号开头），回退字段名。
+//
+// 返回 ok=false 表示应回退字段名，与 encoding/json 保持一致。
+func jsonMemberName(tag string) (string, bool) {
+	if tag == "" || strings.HasPrefix(tag, ",") {
+		return "", false
 	}
-	for _, c := range s {
-		switch {
-		case strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c):
-		case !unicode.IsLetter(c) && !unicode.IsDigit(c):
-			return false
-		}
+	n := len(tag) - len(strings.TrimLeftFunc(tag, func(r rune) bool {
+		return !strings.ContainsRune(",\\'\"`", r)
+	}))
+	name := tag[:n]
+	if n == len(tag) || tag[n] == ',' {
+		return normalizeJSONName(name), true
 	}
-	return true
+	r, _ := utf8.DecodeRuneInString(tag)
+	if r == '_' || unicode.IsLetter(r) {
+		m := len(tag) - len(strings.TrimLeftFunc(tag, isJSONIdentRune))
+		return normalizeJSONName(tag[:m]), true
+	}
+	return "", false
+}
+
+// normalizeJSONName 与 encoding/json 一致：把成员名中的非法 UTF-8 字节替换为 utf8.RuneError。
+func normalizeJSONName(name string) string {
+	if utf8.ValidString(name) {
+		return name
+	}
+	return string([]rune(name))
+}
+
+// isJSONIdentRune 与 encoding/json 的标识符字符集一致：字母、数字（Unicode Number）与下划线。
+func isJSONIdentRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r)
 }
 
 // typeToSchema 将 Go 类型映射为 JSON Schema；field 提供 default/example/description/deprecated/time_format 等信息。

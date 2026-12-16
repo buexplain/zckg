@@ -469,8 +469,8 @@ func checkDuplicateJSONNames(t reflect.Type) {
 			if isJSONExcluded(sf) {
 				continue
 			}
-			name := tagName(sf.Tag.Get("json"))
-			if !isValidJSONTag(name) {
+			name, ok := jsonMemberName(sf.Tag.Get("json"))
+			if !ok {
 				name = ""
 			}
 			if name == "" && sf.Anonymous {

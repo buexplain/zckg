@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2331,18 +2332,136 @@ func TestGenerateOpenAPI_MapArrayMultiLayerDefaultHidden(t *testing.T) {
 
 // ======== 工具函数分支补测 ========
 
-// TestParseJSONName 覆盖空标签、纯名称与带选项标签的字段名提取
+// TestParseJSONName 覆盖空标签、纯名称、带选项与 Go 1.27 encoding/json 保留字符规则的字段名提取
 func TestParseJSONName(t *testing.T) {
 	cases := []struct{ tag, want string }{
 		{"", ""},
 		{"name", "name"},
 		{"name,omitempty", "name"},
+		{",omitempty", ""},
+		{"-,", "-"},
+		{"a b", "a b"},
+		{"a\tb", "a\tb"},
+		{"1abc", "1abc"},
+		{"名字", "名字"},
+		{"a'b", "a"},
+		{"a\"b", "a"},
+		{"'q'", ""},
 	}
 	for _, c := range cases {
 		if got := parseJSONName(c.tag); got != c.want {
 			t.Errorf("parseJSONName(%q) = %q, want %q", c.tag, got, c.want)
 		}
 	}
+}
+
+// TestJSONMemberName_DifferentialAgainstEncodingJSON 用 encoding/json 作为 oracle
+// 比对标签成员名解析：每个标签经 reflect.StructOf 生成真实结构体并 Marshal，
+// 既断言显式期望，也断言 jsonMemberName 与 encoding/json 实际输出的键一致。
+func TestJSONMemberName_DifferentialAgainstEncodingJSON(t *testing.T) {
+	cases := []struct{ name, tag, want string }{
+		{"empty", "", "Field"},
+		{"plain", "name", "name"},
+		{"options", "name,omitempty", "name"},
+		{"omit", "-", ""},
+		{"dash name", "-,", "-"},
+		{"leading comma", ",omitempty", "Field"},
+		{"space allowed", "a b", "a b"},
+		{"tab allowed", "a\tb", "a\tb"},
+		{"digit prefix", "1abc", "1abc"},
+		{"non-ascii", "名字", "名字"},
+		{"single quote identifier", "a'b", "a"},
+		{"double quote identifier", `a"b`, "a"},
+		{"backslash reparse identifier", `a\b`, "a"},
+		{"single quoted literal falls back", "'q'", "Field"},
+		{"comma options", "a,b", "a"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rawTag := "json:" + strconv.Quote(tc.tag)
+			st := reflect.StructOf([]reflect.StructField{{
+				Name: "Field",
+				Type: reflect.TypeOf(""),
+				Tag:  reflect.StructTag(rawTag),
+			}})
+			v := reflect.New(st).Elem()
+			v.Field(0).SetString("x")
+			b, err := json.Marshal(v.Interface())
+			if err != nil {
+				t.Fatalf("json.Marshal(%s): %v", rawTag, err)
+			}
+			var m map[string]any
+			if err := json.Unmarshal(b, &m); err != nil {
+				t.Fatalf("json.Unmarshal(%s): %v", b, err)
+			}
+			oracle := ""
+			if len(m) > 0 {
+				if len(m) != 1 {
+					t.Fatalf("期望恰好一个 JSON 成员，实际 %v", m)
+				}
+				for k := range m {
+					oracle = k
+				}
+			}
+			if oracle != tc.want {
+				t.Fatalf("encoding/json 解析标签 %q 的键 = %q，显式期望 %q", tc.tag, oracle, tc.want)
+			}
+			got := parseJSONName(tc.tag)
+			if got == "" {
+				got = "Field"
+			}
+			if tc.tag != "-" && got != oracle {
+				t.Fatalf("jsonMemberName(%q) = %q，encoding/json 实际键 = %q", tc.tag, got, oracle)
+			}
+		})
+	}
+}
+
+// FuzzJSONMemberNameMatchesEncodingJSON 以 encoding/json 为差分 oracle 模糊标签名解析：
+// 标签按原样写回 reflect.StructOf 的真实结构体标签并 Marshal，比较实际键与 jsonMemberName；
+// "json:\"-\"" 的排除语义由定向用例覆盖，这里不参与比较。输入上限 128 字节。
+func FuzzJSONMemberNameMatchesEncodingJSON(f *testing.F) {
+	for _, seed := range []string{
+		"name", "name,omitempty", "-,", ",omitempty", "a b", "a\tb", "a'b", `a"b`, `a\b`,
+		"1abc", "名字", "'q'", "a,b", " a", "a`b", "😀",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, tag string) {
+		if len(tag) > 128 || tag == "-" {
+			t.Skip("标签长度超过上限或为排除标记")
+		}
+		rawTag := "json:" + strconv.Quote(tag)
+		st := reflect.StructOf([]reflect.StructField{{
+			Name: "Field",
+			Type: reflect.TypeOf(""),
+			Tag:  reflect.StructTag(rawTag),
+		}})
+		v := reflect.New(st).Elem()
+		v.Field(0).SetString("x")
+		b, err := json.Marshal(v.Interface())
+		if err != nil {
+			t.Skipf("encoding/json 拒绝畸形标签 %q：%v", tag, err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatalf("json.Unmarshal 失败：%v", err)
+		}
+		if len(m) != 1 {
+			t.Fatalf("标签 %q 期望恰好一个 JSON 成员，实际 %v", tag, m)
+		}
+		var oracle string
+		for k := range m {
+			oracle = k
+		}
+		got := parseJSONName(tag)
+		if got == "" {
+			got = "Field"
+		}
+		if got != oracle {
+			t.Fatalf("标签 %q 解析名 %q 与 encoding/json 实际键 %q 不一致", tag, got, oracle)
+		}
+	})
 }
 
 // TestCoerceExample 覆盖各 schema 类型的转换成功与失败回退分支
@@ -4198,7 +4317,8 @@ func oaSortedKeys(m map[string]any) []string {
 
 // TestGenerateOpenAPI_JSONBodyUsesEncodingJSONNames 锁死 application/json 请求体 schema 的属性集合
 // 与 encoding/json 实际键集合一致（以 json.Marshal 为判据，并同时比对显式期望）：json 名优先于 form 名，
-// json:"-" 排除、json:"-," 名为 "-"、无 json 名回退字段名、非法 json 名回退字段名、form:"-" 不影响 JSON，
+// json:"-" 排除、json:"-," 名为 "-"、无 json 名回退字段名、保留字符名按 Go 1.27 encoding/json 规则解析
+// （json:"a'b" 解析为标识符前缀 "a"）、form:"-" 不影响 JSON，
 // 带 json 名的嵌入为嵌套对象；嵌套结构体同样按 json 名，
 // required 按 json 名输出；带 json 名的值嵌入其值类型 default 仍展示。query 参数保持 form 优先绑定名。
 func TestGenerateOpenAPI_JSONBodyUsesEncodingJSONNames(t *testing.T) {
@@ -4222,7 +4342,7 @@ func TestGenerateOpenAPI_JSONBodyUsesEncodingJSONNames(t *testing.T) {
 	if err := json.Unmarshal(raw, &marshaled); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	want := []string{"-", "Bad", "Opt", "Plain", "base", "hidden", "keyword", "nested"}
+	want := []string{"-", "Opt", "Plain", "a", "base", "hidden", "keyword", "nested"}
 	if got := oaSortedKeys(marshaled); !reflect.DeepEqual(got, want) {
 		t.Fatalf("encoding/json 键集合 = %v, want %v", got, want)
 	}
