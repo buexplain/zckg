@@ -2,6 +2,7 @@ package zcquit_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"go/format"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -94,7 +96,11 @@ func assertQuitDocSequence(t *testing.T, source, name string, fragments ...strin
 	}
 }
 
-// buildQuitDocExample 在独立临时 module 内编译真实示例，产物仅用于本次测试。
+// quitDocPkgSeq 为每次 overlay 编译分配唯一的合成包目录，避免并发或连续用例之间共享路径。
+var quitDocPkgSeq atomic.Int64
+
+// buildQuitDocExample 在仓库模块内用 overlay 编译真实示例，产物仅用于本次测试：
+// 示例源码与 overlay 描述都写在 t.TempDir()，构建产物也写到临时目录，不落盘仓库。
 func buildQuitDocExample(t *testing.T, source string) string {
 	t.Helper()
 	root, err := filepath.Abs("..")
@@ -102,18 +108,28 @@ func buildQuitDocExample(t *testing.T, source string) string {
 		t.Fatalf("解析仓库路径: %v", err)
 	}
 	dir := t.TempDir()
-	mod := fmt.Sprintf("module example.test/zcquitdocs\n\ngo 1.25.11\n\nrequire github.com/buexplain/zckg v0.0.0\n\nreplace github.com/buexplain/zckg => %q\n", filepath.ToSlash(root))
+	sourcePath := filepath.Join(dir, "main.go")
 	// 文档示例省略 package 声明，便于直接粘贴进现有 main.go；校验时补齐为完整程序。
-	for name, content := range map[string]string{"go.mod": mod, "main.go": "package main\n\n" + source} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
-			t.Fatalf("写入 %s: %v", name, err)
-		}
+	if err := os.WriteFile(sourcePath, []byte("package main\n\n"+source), 0600); err != nil {
+		t.Fatalf("写入 main.go: %v", err)
+	}
+	pkg := fmt.Sprintf("docexample_%d", quitDocPkgSeq.Add(1))
+	target := filepath.ToSlash(filepath.Join(root, "zcquit", pkg, "main.go"))
+	body, err := json.Marshal(map[string]map[string]string{
+		"Replace": {target: filepath.ToSlash(sourcePath)},
+	})
+	if err != nil {
+		t.Fatalf("生成 overlay 描述: %v", err)
+	}
+	overlay := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(overlay, body, 0600); err != nil {
+		t.Fatalf("写入 overlay 描述: %v", err)
 	}
 	binary := filepath.Join(dir, "example.exe")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, ".")
-	cmd.Dir = dir
+	cmd := exec.CommandContext(ctx, "go", "build", "-overlay", overlay, "-o", binary, "./zcquit/"+pkg)
+	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	cmd.WaitDelay = time.Second
 	if output, err := cmd.CombinedOutput(); err != nil {
