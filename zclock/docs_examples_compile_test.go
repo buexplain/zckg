@@ -1,0 +1,112 @@
+package zclock_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+// docExample 表示文档中的一个完整 Go 示例程序。
+// 文档约定：usage.md 的 go 块必须是自带 package/import/func main 的完整程序；
+// 索引与维护者文档里的代码片段使用 text 块，避免被误当成可编译示例。
+type docExample struct {
+	name   string // 「文档名 第 N 段」，供失败信息定位
+	source string
+}
+
+var docGoBlock = regexp.MustCompile("(?ms)^```go\n(.*?)^```[ \t]*$")
+
+// zclockDocExamples 直接读取正式文档并按出现顺序返回全部 go 代码块，
+// 避免把示例复制进测试后与 Markdown 失去同步。
+func zclockDocExamples(t *testing.T, doc string) []docExample {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join("docs", doc))
+	if err != nil {
+		t.Fatalf("读取 docs/%s: %v", doc, err)
+	}
+	matches := docGoBlock.FindAllStringSubmatch(strings.ReplaceAll(string(content), "\r\n", "\n"), -1)
+	examples := make([]docExample, 0, len(matches))
+	for i, match := range matches {
+		examples = append(examples, docExample{name: fmt.Sprintf("%s 第 %d 段", doc, i+1), source: match[1]})
+	}
+	return examples
+}
+
+// TestDocExamples_CompletePrograms 锁死文档约定：usage.md 的每个 go 块都是完整程序，
+// 必须自带 package 声明、import 块与 func main。
+func TestDocExamples_CompletePrograms(t *testing.T) {
+	examples := zclockDocExamples(t, "usage.md")
+	if len(examples) == 0 {
+		t.Fatal("usage.md 应至少包含 1 段完整 Go 示例")
+	}
+	for _, example := range examples {
+		t.Run(example.name, func(t *testing.T) {
+			for _, want := range []string{"package main", "\nimport (", "\nfunc main() {"} {
+				if !strings.Contains(example.source, want) {
+					t.Fatalf("示例必须包含 %q\n%.4096s", want, example.source)
+				}
+			}
+		})
+	}
+}
+
+// TestDocExamples_Compile 在仓库模块内用 overlay 编译文档示例：
+// 示例源码与 overlay 描述都写在 t.TempDir()，产物也写到临时目录，不落盘仓库。
+func TestDocExamples_Compile(t *testing.T) {
+	examples := zclockDocExamples(t, "usage.md")
+	if len(examples) == 0 {
+		t.Fatal("usage.md 应至少包含 1 段完整 Go 示例")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("解析仓库路径: %v", err)
+	}
+	dir := t.TempDir()
+	for i, example := range examples {
+		t.Run(example.name, func(t *testing.T) {
+			source := filepath.Join(dir, fmt.Sprintf("main%d.go", i))
+			if err := os.WriteFile(source, []byte(example.source), 0o600); err != nil {
+				t.Fatalf("写入示例源码: %v", err)
+			}
+			pkg := fmt.Sprintf("docexample%d", i)
+			target := filepath.ToSlash(filepath.Join(root, "zclock", pkg, "main.go"))
+			body, err := json.Marshal(map[string]map[string]string{
+				"Replace": {target: filepath.ToSlash(source)},
+			})
+			if err != nil {
+				t.Fatalf("生成 overlay 描述: %v", err)
+			}
+			overlay := filepath.Join(dir, fmt.Sprintf("overlay%d.json", i))
+			if err := os.WriteFile(overlay, body, 0o600); err != nil {
+				t.Fatalf("写入 overlay 描述: %v", err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+			binary := filepath.Join(dir, fmt.Sprintf("example%d.exe", i))
+			cmd := exec.CommandContext(ctx, "go", "build", "-overlay", overlay, "-o", binary, "./zclock/"+pkg)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(), "GOWORK=off")
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("文档示例编译失败: %v (context=%v)\n%.4096s", err, ctx.Err(), output)
+			}
+		})
+	}
+}
+
+// TestDocExamples_FragmentsUseTextFence 锁死片段约定：索引与维护者文档不得出现 go 块，
+// 否则会被误当成可编译的完整程序。
+func TestDocExamples_FragmentsUseTextFence(t *testing.T) {
+	for _, doc := range []string{"README.md", "maintainers.md"} {
+		if examples := zclockDocExamples(t, doc); len(examples) != 0 {
+			t.Fatalf("%s 不应包含 go 代码块（片段请用 text 块），实际 %d 段", doc, len(examples))
+		}
+	}
+}
