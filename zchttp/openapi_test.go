@@ -2347,11 +2347,42 @@ func TestParseJSONName(t *testing.T) {
 		{"a'b", "a"},
 		{"a\"b", "a"},
 		{"'q'", ""},
+		{"\xff", "\uFFFD"},
 	}
 	for _, c := range cases {
 		if got := parseJSONName(c.tag); got != c.want {
 			t.Errorf("parseJSONName(%q) = %q, want %q", c.tag, got, c.want)
 		}
+	}
+}
+
+type oaTaggedEmbedInner struct {
+	V string
+}
+
+type oaTaggedEmbedValidReq struct {
+	oaTaggedEmbedInner `json:"inner"`
+}
+
+type oaTaggedEmbedInvalidReq struct {
+	oaTaggedEmbedInner `json:"'q'"`
+}
+
+type oaTaggedEmbedOmittedReq struct {
+	oaTaggedEmbedInner `json:"-"`
+}
+
+// TestTaggedEmbeddedStructs_InvalidJSONNameFlattened 验证带非法 json 名的匿名嵌入不按具名嵌套处理：
+// 与 encoding/json 一致回退字段名后扁平展开；`json:"-"` 的匿名嵌入整体排除，只有合法 json 名的匿名嵌入才计入嵌套类型。
+func TestTaggedEmbeddedStructs_InvalidJSONNameFlattened(t *testing.T) {
+	if got := taggedEmbeddedStructs(reflect.TypeOf(oaTaggedEmbedValidReq{})); len(got) != 1 || got[0] != reflect.TypeOf(oaTaggedEmbedInner{}) {
+		t.Fatalf("合法 json 名的匿名嵌入应计入嵌套类型，实际 %v", got)
+	}
+	if got := taggedEmbeddedStructs(reflect.TypeOf(oaTaggedEmbedInvalidReq{})); len(got) != 0 {
+		t.Fatalf("非法 json 名的匿名嵌入不应计入嵌套类型，实际 %v", got)
+	}
+	if got := taggedEmbeddedStructs(reflect.TypeOf(oaTaggedEmbedOmittedReq{})); len(got) != 0 {
+		t.Fatalf("json:\"-\" 的匿名嵌入不应计入嵌套类型，实际 %v", got)
 	}
 }
 
@@ -2374,6 +2405,7 @@ func TestJSONMemberName_DifferentialAgainstEncodingJSON(t *testing.T) {
 		{"double quote identifier", `a"b`, "a"},
 		{"backslash reparse identifier", `a\b`, "a"},
 		{"single quoted literal falls back", "'q'", "Field"},
+		{"invalid utf8 replaced", "\xff", "\uFFFD"},
 		{"comma options", "a,b", "a"},
 	}
 	for _, tc := range cases {
@@ -2423,7 +2455,7 @@ func TestJSONMemberName_DifferentialAgainstEncodingJSON(t *testing.T) {
 func FuzzJSONMemberNameMatchesEncodingJSON(f *testing.F) {
 	for _, seed := range []string{
 		"name", "name,omitempty", "-,", ",omitempty", "a b", "a\tb", "a'b", `a"b`, `a\b`,
-		"1abc", "名字", "'q'", "a,b", " a", "a`b", "😀",
+		"1abc", "名字", "'q'", "a,b", " a", "a`b", "😀", "\xff",
 	} {
 		f.Add(seed)
 	}
