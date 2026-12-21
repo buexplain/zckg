@@ -15,6 +15,67 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// 释放未持有的锁应当幂等返回 true
+func TestReleaseWithoutAcquire(t *testing.T) {
+	client := &stubRedis{}
+	lock := NewRedisLock(client, t.Name(), time.Second)
+	if !lock.Release(context.Background()) || client.delCount() != 0 {
+		t.Error("释放未持有的锁应当返回 true，且不发送删除命令")
+	}
+}
+
+// TestReleaseAfterExpired 验证租约被外部删除后任务 ctx 以 ErrLockLost 取消，
+// 此时 Release 仍返回成功并清除持锁状态。
+func TestReleaseAfterExpired(t *testing.T) {
+	ctx := t.Context()
+	client, key := redisForTest(t)
+	lock := NewRedisLock(client, key, 600*time.Millisecond)
+	if !lock.Acquire(ctx, 0) {
+		t.Fatal("上锁失败")
+	}
+	releaseOnCleanup(t, lock)
+	task, cancel := lock.Context(ctx)
+	defer cancel()
+	if err := client.Del(ctx, key).Err(); err != nil {
+		t.Fatalf("模拟租约过期失败：%v", err)
+	}
+	requireLockLost(t, task)
+	if !lock.Release(ctx) || lock.status {
+		t.Fatal("释放已失去的租约应成功，并清除持锁状态")
+	}
+}
+
+// TestWatchdogStopsAfterRelease 验证 Release 返回前已取消并等看门狗退出，
+// 且只发送一次删除命令。
+func TestWatchdogStopsAfterRelease(t *testing.T) {
+	initClockTestLogger()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		renewed := make(chan struct{})
+		onRenew := sync.OnceFunc(func() { close(renewed) })
+		stub := &stubRedis{renewFunc: func(int) (any, error) {
+			onRenew()
+			return int64(1), nil
+		}}
+		lock := NewRedisLock(stub, t.Name(), MinTTL)
+		if !lock.Acquire(ctx, 0) {
+			t.Fatal("上锁失败")
+		}
+		defer releaseOnDefer(t, lock)
+		select {
+		case <-renewed:
+		case <-time.After(MinTTL):
+			t.Fatal("释放前看门狗未续期")
+		}
+		if !lock.Release(ctx) || !isClosed(lock.watchdogDone) {
+			t.Fatal("Release 返回前应停止看门狗")
+		}
+		if got := stub.delCount(); got != 1 {
+			t.Fatalf("Release 应发送一次 DEL，实际 %d 次", got)
+		}
+	})
+}
+
 // 释放的 ctx 预算必须覆盖 Release 内部的两段串行开销：
 // 先等看门狗退出，再发 DEL。预算不够时最坏情况的 DEL 一定超时
 func TestReleaseTimeoutCoversWait(t *testing.T) {
@@ -52,7 +113,7 @@ func TestReleaseIgnoresAbandonedRenewal(t *testing.T) {
 					<-unblock
 					return tc.reply, nil
 				}}
-				lock := New(stub, t.Name(), MinTTL)
+				lock := NewRedisLock(stub, t.Name(), MinTTL)
 				if !lock.Acquire(ctx, 0) {
 					t.Fatal("上锁失败")
 				}
@@ -86,7 +147,7 @@ func TestReleaseStartedSuppressesMaxHold(t *testing.T) {
 	initClockTestLogger()
 	synctest.Test(t, func(t *testing.T) {
 		stub := &stubRedis{renewFunc: func(int) (any, error) { return int64(1), nil }}
-		lock := New(stub, t.Name(), MinTTL)
+		lock := NewRedisLock(stub, t.Name(), MinTTL)
 		lock.maxHold = 50 * time.Millisecond
 		if !lock.Acquire(t.Context(), 0) {
 			t.Fatal("上锁失败")
@@ -121,7 +182,7 @@ func TestConcurrentReleaseDoesNotPanic(t *testing.T) {
 			<-unblock
 		},
 	}
-	lock := New(stub, t.Name(), time.Second)
+	lock := NewRedisLock(stub, t.Name(), time.Second)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("上锁失败")
 	}
@@ -167,7 +228,7 @@ func TestConcurrentReleaseDoesNotPanic(t *testing.T) {
 	}
 }
 
-func releaseFromConcurrentCaller(ctx context.Context, lock *Lock, results chan<- bool) {
+func releaseFromConcurrentCaller(ctx context.Context, lock *RedisLock, results chan<- bool) {
 	results <- lock.Release(ctx)
 }
 
@@ -186,7 +247,7 @@ func TestReleaseRetriesUnconfirmedDelete(t *testing.T) {
 		}
 		return client.Eval(ctx, script, keys, args...)
 	}}
-	lock := New(wrapper, key, 30*time.Second)
+	lock := NewRedisLock(wrapper, key, 30*time.Second)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("取锁失败")
 	}
@@ -216,7 +277,7 @@ func TestReleaseHonorsContextDuringIO(t *testing.T) {
 			time.Sleep(2 * time.Second)
 			return redis.NewCmdResult(int64(1), nil)
 		}}
-		lock := New(client, t.Name(), 30*time.Second)
+		lock := NewRedisLock(client, t.Name(), 30*time.Second)
 		if !lock.Acquire(t.Context(), 0) {
 			t.Fatal("取锁失败")
 		}
@@ -233,7 +294,7 @@ func TestReleaseHonorsContextDuringIO(t *testing.T) {
 // 已取消的 ctx 不得删除锁：Release 返回 false 且保留 token，换用新的 ctx 可以重试
 func TestReleaseWithCanceledContextKeepsTokenForRetry(t *testing.T) {
 	stub := &stubRedis{renewFunc: func(int) (any, error) { return int64(1), nil }}
-	lock := New(stub, t.Name(), time.Second)
+	lock := NewRedisLock(stub, t.Name(), time.Second)
 	if !lock.Acquire(context.Background(), 0) {
 		t.Fatal("上锁失败")
 	}
@@ -254,12 +315,14 @@ func TestReleaseWithCanceledContextKeepsTokenForRetry(t *testing.T) {
 	}
 }
 
-// 看门狗迟迟不退出时 Release 不能无限等待：到 stopTimeout 后仍要按 token 删除锁
+// 看门狗迟迟不退出时 Release 不能无限等待：到 stopTimeout 后仍要按 token 删除锁，
+// 并记录等待超时的错误日志
 func TestReleaseProceedsWhenWatchdogDoesNotExit(t *testing.T) {
 	initClockTestLogger()
+	logs := captureRedisLockBusinessLogs(t)
 	synctest.Test(t, func(t *testing.T) {
 		stub := &stubRedis{renewFunc: func(int) (any, error) { return int64(1), nil }}
-		lock := New(stub, t.Name(), MinTTL)
+		lock := NewRedisLock(stub, t.Name(), MinTTL)
 		if !lock.Acquire(t.Context(), 0) {
 			t.Fatal("上锁失败")
 		}
@@ -280,6 +343,7 @@ func TestReleaseProceedsWhenWatchdogDoesNotExit(t *testing.T) {
 		if got := stub.delCount(); got != 1 {
 			t.Fatalf("Release 应发送一次 DEL，实际 %d 次", got)
 		}
+		requireLogContains(t, logs, "level=ERROR", "zckg=zclock", "Watchdog: 释放锁时等待看门狗退出超时", lock.key, "timeout=")
 	})
 }
 
@@ -317,7 +381,7 @@ func TestLateCommandsCannotTouchNextCycle(t *testing.T) {
 				}
 				return client.Eval(cmdCtx, script, keys, args...)
 			}}
-			lock := New(wrapper, key, 3*time.Second)
+			lock := NewRedisLock(wrapper, key, 3*time.Second)
 			if !lock.Acquire(ctx, 0) {
 				t.Fatal("首次取锁失败")
 			}

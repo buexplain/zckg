@@ -33,6 +33,10 @@ const (
 	redisLockHelperIDEnv   = "REDIS_LOCK_BUSINESS_HELPER_ID"
 	redisLockHelperTTLEnv  = "REDIS_LOCK_BUSINESS_HELPER_TTL"
 
+	// redisLockRestartImageEnv 显式指定 restart 子测试使用的本地镜像；
+	// 未设置时按 redis:latest → redis:7-alpine 的顺序探测，均不自动拉取。
+	redisLockRestartImageEnv = "REDIS_LOCK_RESTART_IMAGE"
+
 	redisLockRollingActiveScript = `
 local active = redis.call("INCR", KEYS[1])
 if active > 1 then
@@ -64,11 +68,7 @@ func TestBusinessSingleFlightAcrossInstances(t *testing.T) {
 	ctx := t.Context()
 	client, key := redisForTest(t)
 	sideKey := key + ":side-effect"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey).Err(); err != nil {
-			t.Errorf("clean up side-effect key %q: %v", sideKey, err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey)
 
 	const workers = 4
 	dir := t.TempDir()
@@ -114,11 +114,7 @@ func TestBusinessLongTaskRenewsLock(t *testing.T) {
 	client, key := redisForTest(t)
 	const ttl = 600 * time.Millisecond
 	sideKey := key + ":side-effect"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey).Err(); err != nil {
-			t.Errorf("clean up side-effect key %q: %v", sideKey, err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey)
 
 	dir := t.TempDir()
 	helper := startRedisLockBusinessHelper(t, "longrun", key, sideKey, dir, "0", ttl)
@@ -128,7 +124,7 @@ func TestBusinessLongTaskRenewsLock(t *testing.T) {
 
 	deadline := time.Now().Add(4 * ttl)
 	for time.Now().Before(deadline) {
-		contender := New(client, key, ttl)
+		contender := NewRedisLock(client, key, ttl)
 		ok, err := contender.AcquireWithError(ctx, 0)
 		if err != nil {
 			t.Fatalf("竞争锁失败: %v", err)
@@ -148,7 +144,7 @@ func TestBusinessLongTaskRenewsLock(t *testing.T) {
 	}
 	requireRedisKeyMissing(t, ctx, client, key)
 
-	next := New(client, key, ttl)
+	next := NewRedisLock(client, key, ttl)
 	if !next.Acquire(ctx, 0) {
 		t.Fatal("长任务正常释放后，下一次任务应立即取得锁")
 	}
@@ -162,11 +158,7 @@ func TestBusinessCrashTakeover(t *testing.T) {
 	client, key := redisForTest(t)
 	const ttl = 600 * time.Millisecond
 	sideKey := key + ":side-effect"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey).Err(); err != nil {
-			t.Errorf("clean up side-effect key %q: %v", sideKey, err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey)
 	dir := t.TempDir()
 	helper := startRedisLockBusinessHelper(t, "crash", key, sideKey, dir, "0", ttl)
 	waitForRedisLockBusinessFile(t, filepath.Join(dir, "armed-0"), 5*time.Second)
@@ -184,7 +176,7 @@ func TestBusinessCrashTakeover(t *testing.T) {
 		t.Fatal("被强制杀死的 helper 进程不应正常退出")
 	}
 
-	contender := New(client, key, ttl)
+	contender := NewRedisLock(client, key, ttl)
 	ok, err := contender.AcquireWithError(ctx, 3*time.Second)
 	if !ok || err != nil {
 		t.Fatalf("持锁进程崩溃后其他实例应接管，ok=%v err=%v", ok, err)
@@ -201,13 +193,16 @@ func TestBusinessCrashTakeover(t *testing.T) {
 
 // TestBusinessRedisPauseBeyondTTL 验证 Redis 卡顿超过 TTL 时旧持有者先收到失锁信号，
 // 恢复后竞争者接管；旧 token 不能删除新持有者的锁。
+// 前置条件：需要独占的测试 Redis 实例——CLIENT PAUSE 会暂停整个 Redis 服务端；
+// 默认连接 127.0.0.1:6379（REDIS_LOCK_TEST_ADDR 可覆盖），Redis 不可达时由 redisForTest 跳过。
+// 启动命令：docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 func TestBusinessRedisPauseBeyondTTL(t *testing.T) {
 	ctx := t.Context()
 	client, key := redisForTest(t)
 	const ttl = 600 * time.Millisecond
 	const pause = 1200 * time.Millisecond
 
-	holder := New(client, key, ttl)
+	holder := NewRedisLock(client, key, ttl)
 	if !holder.Acquire(ctx, 0) {
 		t.Fatal("holder 取锁失败")
 	}
@@ -223,7 +218,7 @@ func TestBusinessRedisPauseBeyondTTL(t *testing.T) {
 		err error
 		at  time.Time
 	}
-	contender := New(client, key, ttl)
+	contender := NewRedisLock(client, key, ttl)
 	acquired := make(chan acquireResult, 1)
 	go func() {
 		ok, err := contender.AcquireWithError(ctx, 3*time.Second)
@@ -270,11 +265,7 @@ func TestBusinessGracefulShutdownReleasesLock(t *testing.T) {
 	client, key := redisForTest(t)
 	const ttl = 3 * time.Second
 	sideKey := key + ":side-effect"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey).Err(); err != nil {
-			t.Errorf("clean up side-effect key %q: %v", sideKey, err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey)
 	dir := t.TempDir()
 	helper := startRedisLockBusinessHelper(t, "graceful", key, sideKey, dir, "0", ttl)
 	waitForRedisLockBusinessFile(t, filepath.Join(dir, "armed-0"), 5*time.Second)
@@ -290,7 +281,7 @@ func TestBusinessGracefulShutdownReleasesLock(t *testing.T) {
 	}
 	requireRedisKeyMissing(t, ctx, client, key)
 
-	next := New(client, key, ttl)
+	next := NewRedisLock(client, key, ttl)
 	if !next.Acquire(ctx, 0) {
 		t.Fatal("优雅停机释放后，新实例应立即取得锁")
 	}
@@ -304,11 +295,7 @@ func TestBusinessPanicReleasesLock(t *testing.T) {
 	client, key := redisForTest(t)
 	const ttl = 2 * time.Second
 	sideKey := key + ":side-effect"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey).Err(); err != nil {
-			t.Errorf("clean up side-effect key %q: %v", sideKey, err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey)
 
 	dir := t.TempDir()
 	helper := startRedisLockBusinessHelper(t, "panic", key, sideKey, dir, "0", ttl)
@@ -322,7 +309,7 @@ func TestBusinessPanicReleasesLock(t *testing.T) {
 		t.Fatalf("panic 前业务副作用应恰好发生 1 次，实际 %d，err=%v", n, err)
 	}
 	requireRedisKeyMissing(t, ctx, client, key)
-	next := New(client, key, ttl)
+	next := NewRedisLock(client, key, ttl)
 	if !next.Acquire(ctx, 0) {
 		t.Fatal("任务 panic 并释放后，新实例应立即取得锁")
 	}
@@ -336,11 +323,7 @@ func TestBusinessForgottenReleaseExpires(t *testing.T) {
 	client, key := redisForTest(t)
 	const ttl = 600 * time.Millisecond
 	sideKey := key + ":side-effect"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey).Err(); err != nil {
-			t.Errorf("clean up side-effect key %q: %v", sideKey, err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey)
 
 	dir := t.TempDir()
 	helper := startRedisLockBusinessHelper(t, "forget-release", key, sideKey, dir, "0", ttl)
@@ -352,7 +335,7 @@ func TestBusinessForgottenReleaseExpires(t *testing.T) {
 	if exists, err := client.Exists(ctx, key).Result(); err != nil || exists != 1 {
 		t.Fatalf("忘记 Release 时锁应被看门狗持续续期，exists=%d err=%v", exists, err)
 	}
-	contender := New(client, key, ttl)
+	contender := NewRedisLock(client, key, ttl)
 	if ok, err := contender.AcquireWithError(ctx, 0); ok || err != nil {
 		t.Fatalf("忘记 Release 时其他实例不应取得锁，ok=%v err=%v", ok, err)
 	}
@@ -363,7 +346,7 @@ func TestBusinessForgottenReleaseExpires(t *testing.T) {
 	if err := helper.cmd.Wait(); err == nil {
 		t.Fatal("被强制杀死的 helper 进程不应正常退出")
 	}
-	contender = New(client, key, ttl)
+	contender = NewRedisLock(client, key, ttl)
 	if ok, err := contender.AcquireWithError(ctx, 3*time.Second); !ok || err != nil {
 		t.Fatalf("忘记 Release 的进程退出后，锁应按 TTL 过期并被接管，ok=%v err=%v", ok, err)
 	}
@@ -380,11 +363,7 @@ func TestBusinessParentCancelReleasesLock(t *testing.T) {
 	client, key := redisForTest(t)
 	const ttl = 2 * time.Second
 	sideKey := key + ":side-effect"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey).Err(); err != nil {
-			t.Errorf("clean up side-effect key %q: %v", sideKey, err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey)
 
 	dir := t.TempDir()
 	helper := startRedisLockBusinessHelper(t, "parent-cancel", key, sideKey, dir, "0", ttl)
@@ -400,7 +379,7 @@ func TestBusinessParentCancelReleasesLock(t *testing.T) {
 		t.Fatalf("父 Context 取消前业务副作用应恰好发生 1 次，实际 %d，err=%v", n, err)
 	}
 	requireRedisKeyMissing(t, ctx, client, key)
-	next := New(client, key, ttl)
+	next := NewRedisLock(client, key, ttl)
 	if !next.Acquire(ctx, 0) {
 		t.Fatal("父 Context 取消并释放后，新实例应立即取得锁")
 	}
@@ -413,7 +392,7 @@ func TestBusinessLockIsNotReentrant(t *testing.T) {
 	ctx := t.Context()
 	client, key := redisForTest(t)
 	const ttl = 2 * time.Second
-	lock := New(client, key, ttl)
+	lock := NewRedisLock(client, key, ttl)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("首次取锁失败")
 	}
@@ -429,7 +408,7 @@ func TestBusinessLockIsNotReentrant(t *testing.T) {
 	}
 	requireRedisKeyMissing(t, ctx, client, key)
 
-	contender := New(client, key, ttl)
+	contender := NewRedisLock(client, key, ttl)
 	if !contender.Acquire(ctx, 0) {
 		t.Fatal("一次 Release 后其他实例应立即取得锁，锁不应按重入计数保留")
 	}
@@ -454,7 +433,7 @@ func TestBusinessReleaseFailureRetry(t *testing.T) {
 		}
 		return client.Eval(ctx, script, keys, args...)
 	}}
-	lock := New(wrapper, key, 2*time.Second)
+	lock := NewRedisLock(wrapper, key, 2*time.Second)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("取锁失败")
 	}
@@ -475,6 +454,46 @@ func TestBusinessReleaseFailureRetry(t *testing.T) {
 	requireRedisKeyMissing(t, ctx, client, key)
 }
 
+// TestBusinessAbandonedLeaseTakeover 验证持锁方未确认删除（已取消 ctx 的释放）后看门狗停止续期，
+// 锁按 TTL 自然过期，阻塞等待的新实例接管；旧持有者重试释放不会误删新持有者的锁。
+func TestBusinessAbandonedLeaseTakeover(t *testing.T) {
+	ctx := t.Context()
+	client, key := redisForTest(t)
+	const ttl = 600 * time.Millisecond
+	holder := NewRedisLock(client, key, ttl)
+	if !holder.Acquire(ctx, 0) {
+		t.Fatal("holder 取锁失败")
+	}
+	releaseOnCleanup(t, holder)
+	oldToken := holder.id
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if holder.Release(canceled) {
+		t.Fatal("已取消 ctx 的释放应返回 false")
+	}
+	if holder.id != oldToken {
+		t.Fatalf("释放未确认时应保留 token，first=%q current=%q", oldToken, holder.id)
+	}
+	requireRedisOwner(t, ctx, client, key, oldToken)
+
+	contender := NewRedisLock(client, key, ttl)
+	if ok, err := contender.AcquireWithError(ctx, 3*time.Second); !ok || err != nil {
+		t.Fatalf("锁 TTL 过期后新实例应接管，ok=%v err=%v", ok, err)
+	}
+	releaseOnCleanup(t, contender)
+	newToken := contender.id
+	if newToken == oldToken {
+		t.Fatalf("新周期必须使用新的 token，first=%q current=%q", oldToken, newToken)
+	}
+	if !holder.Release(ctx) {
+		t.Fatal("旧持有者换新 ctx 重试释放应成功清理本地 token")
+	}
+	requireRedisOwner(t, ctx, client, key, newToken)
+	releaseNow(t, contender)
+	requireRedisKeyMissing(t, ctx, client, key)
+}
+
 // TestBusinessRollingDeploymentCompatibility 模拟新旧版本（不同 TTL）在滚动发布期间并存：
 // 两者交替执行任务不重叠，活跃计数归零，最终各完成一次业务且释放锁。
 func TestBusinessRollingDeploymentCompatibility(t *testing.T) {
@@ -483,13 +502,7 @@ func TestBusinessRollingDeploymentCompatibility(t *testing.T) {
 	sideKey := key + ":rolling"
 	activeKey := sideKey + ":active"
 	overlapKey := sideKey + ":overlap"
-	for _, cleanupKey := range []string{sideKey, activeKey, overlapKey} {
-		t.Cleanup(func() {
-			if err := client.Del(context.Background(), cleanupKey).Err(); err != nil {
-				t.Errorf("clean up key %q: %v", cleanupKey, err)
-			}
-		})
-	}
+	cleanupRedisKeys(t, client, sideKey, activeKey, overlapKey)
 
 	dir := t.TempDir()
 	// 用不同 TTL 模拟滚动发布期间新旧版本并存。
@@ -524,11 +537,7 @@ func TestBusinessHighContentionNoStarvation(t *testing.T) {
 	const workers = 24
 	const cycles = 4
 	sideKey := key + ":executions"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey).Err(); err != nil {
-			t.Errorf("clean up side-effect key %q: %v", sideKey, err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey)
 
 	acquired := make([]atomic.Int32, workers)
 	var inCritical atomic.Int32
@@ -537,7 +546,7 @@ func TestBusinessHighContentionNoStarvation(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range workers {
 		wg.Go(func() {
-			lock := New(client, key, 2*time.Second)
+			lock := NewRedisLock(client, key, 2*time.Second)
 			<-start
 			for range cycles {
 				ok, err := lock.AcquireWithError(ctx, 15*time.Second)
@@ -587,7 +596,7 @@ func TestBusinessRedisEvictionAndRestart(t *testing.T) {
 		ctx := t.Context()
 		client, key := redisForTest(t)
 		const ttl = 600 * time.Millisecond
-		holder := New(client, key, ttl)
+		holder := NewRedisLock(client, key, ttl)
 		if !holder.Acquire(ctx, 0) {
 			t.Fatal("holder 取锁失败")
 		}
@@ -599,7 +608,7 @@ func TestBusinessRedisEvictionAndRestart(t *testing.T) {
 		}
 		requireLockLost(t, task)
 
-		contender := New(client, key, ttl)
+		contender := NewRedisLock(client, key, ttl)
 		if ok, err := contender.AcquireWithError(ctx, 3*time.Second); !ok || err != nil {
 			t.Fatalf("Key 淘汰后新实例应接管，ok=%v err=%v", ok, err)
 		}
@@ -619,7 +628,7 @@ func TestBusinessRedisEvictionAndRestart(t *testing.T) {
 		ctx := t.Context()
 		key := "redislock:test:restart:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 		const ttl = 600 * time.Millisecond
-		holder := New(client, key, ttl)
+		holder := NewRedisLock(client, key, ttl)
 		if !holder.Acquire(ctx, 0) {
 			t.Fatal("holder 取锁失败")
 		}
@@ -634,7 +643,7 @@ func TestBusinessRedisEvictionAndRestart(t *testing.T) {
 		waitWatchdogExit(t, holder)
 		newAddr := redisLockRestartContainerAddr(t, docker, container)
 		newClient := waitForRedisLockBusinessRedis(t, newAddr)
-		contender := New(newClient, key, ttl)
+		contender := NewRedisLock(newClient, key, ttl)
 		if ok, err := contender.AcquireWithError(ctx, 5*time.Second); !ok || err != nil {
 			t.Fatalf("Redis 重启后新实例应接管，ok=%v err=%v", ok, err)
 		}
@@ -646,20 +655,41 @@ func TestBusinessRedisEvictionAndRestart(t *testing.T) {
 	})
 }
 
+// redisLockRestartImage 按优先级从本机已有镜像中为 restart 子测试选出镜像：
+// 显式配置 REDIS_LOCK_RESTART_IMAGE 时只用它；未配置时优先 redis:latest，再回退 redis:7-alpine。
+// 找不到可用镜像时 Skip，任何情况下都不自动拉取镜像（避免测试依赖外网）。
+func redisLockRestartImage(t *testing.T, docker string) string {
+	t.Helper()
+	if image := os.Getenv(redisLockRestartImageEnv); image != "" {
+		if out, err := exec.Command(docker, "image", "inspect", image).CombinedOutput(); err != nil {
+			t.Skipf("Redis restart 集成测试指定的镜像 %s 在本机不存在（%s），未自动拉取: %v\n%s",
+				image, redisLockRestartImageEnv, err, out)
+		}
+		return image
+	}
+	for _, image := range []string{"redis:latest", "redis:7-alpine"} {
+		if err := exec.Command(docker, "image", "inspect", image).Run(); err == nil {
+			return image
+		}
+	}
+	t.Skipf("Redis restart 集成测试需要本机存在 redis:latest 或 redis:7-alpine 镜像（可用 %s 指定其它镜像，未自动拉取）",
+		redisLockRestartImageEnv)
+	return ""
+}
+
 // startRedisLockRestartContainer 启动一个映射随机本地端口的临时 Redis 容器用于重启测试；
-// docker 或 redis:7-alpine 镜像不可用时 Skip（环境缺失），启动后错误保持 Fatal。
+// 镜像按 REDIS_LOCK_RESTART_IMAGE > redis:latest > redis:7-alpine 从本机已有镜像中选取，
+// 不自动拉取；docker 不可用或无可用镜像时 Skip（环境缺失），启动后错误保持 Fatal。
 func startRedisLockRestartContainer(t *testing.T) (string, string, string) {
 	t.Helper()
 	docker, err := exec.LookPath("docker")
 	if err != nil {
 		t.Skipf("Redis restart 集成测试需要 docker: %v", err)
 	}
-	if out, err := exec.Command(docker, "image", "inspect", "redis:7-alpine").CombinedOutput(); err != nil {
-		t.Skipf("Redis restart 集成测试需要 redis:7-alpine 镜像（可执行 docker pull redis:7-alpine）: %v\n%s", err, out)
-	}
+	image := redisLockRestartImage(t, docker)
 	container := fmt.Sprintf("redislock-restart-%d", time.Now().UnixNano())
 	out, err := exec.Command(docker, "run", "-d", "--rm", "--name", container,
-		"-p", "127.0.0.1::6379", "redis:7-alpine",
+		"-p", "127.0.0.1::6379", image,
 		"redis-server", "--save", "", "--appendonly", "no").CombinedOutput()
 	if err != nil {
 		t.Fatalf("启动临时 Redis 容器失败: %v\n%s", err, out)
@@ -711,6 +741,18 @@ func waitForRedisLockBusinessRedis(t *testing.T, addr string) *redis.Client {
 	return nil
 }
 
+// cleanupRedisKeys 注册用例收尾的 Redis key 清理：删除失败必须可见，不能静默吞掉。
+func cleanupRedisKeys(t *testing.T, client *redis.Client, keys ...string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, key := range keys {
+			if err := client.Del(context.Background(), key).Err(); err != nil {
+				t.Errorf("clean up key %q: %v", key, err)
+			}
+		}
+	})
+}
+
 func readRedisLockBusinessCounter(t *testing.T, client *redis.Client, key string) int64 {
 	t.Helper()
 	n, err := client.Get(t.Context(), key).Int64()
@@ -732,17 +774,11 @@ func TestBusinessMultiTenantIsolation(t *testing.T) {
 	keyB := prefix + ":tenant-b:job"
 	effectA := keyA + ":effect"
 	effectB := keyB + ":effect"
-	for _, cleanupKey := range []string{keyA, keyB, effectA, effectB} {
-		t.Cleanup(func() {
-			if err := client.Del(context.Background(), cleanupKey).Err(); err != nil {
-				t.Errorf("clean up key %q: %v", cleanupKey, err)
-			}
-		})
-	}
+	cleanupRedisKeys(t, client, keyA, keyB, effectA, effectB)
 
-	holderA := New(client, keyA, 2*time.Second)
-	contenderA := New(client, keyA, 2*time.Second)
-	holderB := New(client, keyB, 2*time.Second)
+	holderA := NewRedisLock(client, keyA, 2*time.Second)
+	contenderA := NewRedisLock(client, keyA, 2*time.Second)
+	holderB := NewRedisLock(client, keyB, 2*time.Second)
 	if !holderA.Acquire(ctx, 0) {
 		t.Fatal("租户 A 取锁失败")
 	}
@@ -796,17 +832,13 @@ func TestBusinessNestedLockDeadlockIsBounded(t *testing.T) {
 	client, prefix := redisForTest(t)
 	keyA := prefix + ":a"
 	keyB := prefix + ":b"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), keyA, keyB).Err(); err != nil {
-			t.Errorf("clean up nested lock keys: %v", err)
-		}
-	})
+	cleanupRedisKeys(t, client, keyA, keyB)
 
 	holdingA := make(chan struct{})
 	holdingB := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		lockA := New(client, keyA, 2*time.Second)
+		lockA := NewRedisLock(client, keyA, 2*time.Second)
 		if !lockA.Acquire(ctx, 0) {
 			close(holdingA)
 			t.Error("任务 A 获取锁 A 失败")
@@ -822,7 +854,7 @@ func TestBusinessNestedLockDeadlockIsBounded(t *testing.T) {
 
 		attemptCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 		defer cancel()
-		lockB := New(client, keyB, 2*time.Second)
+		lockB := NewRedisLock(client, keyB, 2*time.Second)
 		ok, err := lockB.AcquireWithError(attemptCtx, time.Second)
 		if ok {
 			lockB.Release(context.Background())
@@ -835,7 +867,7 @@ func TestBusinessNestedLockDeadlockIsBounded(t *testing.T) {
 		}
 	})
 	wg.Go(func() {
-		lockB := New(client, keyB, 2*time.Second)
+		lockB := NewRedisLock(client, keyB, 2*time.Second)
 		if !lockB.Acquire(ctx, 0) {
 			close(holdingB)
 			t.Error("任务 B 获取锁 B 失败")
@@ -851,7 +883,7 @@ func TestBusinessNestedLockDeadlockIsBounded(t *testing.T) {
 
 		attemptCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 		defer cancel()
-		lockA := New(client, keyA, 2*time.Second)
+		lockA := NewRedisLock(client, keyA, 2*time.Second)
 		ok, err := lockA.AcquireWithError(attemptCtx, time.Second)
 		if ok {
 			lockA.Release(context.Background())
@@ -875,12 +907,12 @@ func TestBusinessLockObservability(t *testing.T) {
 		logs := captureRedisLockBusinessLogs(t)
 		ctx := t.Context()
 		client, key := redisForTest(t)
-		holder := New(client, key, 30*time.Second)
+		holder := NewRedisLock(client, key, 30*time.Second)
 		if !holder.Acquire(ctx, 0) {
 			t.Fatal("holder 取锁失败")
 		}
 		releaseOnCleanup(t, holder)
-		contender := New(client, key, 30*time.Second)
+		contender := NewRedisLock(client, key, 30*time.Second)
 		if contender.Acquire(ctx, 0) {
 			releaseNow(t, contender)
 			t.Fatal("正常竞争时 contender 不应取得锁")
@@ -894,7 +926,7 @@ func TestBusinessLockObservability(t *testing.T) {
 		logs := captureRedisLockBusinessLogs(t)
 		ctx := t.Context()
 		client, key := redisForTest(t)
-		holder := New(client, key, 600*time.Millisecond)
+		holder := NewRedisLock(client, key, 600*time.Millisecond)
 		if !holder.Acquire(ctx, 0) {
 			t.Fatal("holder 取锁失败")
 		}
@@ -910,10 +942,7 @@ func TestBusinessLockObservability(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("失锁后看门狗未退出")
 		}
-		output := logs.String()
-		if !strings.Contains(output, "zckg=zclock") || !strings.Contains(output, "锁已不属于本实例") || !strings.Contains(output, key) {
-			t.Fatalf("失锁日志应包含模块标识、原因和锁 Key，实际日志: %s", output)
-		}
+		requireWatchdogLossLogOnly(t, logs, key, watchdogLossLogNotOwner)
 	})
 
 	t.Run("release-failure", func(t *testing.T) {
@@ -926,7 +955,7 @@ func TestBusinessLockObservability(t *testing.T) {
 			}
 			return client.Eval(ctx, script, keys, args...)
 		}}
-		lock := New(wrapper, key, 30*time.Second)
+		lock := NewRedisLock(wrapper, key, 30*time.Second)
 		if !lock.Acquire(ctx, 0) {
 			t.Fatal("取锁失败")
 		}
@@ -949,11 +978,7 @@ func runRedisLockExactlyOnceTakeover(t *testing.T, idempotent bool) {
 	const ttl = 600 * time.Millisecond
 	sideKey := key + ":effect"
 	idemKey := sideKey + ":idempotency"
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), sideKey, idemKey).Err(); err != nil {
-			t.Errorf("clean up exactly-once keys: %v", err)
-		}
-	})
+	cleanupRedisKeys(t, client, sideKey, idemKey)
 
 	dir := t.TempDir()
 	mode := "exactly-once"
@@ -971,7 +996,7 @@ func runRedisLockExactlyOnceTakeover(t *testing.T, idempotent bool) {
 		t.Fatal("被强制杀死的 helper 进程不应正常退出")
 	}
 
-	contender := New(client, key, ttl)
+	contender := NewRedisLock(client, key, ttl)
 	if ok, err := contender.AcquireWithError(ctx, 3*time.Second); !ok || err != nil {
 		t.Fatalf("Exactly-once 用例接管失败，ok=%v err=%v", ok, err)
 	}
@@ -1081,7 +1106,7 @@ func runRedisLockBusinessHelper(mode string) int {
 
 	switch mode {
 	case "singleflight":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		ok, err := lock.AcquireWithError(ctx, 0)
 		if err := os.WriteFile(filepath.Join(dir, "attempted-"+id), []byte(strconv.FormatBool(ok)), 0o644); err != nil {
 			return redisLockHelperError("写入竞争尝试标记失败: %v", err)
@@ -1109,7 +1134,7 @@ func runRedisLockBusinessHelper(mode string) int {
 		return 0
 
 	case "longrun":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		if ok, err := lock.AcquireWithError(ctx, 0); !ok || err != nil {
 			return redisLockHelperError("长任务取锁失败: ok=%v err=%v", ok, err)
 		}
@@ -1140,7 +1165,7 @@ func runRedisLockBusinessHelper(mode string) int {
 		return 0
 
 	case "crash":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		if ok, err := lock.AcquireWithError(ctx, 0); !ok || err != nil {
 			return redisLockHelperError("崩溃用例取锁失败: ok=%v err=%v", ok, err)
 		}
@@ -1154,7 +1179,7 @@ func runRedisLockBusinessHelper(mode string) int {
 		return 0
 
 	case "graceful":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		if ok, err := lock.AcquireWithError(ctx, 0); !ok || err != nil {
 			return redisLockHelperError("优雅停机用例取锁失败: ok=%v err=%v", ok, err)
 		}
@@ -1199,7 +1224,7 @@ func runRedisLockBusinessHelper(mode string) int {
 		return 0
 
 	case "panic":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		if ok, err := lock.AcquireWithError(ctx, 0); !ok || err != nil {
 			return redisLockHelperError("panic 用例取锁失败: ok=%v err=%v", ok, err)
 		}
@@ -1227,7 +1252,7 @@ func runRedisLockBusinessHelper(mode string) int {
 		return 0
 
 	case "forget-release":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		if ok, err := lock.AcquireWithError(ctx, 0); !ok || err != nil {
 			return redisLockHelperError("忘记 Release 用例取锁失败: ok=%v err=%v", ok, err)
 		}
@@ -1241,7 +1266,7 @@ func runRedisLockBusinessHelper(mode string) int {
 		return 0
 
 	case "parent-cancel":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		if ok, err := lock.AcquireWithError(ctx, 0); !ok || err != nil {
 			return redisLockHelperError("父 Context 取消用例取锁失败: ok=%v err=%v", ok, err)
 		}
@@ -1291,7 +1316,7 @@ func runRedisLockBusinessHelper(mode string) int {
 		return 0
 
 	case "exactly-once", "exactly-once-idempotent":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		if ok, err := lock.AcquireWithError(ctx, 0); !ok || err != nil {
 			return redisLockHelperError("Exactly-once helper 取锁失败: ok=%v err=%v", ok, err)
 		}
@@ -1313,7 +1338,7 @@ func runRedisLockBusinessHelper(mode string) int {
 		return redisLockHelperError("Exactly-once helper 超时")
 
 	case "rolling":
-		lock := New(client, key, ttl)
+		lock := NewRedisLock(client, key, ttl)
 		activeKey := sideKey + ":active"
 		overlapKey := sideKey + ":overlap"
 		for {

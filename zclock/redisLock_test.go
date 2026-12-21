@@ -7,6 +7,7 @@ package zclock
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,8 +24,8 @@ import (
 func TestAcquire(t *testing.T) {
 	ctx := t.Context()
 	client, key := redisForTest(t)
-	holder := New(client, key, 30*time.Second)
-	contender := New(client, key, 30*time.Second)
+	holder := NewRedisLock(client, key, 30*time.Second)
+	contender := NewRedisLock(client, key, 30*time.Second)
 	if !holder.Acquire(ctx, 0) {
 		t.Fatal("holder 上锁失败")
 	}
@@ -45,7 +46,7 @@ func TestAcquire(t *testing.T) {
 func TestAcquireBlocking(t *testing.T) {
 	ctx := t.Context()
 	client, key := redisForTest(t)
-	holder := New(client, key, 30*time.Second)
+	holder := NewRedisLock(client, key, 30*time.Second)
 	if !holder.Acquire(ctx, 0) {
 		t.Fatal("holder 上锁失败")
 	}
@@ -61,7 +62,7 @@ func TestAcquireBlocking(t *testing.T) {
 		}
 		return cmd
 	}}
-	contender := New(wrapper, key, 30*time.Second)
+	contender := NewRedisLock(wrapper, key, 30*time.Second)
 	releaseOnCleanup(t, contender)
 	ok, err := contender.AcquireWithError(ctx, 2*time.Second)
 	select {
@@ -95,7 +96,7 @@ func TestAcquireConcurrencyV2(t *testing.T) {
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
-			lock := New(client, key, 30*time.Second)
+			lock := NewRedisLock(client, key, 30*time.Second)
 			<-start
 			ok, err := lock.AcquireWithError(ctx, 0)
 			if err != nil {
@@ -134,7 +135,7 @@ func TestAcquireConcurrency(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 100 {
 		wg.Go(func() {
-			lock := New(client, key, 30*time.Second)
+			lock := NewRedisLock(client, key, 30*time.Second)
 			<-start
 			if ok, err := lock.AcquireWithError(ctx, 30*time.Second); !ok || err != nil {
 				t.Errorf("worker %d 取锁失败，ok=%v err=%v", i, ok, err)
@@ -158,36 +159,6 @@ func TestAcquireConcurrency(t *testing.T) {
 	wg.Wait()
 }
 
-// 释放未持有的锁应当幂等返回 true
-func TestReleaseWithoutAcquire(t *testing.T) {
-	client := &stubRedis{}
-	lock := New(client, t.Name(), time.Second)
-	if !lock.Release(context.Background()) || client.delCount() != 0 {
-		t.Error("释放未持有的锁应当返回 true，且不发送删除命令")
-	}
-}
-
-// TestReleaseAfterExpired 验证租约被外部删除后任务 ctx 以 ErrLockLost 取消，
-// 此时 Release 仍返回成功并清除持锁状态。
-func TestReleaseAfterExpired(t *testing.T) {
-	ctx := t.Context()
-	client, key := redisForTest(t)
-	lock := New(client, key, 600*time.Millisecond)
-	if !lock.Acquire(ctx, 0) {
-		t.Fatal("上锁失败")
-	}
-	releaseOnCleanup(t, lock)
-	task, cancel := lock.Context(ctx)
-	defer cancel()
-	if err := client.Del(ctx, key).Err(); err != nil {
-		t.Fatalf("模拟租约过期失败：%v", err)
-	}
-	requireLockLost(t, task)
-	if !lock.Release(ctx) || lock.status {
-		t.Fatal("释放已失去的租约应成功，并清除持锁状态")
-	}
-}
-
 // context 取消时 blocking Acquire 应当及时退出
 func TestAcquireContextCancel(t *testing.T) {
 	initClockTestLogger()
@@ -195,7 +166,7 @@ func TestAcquireContextCancel(t *testing.T) {
 		client := &evalRedis{eval: func(context.Context, string, []string, ...any) *redis.Cmd {
 			return redis.NewCmdResult(nil, redis.Nil)
 		}}
-		lock := New(client, t.Name(), 30*time.Second)
+		lock := NewRedisLock(client, t.Name(), 30*time.Second)
 		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 		defer cancel()
 
@@ -212,36 +183,36 @@ func TestAcquireContextCancel(t *testing.T) {
 	})
 }
 
-// New 传入非法参数应当 panic。TTL 低于 MinTTL 一律拒绝：
+// NewRedisLock 传入非法参数应当 panic。TTL 低于 MinTTL 一律拒绝：
 // 500µs 时 PX 取整为 0、取锁必然失败；50ms 时首次续期晚于过期、出现双持有；
 // MinTTL-1ns 卡住边界，把校验改成 <= 或把下限调低都会被发现
-func TestNewPanics(t *testing.T) {
+func TestNewRedisLockPanics(t *testing.T) {
 	client := &stubRedis{}
 	tests := []struct {
 		name string
 		want string
 		fn   func()
 	}{
-		{"nil redis", "redis client must not be nil", func() { New(nil, "k", time.Second) }},
-		{"empty key", "key must not be empty", func() { New(client, "", time.Second) }},
-		{"zero ttl", "is less than MinTTL", func() { New(client, "k", 0) }},
-		{"negative ttl", "is less than MinTTL", func() { New(client, "k", -time.Second) }},
-		{"sub-millisecond ttl", "is less than MinTTL", func() { New(client, "k", 500*time.Microsecond) }},
-		{"ttl 50ms", "is less than MinTTL", func() { New(client, "k", 50*time.Millisecond) }},
-		{"ttl 299ms", "is less than MinTTL", func() { New(client, "k", 299*time.Millisecond) }},
-		{"ttl MinTTL-1ns", "is less than MinTTL", func() { New(client, "k", MinTTL-time.Nanosecond) }},
+		{"nil redis", "redis client must not be nil", func() { NewRedisLock(nil, "k", time.Second) }},
+		{"empty key", "key must not be empty", func() { NewRedisLock(client, "", time.Second) }},
+		{"zero ttl", "is less than MinTTL", func() { NewRedisLock(client, "k", 0) }},
+		{"negative ttl", "is less than MinTTL", func() { NewRedisLock(client, "k", -time.Second) }},
+		{"sub-millisecond ttl", "is less than MinTTL", func() { NewRedisLock(client, "k", 500*time.Microsecond) }},
+		{"ttl 50ms", "is less than MinTTL", func() { NewRedisLock(client, "k", 50*time.Millisecond) }},
+		{"ttl 299ms", "is less than MinTTL", func() { NewRedisLock(client, "k", 299*time.Millisecond) }},
+		{"ttl MinTTL-1ns", "is less than MinTTL", func() { NewRedisLock(client, "k", MinTTL-time.Nanosecond) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			defer func() {
 				r := recover()
 				if r == nil {
-					t.Errorf("New(%s) 应当 panic", tt.name)
+					t.Errorf("NewRedisLock(%s) 应当 panic", tt.name)
 					return
 				}
 				message, ok := r.(string)
 				if !ok || !strings.Contains(message, tt.want) {
-					t.Errorf("New(%s) 的 panic 原因应包含 %q，实际 %v", tt.name, tt.want, r)
+					t.Errorf("NewRedisLock(%s) 的 panic 原因应包含 %q，实际 %v", tt.name, tt.want, r)
 				}
 			}()
 			tt.fn()
@@ -251,8 +222,8 @@ func TestNewPanics(t *testing.T) {
 
 // MinTTL 定为 300ms（3 × 续期间隔下限），恰好等于下限的 TTL 必须接受：
 // 边界写成 <= 会把文档承诺的最小值也拒掉
-func TestNewAcceptsMinTTL(t *testing.T) {
-	if lock := New(&stubRedis{}, "TestNewAcceptsMinTTL", MinTTL); lock.ttl != 300*time.Millisecond {
+func TestNewRedisLockAcceptsMinTTL(t *testing.T) {
+	if lock := NewRedisLock(&stubRedis{}, "TestNewRedisLockAcceptsMinTTL", MinTTL); lock.ttl != 300*time.Millisecond {
 		t.Fatalf("ttl = MinTTL 时应原样保存，实际 %v", lock.ttl)
 	}
 }
@@ -264,7 +235,7 @@ func TestNewAcceptsMinTTL(t *testing.T) {
 func TestMinTTLStaysExclusive(t *testing.T) {
 	ctx := context.Background()
 	client, key := redisForTest(t)
-	holder := New(client, key, MinTTL)
+	holder := NewRedisLock(client, key, MinTTL)
 	if !holder.Acquire(ctx, 0) {
 		t.Fatal("holder 上锁失败")
 	}
@@ -272,7 +243,7 @@ func TestMinTTLStaysExclusive(t *testing.T) {
 	taskCtx, cancel := holder.Context(ctx)
 	defer cancel()
 
-	other := New(client, key, MinTTL)
+	other := NewRedisLock(client, key, MinTTL)
 	releaseOnCleanup(t, other)
 	deadline := time.Now().Add(4 * MinTTL)
 	for time.Now().Before(deadline) {
@@ -296,7 +267,7 @@ func TestReacquireRenewTTL(t *testing.T) {
 	ctx := t.Context()
 	client, key := redisForTest(t)
 	const ttl = 30 * time.Second
-	lock := New(client, key, ttl)
+	lock := NewRedisLock(client, key, ttl)
 	releaseOnCleanup(t, lock)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("首次上锁失败")
@@ -339,95 +310,44 @@ func TestSameTokenRetryDoesNotResetTTL(t *testing.T) {
 	requireRedisOwner(t, ctx, client, key, id)
 }
 
-// TestWatchdogRenewal 验证看门狗持续续期：持锁超过 3 个 TTL 后 key 仍归本实例，
-// 释放后 key 被删除。
-func TestWatchdogRenewal(t *testing.T) {
-	ctx := t.Context()
-	client, key := redisForTest(t)
-	const ttl = time.Second
-	lock := New(client, key, ttl)
-	if !lock.Acquire(ctx, 0) {
-		t.Fatal("上锁失败")
-	}
-	releaseOnCleanup(t, lock)
-	time.Sleep(3 * ttl)
-	requireRedisOwner(t, ctx, client, key, lock.id)
-	if !lock.Release(ctx) {
-		t.Fatal("释放锁失败")
-	}
-	requireRedisKeyMissing(t, ctx, client, key)
-}
-
-// TestWatchdogStopsAfterRelease 验证 Release 返回前已取消并等看门狗退出，
-// 且只发送一次删除命令。
-func TestWatchdogStopsAfterRelease(t *testing.T) {
-	initClockTestLogger()
-	synctest.Test(t, func(t *testing.T) {
-		ctx := t.Context()
-		renewed := make(chan struct{})
-		onRenew := sync.OnceFunc(func() { close(renewed) })
-		stub := &stubRedis{renewFunc: func(int) (any, error) {
-			onRenew()
-			return int64(1), nil
-		}}
-		lock := New(stub, t.Name(), MinTTL)
-		if !lock.Acquire(ctx, 0) {
-			t.Fatal("上锁失败")
-		}
-		defer lock.Release(ctx)
-		select {
-		case <-renewed:
-		case <-time.After(MinTTL):
-			t.Fatal("释放前看门狗未续期")
-		}
-		if !lock.Release(ctx) || !isClosed(lock.watchdogDone) {
-			t.Fatal("Release 返回前应停止看门狗")
-		}
-		if got := stub.delCount(); got != 1 {
-			t.Fatalf("Release 应发送一次 DEL，实际 %d 次", got)
-		}
-	})
-}
-
 // TestAcquireWithError 验证“锁被他人持有”与“Redis 故障”可被区分：
 // 前者返回 (false, nil) 属于正常单飞，后者必须带回 error 供调用方告警
 func TestAcquireWithError(t *testing.T) {
 	ctx := context.Background()
 	client, key := redisForTest(t)
 
-	holder := New(client, key, 30*time.Second)
+	holder := NewRedisLock(client, key, 30*time.Second)
 	if ok, err := holder.AcquireWithError(ctx, 0); !ok || err != nil {
 		t.Fatalf("首次取锁应成功，ok=%v err=%v", ok, err)
 	}
 	releaseOnCleanup(t, holder)
 
-	other := New(client, key, 30*time.Second)
+	other := NewRedisLock(client, key, 30*time.Second)
 	if ok, err := other.AcquireWithError(ctx, 0); ok || err != nil {
 		t.Fatalf("锁被他人持有时应返回 (false, nil)，got ok=%v err=%v", ok, err)
 	}
 }
 
 // TestAcquireWithErrorRedisDown 指向一个必定拒绝连接的端口模拟 Redis 故障：
-// 必须返回 error，而不是像竞争失败那样返回 nil（否则调用方无法告警）
+// 必须返回带锁 key 与连接目标上下文的网络错误，而不是像竞争失败那样返回 nil（否则调用方无法告警）
 func TestAcquireWithErrorRedisDown(t *testing.T) {
-	client := redis.NewClient(&redis.Options{
-		Addr:        "127.0.0.1:1",
-		DialTimeout: 200 * time.Millisecond,
-		MaxRetries:  -1, // 关掉重试，避免用例耗时受默认重试策略影响
-	})
-	t.Cleanup(func() {
-		if err := client.Close(); err != nil {
-			t.Errorf("close redis client: %v", err)
-		}
-	})
+	client := downRedisClient(t)
 
-	lock := New(client, "TestAcquireWithErrorRedisDown", time.Second)
+	const key = "TestAcquireWithErrorRedisDown"
+	lock := NewRedisLock(client, key, time.Second)
 	ok, err := lock.AcquireWithError(context.Background(), 0)
 	if ok {
 		t.Fatal("Redis 不可达时不可能拿到锁")
 	}
 	if err == nil {
 		t.Fatal("Redis 不可达应返回 error，否则调用方会把它当作正常竞争失败")
+	}
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || !strings.Contains(err.Error(), "127.0.0.1:1") {
+		t.Fatalf("Redis 不可达应返回带连接目标的网络错误，实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), "获取锁") || !strings.Contains(err.Error(), key) {
+		t.Fatalf("错误应包含取锁操作与锁 key 上下文，实际 %v", err)
 	}
 }
 
@@ -436,18 +356,9 @@ func TestAcquireWithErrorRedisDown(t *testing.T) {
 func TestAcquireLogsRedisFailure(t *testing.T) {
 	logs := captureRedisLockBusinessLogs(t)
 
-	client := redis.NewClient(&redis.Options{
-		Addr:        "127.0.0.1:1",
-		DialTimeout: 200 * time.Millisecond,
-		MaxRetries:  -1,
-	})
-	t.Cleanup(func() {
-		if err := client.Close(); err != nil {
-			t.Errorf("close redis client: %v", err)
-		}
-	})
+	client := downRedisClient(t)
 
-	lock := New(client, t.Name(), time.Second)
+	lock := NewRedisLock(client, t.Name(), time.Second)
 	if lock.Acquire(context.Background(), 0) {
 		t.Fatal("Redis 不可达时不可能拿到锁")
 	}
@@ -464,7 +375,7 @@ func TestAcquireLogsRedisFailure(t *testing.T) {
 func TestAcquireSkipsRedisWhenCanceled(t *testing.T) {
 	t.Run("进入重试循环前", func(t *testing.T) {
 		var calls atomic.Int32
-		lock := New(countingClient(&calls, "OK"), t.Name(), time.Second)
+		lock := NewRedisLock(countingClient(&calls, "OK"), t.Name(), time.Second)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		ok, err := lock.AcquireWithError(ctx, 0)
@@ -480,7 +391,7 @@ func TestAcquireSkipsRedisWhenCanceled(t *testing.T) {
 	// 复查 ctx 直接返回，不再向 Redis 发出取锁命令。
 	t.Run("拿到实例互斥锁后", func(t *testing.T) {
 		var calls atomic.Int32
-		lock := New(countingClient(&calls, "OK"), t.Name(), time.Second)
+		lock := NewRedisLock(countingClient(&calls, "OK"), t.Name(), time.Second)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
@@ -521,7 +432,7 @@ func TestAcquireStopsBeforeRetryWhenContextCanceled(t *testing.T) {
 			calls.Add(1)
 			return redis.NewCmdResult(nil, redis.Nil)
 		}}
-		lock := New(client, t.Name(), 30*time.Second)
+		lock := NewRedisLock(client, t.Name(), 30*time.Second)
 		// 前 4 次 Err() 检查（入口、循环头、acquire、acquire 返回后）返回 nil，
 		// 第 5 次即下一轮循环头开始返回已取消。
 		ctx := &cancelAfterChecksContext{Context: context.Background(), after: 4, err: context.Canceled, done: make(chan struct{})}
@@ -555,7 +466,7 @@ func TestAcquireRejectsUnexpectedReply(t *testing.T) {
 		}
 		return cmd
 	}}
-	lock := New(wrapper, key, 30*time.Second)
+	lock := NewRedisLock(wrapper, key, 30*time.Second)
 
 	ok, err := lock.AcquireWithError(ctx, 0)
 	if ok || err == nil || !strings.Contains(err.Error(), "unexpected acquire reply") {
@@ -595,7 +506,7 @@ func TestAcquireAttemptBudget(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), tc.callerBudget)
 				defer cancel()
-				lock := New(&stubRedis{acquireHang: true}, t.Name(), 30*time.Second)
+				lock := NewRedisLock(&stubRedis{acquireHang: true}, t.Name(), 30*time.Second)
 				started := time.Now()
 				ok, err := lock.AcquireWithError(ctx, tc.blocking)
 				if ok || !errors.Is(err, tc.wantErr) {
@@ -639,8 +550,8 @@ func TestAcquireRejectsLateSuccess(t *testing.T) {
 				if tc.cancel {
 					time.AfterFunc(tc.limit, cancel)
 				}
-				lock := New(client, t.Name(), tc.ttl)
-				defer lock.Release(context.Background())
+				lock := NewRedisLock(client, t.Name(), tc.ttl)
+				defer releaseOnDefer(t, lock)
 				start := time.Now()
 				ok, err := lock.AcquireWithError(ctx, tc.blocking)
 				if ok || (tc.cancel && err != nil) || (!tc.cancel && !errors.Is(err, context.DeadlineExceeded)) {
@@ -659,7 +570,7 @@ func TestAcquireRejectsLateSuccess(t *testing.T) {
 func TestReacquireCannotReviveMissingLease(t *testing.T) {
 	ctx := t.Context()
 	client, key := redisForTest(t)
-	lock := New(client, key, 30*time.Second)
+	lock := NewRedisLock(client, key, 30*time.Second)
 	releaseOnCleanup(t, lock)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("首次取锁失败")
@@ -699,7 +610,7 @@ func TestBlockingReacquireStopsWhenLeaseLost(t *testing.T) {
 		}
 		return client.Eval(ctx, script, keys, args...)
 	}}
-	lock := New(wrapper, key, 30*time.Second)
+	lock := NewRedisLock(wrapper, key, 30*time.Second)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("首次取锁失败")
 	}
@@ -745,7 +656,7 @@ func TestBlockingReacquireRetriesRefreshFailure(t *testing.T) {
 		}
 		return client.Eval(ctx, script, keys, args...)
 	}}
-	lock := New(wrapper, key, 30*time.Second)
+	lock := NewRedisLock(wrapper, key, 30*time.Second)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("首次取锁失败")
 	}
@@ -777,7 +688,7 @@ func TestBlockingReacquireRetriesRefreshFailure(t *testing.T) {
 func TestBlockingReacquireDoesNotSwitchToNewCycleAfterLoss(t *testing.T) {
 	ctx := t.Context()
 	var attempts atomic.Int32
-	var lock *Lock
+	var lock *RedisLock
 	client := &evalRedis{eval: func(ctx context.Context, script string, _ []string, _ ...any) *redis.Cmd {
 		switch script {
 		case lockLuaScript:
@@ -791,7 +702,7 @@ func TestBlockingReacquireDoesNotSwitchToNewCycleAfterLoss(t *testing.T) {
 			return redis.NewCmdResult(int64(1), nil)
 		}
 	}}
-	lock = New(client, t.Name(), time.Hour)
+	lock = NewRedisLock(client, t.Name(), time.Hour)
 	releaseOnCleanup(t, lock)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("首次取锁失败")
@@ -818,7 +729,7 @@ func TestBlockingReacquireDoesNotSwitchToNewCycleAfterLoss(t *testing.T) {
 func TestRefreshSuccessAfterLossIsRejected(t *testing.T) {
 	ctx := t.Context()
 	var attempts atomic.Int32
-	var lock *Lock
+	var lock *RedisLock
 	client := &evalRedis{eval: func(_ context.Context, script string, _ []string, args ...any) *redis.Cmd {
 		if script != lockLuaScript {
 			return redis.NewCmdResult(int64(1), nil)
@@ -829,7 +740,7 @@ func TestRefreshSuccessAfterLossIsRejected(t *testing.T) {
 		}
 		return redis.NewCmdResult("OK", nil)
 	}}
-	lock = New(client, t.Name(), time.Hour)
+	lock = NewRedisLock(client, t.Name(), time.Hour)
 	releaseOnCleanup(t, lock)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("首次取锁失败")
@@ -863,7 +774,7 @@ func TestBlockingAcquireAfterKnownLossStartsNewCycle(t *testing.T) {
 		}
 		return redis.NewCmdResult(int64(1), nil)
 	}}
-	lock := New(client, t.Name(), time.Hour)
+	lock := NewRedisLock(client, t.Name(), time.Hour)
 	releaseOnCleanup(t, lock)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("首次取锁失败")
@@ -890,12 +801,12 @@ func TestContendedAcquireDoesNotLogRefreshLoss(t *testing.T) {
 
 	ctx := t.Context()
 	client, key := redisForTest(t)
-	holder := New(client, key, 30*time.Second)
+	holder := NewRedisLock(client, key, 30*time.Second)
 	if !holder.Acquire(ctx, 0) {
 		t.Fatal("首次取锁失败")
 	}
 	releaseOnCleanup(t, holder)
-	contender := New(client, key, 30*time.Second)
+	contender := NewRedisLock(client, key, 30*time.Second)
 	if ok, err := contender.AcquireWithError(ctx, 0); ok || err != nil {
 		t.Fatalf("竞争失败应返回 (false, nil)，实际 (%v, %v)", ok, err)
 	}
@@ -924,7 +835,7 @@ func TestAcquireCleansUpUnconfirmedWrite(t *testing.T) {
 		}
 		return cmd
 	}}
-	lock := New(wrapper, key, 30*time.Second)
+	lock := NewRedisLock(wrapper, key, 30*time.Second)
 	if ok, err := lock.AcquireWithError(ctx, 0); ok || !errors.Is(err, lostReply) {
 		t.Fatalf("回包丢失应报告取锁失败，ok=%v err=%v", ok, err)
 	}
@@ -937,6 +848,37 @@ func TestAcquireCleansUpUnconfirmedWrite(t *testing.T) {
 		t.Fatal("未清理已执行但未确认的取锁写入")
 	}
 	requireRedisKeyMissing(t, ctx, client, key)
+}
+
+// TestAcquireLogsCleanupFailure 验证未确认取锁写入的清理命令失败时记录 WARN 日志，
+// 包含模块标识、锁 key 与错误详情；清理失败只告警，不阻塞取锁失败返回。
+func TestAcquireLogsCleanupFailure(t *testing.T) {
+	logs := captureRedisLockBusinessLogs(t)
+	acquireErr := errors.New("injected acquire reply loss")
+	cleanupErr := errors.New("injected cleanup failure")
+	cleanupDone := make(chan struct{})
+	client := &evalRedis{eval: func(_ context.Context, script string, _ []string, _ ...any) *redis.Cmd {
+		switch script {
+		case lockLuaScript:
+			return redis.NewCmdResult(nil, acquireErr)
+		case delLuaScript:
+			defer close(cleanupDone)
+			return redis.NewCmdResult(nil, cleanupErr)
+		default:
+			return redis.NewCmdResult(int64(1), nil)
+		}
+	}}
+	lock := NewRedisLock(client, t.Name(), time.Second)
+	if ok, err := lock.AcquireWithError(context.Background(), 0); ok || !errors.Is(err, acquireErr) {
+		t.Fatalf("回包丢失应报告取锁失败，ok=%v err=%v", ok, err)
+	}
+	select {
+	case <-cleanupDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("未发出按 token 的清理 DEL")
+	}
+	waitForLogContains(t, logs, 2*time.Second, "level=WARN", "zckg=zclock",
+		"zclock: 无法确认已清理未确认的锁，等待 TTL 过期", lock.key, "injected cleanup failure")
 }
 
 // TestCanceledAcquireCleansUpLateSuccess 验证取锁命令已发出但调用方取消时，
@@ -960,7 +902,7 @@ func TestCanceledAcquireCleansUpLateSuccess(t *testing.T) {
 		}
 		return cmd
 	}}
-	lock := New(wrapper, key, 30*time.Second)
+	lock := NewRedisLock(wrapper, key, 30*time.Second)
 	result := make(chan error, 1)
 	go func() {
 		ok, err := lock.AcquireWithError(ctx, 0)

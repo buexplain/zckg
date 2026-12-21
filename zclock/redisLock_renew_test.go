@@ -7,7 +7,9 @@ package zclock
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -15,6 +17,42 @@ import (
 
 	"github.com/redis/go-redis/v9"
 )
+
+// blockingErrorLogHandler 在记录 ERROR 日志时通知 entered 并阻塞到 release 关闭，
+// 用来确定性地观察“失锁日志写入”与“看门狗退出 close(done)”的先后顺序。
+type blockingErrorLogHandler struct {
+	slog.Handler
+	entered chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (h *blockingErrorLogHandler) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level >= slog.LevelError {
+		h.once.Do(func() { close(h.entered) })
+		<-h.release
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+// TestWatchdogRenewal 验证看门狗持续续期：持锁超过 3 个 TTL 后 key 仍归本实例，
+// 释放后 key 被删除。
+func TestWatchdogRenewal(t *testing.T) {
+	ctx := t.Context()
+	client, key := redisForTest(t)
+	const ttl = time.Second
+	lock := NewRedisLock(client, key, ttl)
+	if !lock.Acquire(ctx, 0) {
+		t.Fatal("上锁失败")
+	}
+	releaseOnCleanup(t, lock)
+	time.Sleep(3 * ttl)
+	requireRedisOwner(t, ctx, client, key, lock.id)
+	if !lock.Release(ctx) {
+		t.Fatal("释放锁失败")
+	}
+	requireRedisKeyMissing(t, ctx, client, key)
+}
 
 // TestRenewDoesNotRecreateLock 验证续期脚本只续期、不创建：
 // 租约被外部删除后，续期返回 0 触发失锁，且不会把 key 重新建出来。
@@ -32,7 +70,7 @@ func TestRenewDoesNotRecreateLock(t *testing.T) {
 		}
 		return cmd
 	}}
-	lock := New(wrapper, key, time.Second)
+	lock := NewRedisLock(wrapper, key, time.Second)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("上锁失败")
 	}
@@ -57,12 +95,26 @@ func TestRenewDoesNotRecreateLock(t *testing.T) {
 
 // TestWatchdogCancelsTaskOnLockLost 续期返回 0（锁已属于别人）时，
 // 看门狗必须通过 Context 派生的 ctx 中止任务，并带上 ErrLockLost。
-// 同时钉住顺序：失锁日志先于 close(done) 写入——其它用例正是靠“等 watchdogDone”
-// 保证日志落在自己的 logger 里，不串进后续用例的日志断言
+// 同时用阻塞 ERROR 日志写入的 handler 确定性地钉住顺序：失锁日志写入完成前
+// 看门狗不得退出（done 未关闭），其它用例依赖该顺序避免日志串入后续用例的日志断言。
 func TestWatchdogCancelsTaskOnLockLost(t *testing.T) {
-	logs := captureRedisLockBusinessLogs(t)
+	logs := &lockedWriter{}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	previous := slog.Default()
+	slog.SetDefault(slog.New(&blockingErrorLogHandler{
+		Handler: slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
+		entered: entered,
+		release: release,
+	}))
+	t.Cleanup(func() {
+		releaseOnce()
+		slog.SetDefault(previous)
+	})
+
 	stub := &stubRedis{renewFunc: func(int) (any, error) { return int64(0), nil }}
-	lock := New(stub, "TestWatchdogCancelsTaskOnLockLost", 300*time.Millisecond)
+	lock := NewRedisLock(stub, "TestWatchdogCancelsTaskOnLockLost", 300*time.Millisecond)
 	if !lock.Acquire(context.Background(), 0) {
 		t.Fatal("上锁失败")
 	}
@@ -70,19 +122,20 @@ func TestWatchdogCancelsTaskOnLockLost(t *testing.T) {
 	defer cancel()
 
 	select {
-	case <-taskCtx.Done():
+	case <-entered:
 	case <-time.After(2 * time.Second):
-		t.Fatal("续期发现锁已不属于自己时，任务 ctx 应当被取消")
+		t.Fatal("续期发现锁已不属于自己时，看门狗未写入失锁日志")
 	}
+	if isClosed(lock.watchdogDone) {
+		t.Fatal("失锁日志必须写入完成后再关闭 watchdogDone")
+	}
+	releaseOnce()
+	waitWatchdogExit(t, lock)
+	requireLockLost(t, taskCtx)
 	if cause := context.Cause(taskCtx); !errors.Is(cause, ErrLockLost) {
 		t.Fatalf("ctx 的 Cause 应为 ErrLockLost，实际 %v", cause)
 	}
-	waitWatchdogExit(t, lock)
-	output := logs.String()
-	if !strings.Contains(output, "level=ERROR") || !strings.Contains(output, "zckg=zclock") ||
-		!strings.Contains(output, "锁已不属于本实例") || !strings.Contains(output, lock.key) {
-		t.Fatalf("失锁日志应先于看门狗退出写入，实际：%s", output)
-	}
+	requireWatchdogLossLogOnly(t, logs, lock.key, watchdogLossLogNotOwner)
 }
 
 // TestWatchdogLosesAfterConsecutiveErrors 连续续期失败要攒到阈值才判定失去锁：
@@ -96,7 +149,7 @@ func TestWatchdogLosesAfterConsecutiveErrors(t *testing.T) {
 			return nil, errors.New("redis: connection refused")
 		}}
 		// ttl 1.5s → 续期间隔 500ms
-		lock := New(stub, "TestWatchdogLosesAfterConsecutiveErrors", 1500*time.Millisecond)
+		lock := NewRedisLock(stub, "TestWatchdogLosesAfterConsecutiveErrors", 1500*time.Millisecond)
 		if !lock.Acquire(t.Context(), 0) {
 			t.Fatal("上锁失败")
 		}
@@ -161,7 +214,7 @@ func TestWatchdogLosesBeforeExpiryOnHangingRenew(t *testing.T) {
 	// ttl 1.8s → 续期间隔 600ms、单次续期超时 300ms：两次失败在约 1.5s 判定，
 	// 比过期早 ttl/6
 	const ttl = 1800 * time.Millisecond
-	lock := New(stub, "TestWatchdogLosesBeforeExpiryOnHangingRenew", ttl)
+	lock := NewRedisLock(stub, "TestWatchdogLosesBeforeExpiryOnHangingRenew", ttl)
 	acquiredAt := time.Now()
 	if !lock.Acquire(context.Background(), 0) {
 		t.Fatal("上锁失败")
@@ -184,11 +237,12 @@ func TestWatchdogLosesBeforeExpiryOnHangingRenew(t *testing.T) {
 		t.Fatal("续期挂住失锁后看门狗未退出")
 	}
 	requireWatchdogLossLogOnly(t, logs, lock.key, watchdogLossLogSafeUntil)
+	requireLogContains(t, logs, "level=WARN", "Watchdog: failed to renew lock", "consecutive=1", lock.key)
 }
 
 // TestRenewTimeoutIsEnforcedByLibrary 客户端不按 ctx 截止返回时（默认客户端
 // ContextTimeoutEnabled=false 的真实形态：按 ReadTimeout 5s 走、还会重发），
-// renew 仍要在 renewTimeoutFor(ttl) 内返回错误：预算由库自己执行，
+// renew 仍要在 renewTimeoutFor(ttl) 内返回 context.DeadlineExceeded：预算由库自己执行，
 // 不能把判失锁的时刻交给客户端配置决定
 func TestRenewTimeoutIsEnforcedByLibrary(t *testing.T) {
 	hung := make(chan struct{})
@@ -197,7 +251,7 @@ func TestRenewTimeoutIsEnforcedByLibrary(t *testing.T) {
 		return int64(1), nil
 	}}
 	// ttl 1.8s → 单次续期预算 300ms
-	lock := New(stub, "TestRenewTimeoutIsEnforcedByLibrary", 1800*time.Millisecond)
+	lock := NewRedisLock(stub, "TestRenewTimeoutIsEnforcedByLibrary", 1800*time.Millisecond)
 	t.Cleanup(func() { close(hung) })
 
 	start := time.Now()
@@ -209,12 +263,15 @@ func TestRenewTimeoutIsEnforcedByLibrary(t *testing.T) {
 	if err == nil {
 		t.Fatalf("续期请求不响应 ctx 时必须按失败返回，got n=%d", n)
 	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("续期预算到点应返回 context.DeadlineExceeded，实际 %v", err)
+	}
 	budget := renewTimeoutFor(lock.ttl)
 	if elapsed > budget+300*time.Millisecond {
 		t.Fatalf("续期应由库自身掐表在 %v 内返回，实际 %v", budget, elapsed)
 	}
-	if elapsed < budget/2 {
-		t.Fatalf("续期不应在预算到点之前返回，实际 %v（预算 %v）", elapsed, budget)
+	if elapsed < budget-20*time.Millisecond {
+		t.Fatalf("续期不应在预算到点前明显提前返回，实际 %v（预算 %v）", elapsed, budget)
 	}
 }
 
@@ -231,12 +288,12 @@ func TestWatchdogLosesBeforeExpiryOnUnresponsiveClient(t *testing.T) {
 					<-hung
 					return int64(1), nil
 				}}
-				lock := New(stub, t.Name(), ttl)
+				lock := NewRedisLock(stub, t.Name(), ttl)
 				started := time.Now()
 				if !lock.Acquire(ctx, 0) {
 					t.Fatal("上锁失败")
 				}
-				defer lock.Release(ctx)
+				defer releaseOnDefer(t, lock)
 				defer close(hung)
 				task, cancel := lock.Context(ctx)
 				defer cancel()
@@ -276,7 +333,7 @@ func TestReacquireKeepsCurrentCycle(t *testing.T) {
 		return int64(1), nil
 	}}
 	// ttl 300ms → 续期间隔 100ms
-	lock := New(stub, "TestReacquireKeepsCurrentCycle", 300*time.Millisecond)
+	lock := NewRedisLock(stub, "TestReacquireKeepsCurrentCycle", 300*time.Millisecond)
 	if !lock.Acquire(context.Background(), 0) {
 		t.Fatal("上锁失败")
 	}
@@ -337,7 +394,7 @@ func TestReacquireAfterLostStartsNewCycle(t *testing.T) {
 		}
 		return int64(1), nil
 	}}
-	lock := New(stub, "TestReacquireAfterLostStartsNewCycle", 300*time.Millisecond)
+	lock := NewRedisLock(stub, "TestReacquireAfterLostStartsNewCycle", 300*time.Millisecond)
 	if !lock.Acquire(context.Background(), 0) {
 		t.Fatal("上锁失败")
 	}
@@ -370,7 +427,7 @@ func TestWatchdogSkipsRenewWhenCanceledAtWakeup(t *testing.T) {
 	initClockTestLogger()
 	synctest.Test(t, func(t *testing.T) {
 		stub := &stubRedis{renewFunc: func(int) (any, error) { return int64(1), nil }}
-		lock := New(stub, t.Name(), time.Second)
+		lock := NewRedisLock(stub, t.Name(), time.Second)
 		done := make(chan struct{})
 		var lost bool
 
@@ -399,7 +456,7 @@ func TestWatchdogSkipsRenewWhenCanceledAtWakeup(t *testing.T) {
 // 两条通道都已关闭时，无论 select 选中哪一条都必须取消任务 ctx
 func TestContextCancelsWhenWatchdogExitsAfterLoss(t *testing.T) {
 	for i := range 200 {
-		lock := New(&stubRedis{}, t.Name(), time.Second)
+		lock := NewRedisLock(&stubRedis{}, t.Name(), time.Second)
 		lost, done := make(chan struct{}), make(chan struct{})
 		lock.status, lock.lost, lock.watchdogDone = true, lost, done
 
@@ -424,7 +481,7 @@ func TestContextOnUnheldLock(t *testing.T) {
 	logs := captureRedisLockBusinessLogs(t)
 
 	stub := &stubRedis{renewFunc: func(int) (any, error) { return int64(1), nil }}
-	lock := New(stub, "TestContextOnUnheldLock", time.Second)
+	lock := NewRedisLock(stub, "TestContextOnUnheldLock", time.Second)
 
 	parent, cancelParent := context.WithCancel(context.Background())
 	ctx, cancel := lock.Context(parent)

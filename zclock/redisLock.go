@@ -77,7 +77,7 @@ var ErrLockLost = errors.New("zclock: 已失去锁")
 // 不能转成新周期；AcquireWithError 对外统一返回 (false, nil)。
 var errRefreshLost = errors.New("zclock: 重复取锁时现有租约已丢失")
 
-// Lock 是一份 Redis 租约，不可按值复制；等待同一实例的内部互斥锁时不能用 ctx 中断。
+// RedisLock 是一份 Redis 租约，不可按值复制；等待同一实例的内部互斥锁时不能用 ctx 中断。
 //
 // 一次成功取锁称为一个“周期”。构造期固定的字段：
 //   - redis：并发安全的 Redis 客户端，可被多个实例共享；
@@ -95,7 +95,7 @@ var errRefreshLost = errors.New("zclock: 重复取锁时现有租约已丢失")
 //   - releasedByCaller：释放已开始时置位，使此后的“失锁”不再关闭 lost。
 //
 // 重复取锁沿用当前周期的那组通道，失锁或释放后重新取锁才换新的一组。
-type Lock struct {
+type RedisLock struct {
 	redis       redis.UniversalClient
 	key         string
 	ttl         time.Duration
@@ -117,17 +117,17 @@ type Lock struct {
 // New 可并发调用；竞争同一 key 的各方应各自 New，可共享并发安全的 Redis 客户端。
 // 客户端为 nil、key 为空或 ttl < MinTTL 时 panic：这三项一旦有误，后续所有时序保证
 // 都不成立，静默兜底只会把问题推迟成更难查的双跑。
-func New(redis redis.UniversalClient, key string, ttl time.Duration) *Lock {
+func NewRedisLock(redis redis.UniversalClient, key string, ttl time.Duration) *RedisLock {
 	if redis == nil {
-		panic("zclock.New: redis client must not be nil")
+		panic("zclock.NewRedisLock: redis client must not be nil")
 	}
 	if key == "" {
-		panic("zclock.New: key must not be empty")
+		panic("zclock.NewRedisLock: key must not be empty")
 	}
 	if ttl < MinTTL {
-		panic(fmt.Sprintf("zclock.New: ttl %v is less than MinTTL %v", ttl, MinTTL))
+		panic(fmt.Sprintf("zclock.NewRedisLock: ttl %v is less than MinTTL %v", ttl, MinTTL))
 	}
-	return &Lock{
+	return &RedisLock{
 		redis:       redis,
 		key:         key,
 		ttl:         ttl,
@@ -139,7 +139,7 @@ func New(redis redis.UniversalClient, key string, ttl time.Duration) *Lock {
 // Acquire 不应与同实例的取锁或释放并发调用；等待预算与重复取锁语义同 AcquireWithError，
 // 需要区分竞争失败与 Redis 故障时请用后者。
 // Redis 故障会被记成错误日志后吞掉，调用方只看到 false。
-func (rl *Lock) Acquire(ctx context.Context, blocking time.Duration) bool {
+func (rl *RedisLock) Acquire(ctx context.Context, blocking time.Duration) bool {
 	ok, err := rl.AcquireWithError(ctx, blocking)
 	if err != nil {
 		slog.Default().Error("Error on acquiring lock", "zckg", "zclock", "key", rl.key, "error", err)
@@ -161,7 +161,7 @@ func (rl *Lock) Acquire(ctx context.Context, blocking time.Duration) bool {
 //
 // 竞争失败后按 130~169ms 的随机间隔重试直到预算耗尽：随机化是为了打散同时等待的各方，
 // 避免它们在同一时刻醒来又一起落空。已取消的 ctx 不会向 Redis 发出任何命令。
-func (rl *Lock) AcquireWithError(ctx context.Context, blocking time.Duration) (bool, error) {
+func (rl *RedisLock) AcquireWithError(ctx context.Context, blocking time.Duration) (bool, error) {
 	if ctx.Err() != nil {
 		return false, nil
 	}
@@ -176,7 +176,10 @@ func (rl *Lock) AcquireWithError(ctx context.Context, blocking time.Duration) (b
 			return false, nil
 		}
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
-			return false, lastErr
+			if lastErr != nil {
+				return false, fmt.Errorf("zclock: 获取锁 %q 失败: %w", rl.key, lastErr)
+			}
+			return false, nil
 		}
 		ok, err := rl.acquire(ctx, deadline, renewOnly)
 		if ok {
@@ -190,7 +193,10 @@ func (rl *Lock) AcquireWithError(ctx context.Context, blocking time.Duration) (b
 		}
 		lastErr = err
 		if blocking <= 0 {
-			return false, lastErr
+			if lastErr != nil {
+				return false, fmt.Errorf("zclock: 获取锁 %q 失败: %w", rl.key, lastErr)
+			}
+			return false, nil
 		}
 		retryAfter := time.Duration(130+rand.IntN(40)) * time.Millisecond
 		timer := time.NewTimer(min(retryAfter, time.Until(deadline)))
@@ -208,7 +214,7 @@ func (rl *Lock) AcquireWithError(ctx context.Context, blocking time.Duration) (b
 //
 // 监听 goroutine 在 lost、done、ctx 三者之一就绪时退出。看门狗总是先关闭 lost 再退出，
 // 所以看到 done 时还要复查一次 lost，避免“失锁与看门狗退出几乎同时发生”时漏掉取消。
-func (rl *Lock) Context(parent context.Context) (context.Context, context.CancelFunc) {
+func (rl *RedisLock) Context(parent context.Context) (context.Context, context.CancelFunc) {
 	rl.mu.Lock()
 	status, lost, done := rl.status, rl.lost, rl.watchdogDone
 	rl.mu.Unlock()
@@ -235,6 +241,29 @@ func (rl *Lock) Context(parent context.Context) (context.Context, context.Cancel
 	return ctx, func() { cancel(nil) }
 }
 
+// PTTL 直接查询 Redis 中锁 key 的剩余有效期（毫秒精度），不校验 token 归属与本地持锁状态：
+// 锁失锁后若 key 已被他人持有，返回的是他人租约的剩余时间。key 不存在（已过期、已释放或从未
+// 取锁成功）时返回 (0, nil)；key 存在但没有过期时间违反 zclock 租约约定，返回 error。
+// 已取消的 ctx 不会向 Redis 发出命令。
+func (rl *RedisLock) PTTL(ctx context.Context) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	pttl, err := rl.redis.PTTL(ctx, rl.key).Result()
+	if err != nil {
+		return 0, fmt.Errorf("zclock: 查询锁 %q 的剩余有效期: %w", rl.key, err)
+	}
+	// go-redis 把 Redis 的 -1（无过期时间）与 -2（key 不存在）原样映射成负的 time.Duration。
+	switch pttl {
+	case -2:
+		return 0, nil
+	case -1:
+		return 0, fmt.Errorf("zclock: 锁 %q 没有设置过期时间", rl.key)
+	default:
+		return pttl, nil
+	}
+}
+
 // Release 可与同实例的 Release 并发，内部串行，但不得与取锁并发；停止续期并按 token 删除，
 // 未获确认时返回 false，可用新的 ctx 重试。
 //
@@ -243,7 +272,7 @@ func (rl *Lock) Context(parent context.Context) (context.Context, context.Cancel
 // 即使看门狗还没退出也不会误删别人的锁。
 //
 // 删除未获确认时保留 id，调用方换一个新的 ctx 重试即可；已取消的 ctx 不会发出删除命令。
-func (rl *Lock) Release(ctx context.Context) bool {
+func (rl *RedisLock) Release(ctx context.Context) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	if rl.id == "" {
@@ -276,7 +305,7 @@ func (rl *Lock) Release(ctx context.Context) bool {
 
 // holdingActiveLease 在 AcquireWithError 入口判定本次调用是不是重复取锁：只有仍持有未失锁
 // 租约时才是。判定在调用开始时锁定，重试期间即使周期失锁也不会转成新周期。
-func (rl *Lock) holdingActiveLease() bool {
+func (rl *RedisLock) holdingActiveLease() bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	return rl.status && !isClosed(rl.lost)
@@ -300,7 +329,7 @@ func (rl *Lock) holdingActiveLease() bool {
 //
 // 单次尝试的预算取 min(取锁上限, 租约安全余量, 最长持锁时间（仅新周期）, 调用方预算)。
 // 预算到点后 eval 仍会返回，但迟到的 OK 不会被采信，已写入的 token 交给 cleanup 按 token 清理。
-func (rl *Lock) acquire(ctx context.Context, deadline time.Time, renewOnly bool) (bool, error) {
+func (rl *RedisLock) acquire(ctx context.Context, deadline time.Time, renewOnly bool) (bool, error) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	if ctx.Err() != nil {
@@ -395,10 +424,11 @@ func (rl *Lock) acquire(ctx context.Context, deadline time.Time, renewOnly bool)
 //   - 发出前查两次 ctx：外层一次、发命令的 goroutine 里一次，两次之间已取消就不碰 Redis；
 //   - 回包到达后再查一次 ctx 与截止时间：迟到的回包一律不采信，但仍把 cmd 返回给调用方，
 //     调用方据此判断“命令已发出”并清理未确认的取锁写入；
-//   - 等待被 ctx 打断时，发命令的 goroutine 不会泄漏：它要么把结果交给外层，要么发现 ctx
-//     已取消后自行退出；此时若命令确实已发出、且回包不是“未取到锁”（redis.Nil，什么都没写入），
-//     就回调 onAbandonedAcquire 清理。
-func (rl *Lock) eval(ctx context.Context, script string, onAbandonedAcquire func(), args ...any) (*redis.Cmd, error) {
+//   - 等待被 ctx 打断时，发命令的 goroutine 在客户端 Eval 返回后自行退出：它要么把结果交给外层，
+//     要么发现 ctx 已取消后自行退出；此时若回包不是“未取到锁”（redis.Nil，什么都没写入），
+//     就回调 onAbandonedAcquire 清理。若客户端 Eval 永不返回，该 goroutine 会随该调用滞留，
+//     库无法强制作废不遵守 ctx 的底层调用。
+func (rl *RedisLock) eval(ctx context.Context, script string, onAbandonedAcquire func(), args ...any) (*redis.Cmd, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -434,7 +464,7 @@ func (rl *Lock) eval(ctx context.Context, script string, onAbandonedAcquire func
 // cleanupAcquire 按 token 删除一次“已发出但未确认”的取锁写入。
 // 脚本只删值等于该 token 的键，所以即使租约已过期并被他人拿走也不会误删。
 // 删除失败只记日志：锁会按 TTL 自然过期，不值得为此阻塞调用方。
-func (rl *Lock) cleanupAcquire(id string) {
+func (rl *RedisLock) cleanupAcquire(id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), renewTimeout)
 	defer cancel()
 	if err := rl.delete(ctx, id); err != nil {
@@ -452,7 +482,7 @@ func (rl *Lock) cleanupAcquire(id string) {
 //   - 续期成功则把安全截止时间从发出时刻顺延一个预算，并清零失败计数。
 //
 // 失锁只关闭 lost、不主动删除：任务可能还在写数据，删锁等于主动开放双跑。
-func (rl *Lock) watchdog(ctx context.Context, id string, started time.Time, done chan struct{}, markLost func() bool) {
+func (rl *RedisLock) watchdog(ctx context.Context, id string, started time.Time, done chan struct{}, markLost func() bool) {
 	defer close(done)
 	interval := rl.ttl / 3
 	budget := rl.leaseBudget()
@@ -536,7 +566,7 @@ func (rl *Lock) watchdog(ctx context.Context, id string, started time.Time, done
 
 // renew 按 token 续期：返回 1 表示续期成功，0 表示锁已不属于本实例（键不存在、已过期
 // 或已被他人持有）。脚本只续期、不创建，所以释放之后迟到的续期不会把锁重新建出来。
-func (rl *Lock) renew(ctx context.Context, id string) (int64, error) {
+func (rl *RedisLock) renew(ctx context.Context, id string) (int64, error) {
 	cmd, err := rl.eval(ctx, renewLuaScript, nil, id, rl.ttl.Milliseconds())
 	if err != nil {
 		return 0, err
@@ -545,7 +575,7 @@ func (rl *Lock) renew(ctx context.Context, id string) (int64, error) {
 }
 
 // delete 按 token 删除租约：脚本只在值仍等于 token 时才删，是否真的删到不关心。
-func (rl *Lock) delete(ctx context.Context, id string) error {
+func (rl *RedisLock) delete(ctx context.Context, id string) error {
 	cmd, err := rl.eval(ctx, delLuaScript, nil, id)
 	if err != nil {
 		return err
@@ -568,7 +598,7 @@ func isClosed(ch <-chan struct{}) bool {
 
 // leaseBudget 是从写入时刻算起、仍能保证“任务来得及在过期前停下”的安全余量：
 // 租约时长减去一次续期预算。Redis 会把过期时间截断到毫秒，这里同样截断以免高估。
-func (rl *Lock) leaseBudget() time.Duration {
+func (rl *RedisLock) leaseBudget() time.Duration {
 	return rl.ttl.Truncate(time.Millisecond) - renewTimeoutFor(rl.ttl)
 }
 

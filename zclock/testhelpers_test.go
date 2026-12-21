@@ -78,6 +78,24 @@ func redisForTest(t *testing.T) (*redis.Client, string) {
 	return client, key
 }
 
+// downRedisClient 返回指向必定拒绝连接端口的独立 Redis 客户端，用于验证 Redis 故障路径。
+// 固定关闭重试，避免用例耗时受默认重试策略影响；关闭 cleanup 统一注册在 helper 内。
+func downRedisClient(t *testing.T) *redis.Client {
+	t.Helper()
+	client := redis.NewClient(&redis.Options{
+		Addr:        "127.0.0.1:1",
+		DialTimeout: 200 * time.Millisecond,
+		MaxRetries:  -1,
+	})
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Errorf("close redis client: %v", err)
+		}
+	})
+	return client
+}
+
+// requireRedisOwner 确认 Redis 中锁 key 的值等于期望 token。
 func requireRedisOwner(t *testing.T, ctx context.Context, client *redis.Client, key, token string) {
 	t.Helper()
 	if value, err := client.Get(ctx, key).Result(); err != nil || value != token {
@@ -107,7 +125,7 @@ func requireLockLost(t *testing.T, ctx context.Context) {
 // waitWatchdogExit 等看门狗退出。看门狗的失锁日志先于 close(done) 写入（顺序由
 // TestWatchdogCancelsTaskOnLockLost 的断言钉住），用例结束前等它退出，
 // 失锁日志就不会串进后续用例的日志断言
-func waitWatchdogExit(t *testing.T, lock *Lock) {
+func waitWatchdogExit(t *testing.T, lock *RedisLock) {
 	t.Helper()
 	select {
 	case <-lock.watchdogDone:
@@ -169,7 +187,7 @@ var initClockTestLogger = sync.OnceFunc(func() {
 })
 
 // releaseOnCleanup 注册用例收尾的释放：释放失败必须可见，不能静默吞掉。
-func releaseOnCleanup(t *testing.T, lock *Lock) {
+func releaseOnCleanup(t *testing.T, lock *RedisLock) {
 	t.Helper()
 	t.Cleanup(func() {
 		if !lock.Release(context.Background()) {
@@ -178,8 +196,17 @@ func releaseOnCleanup(t *testing.T, lock *Lock) {
 	})
 }
 
+// releaseOnDefer 供 synctest 气泡内的 defer 使用：t.Cleanup 在气泡退出后才执行，
+// 所以气泡内必须在函数返回时释放；释放失败同样必须可见，不能静默吞掉。
+func releaseOnDefer(t *testing.T, lock *RedisLock) {
+	t.Helper()
+	if !lock.Release(context.Background()) {
+		t.Errorf("用例收尾释放锁 %q 失败", lock.key)
+	}
+}
+
 // releaseNow 立即释放并断言成功：收尾路径上的释放失败不能静默吞掉。
-func releaseNow(t *testing.T, lock *Lock) {
+func releaseNow(t *testing.T, lock *RedisLock) {
 	t.Helper()
 	if !lock.Release(context.Background()) {
 		t.Errorf("释放锁 %q 失败", lock.key)
@@ -242,6 +269,40 @@ const (
 	watchdogLossLogConsecutive = "Watchdog: 连续续期失败，已无法保证持锁，正在中止任务"
 	watchdogLossLogNotOwner    = "Watchdog: 锁已不属于本实例，正在中止任务"
 )
+
+// requireLogContains 断言捕获的日志同时包含全部片段，失败信息带截断后的实际日志。
+func requireLogContains(t *testing.T, logs *lockedWriter, wants ...string) {
+	t.Helper()
+	output := logs.String()
+	for _, want := range wants {
+		if !strings.Contains(output, want) {
+			t.Fatalf("日志缺少 %q，实际：%.4096s", want, output)
+		}
+	}
+}
+
+// waitForLogContains 轮询等待异步写入的日志包含全部片段，超时失败。
+func waitForLogContains(t *testing.T, logs *lockedWriter, timeout time.Duration, wants ...string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		output := logs.String()
+		missing := ""
+		for _, want := range wants {
+			if !strings.Contains(output, want) {
+				missing = want
+				break
+			}
+		}
+		if missing == "" {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("日志超时未出现 %q，实际：%.4096s", missing, output)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
 
 func requireWatchdogLossLogOnly(t *testing.T, logs *lockedWriter, key, want string) {
 	t.Helper()

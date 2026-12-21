@@ -20,12 +20,12 @@ import (
 //   - 同实例并发取锁只允许有一个周期，不能互相挂住或叠出两个看门狗。
 // 全部使用脚本替身，不需要 Redis。
 
-func contextDuringHungRelease(lock *Lock, parent context.Context, got chan<- context.Context) {
+func contextDuringHungRelease(lock *RedisLock, parent context.Context, got chan<- context.Context) {
 	ctx, _ := lock.Context(parent)
 	got <- ctx
 }
 
-func acquireDuringHungRelease(lock *Lock, result chan<- bool) {
+func acquireDuringHungRelease(lock *RedisLock, result chan<- bool) {
 	ok, err := lock.AcquireWithError(context.Background(), time.Minute)
 	result <- ok && err == nil
 }
@@ -43,7 +43,7 @@ func TestContextDuringHungReleaseDoesNotHang(t *testing.T) {
 		renewFunc: func(int) (any, error) { return int64(1), nil },
 		delFunc:   func() { onDelete(); <-unblock },
 	}
-	lock := New(stub, t.Name(), time.Second)
+	lock := NewRedisLock(stub, t.Name(), time.Second)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("上锁失败")
 	}
@@ -103,7 +103,7 @@ func TestAcquireDuringHungReleaseDoesNotHang(t *testing.T) {
 		renewFunc: func(int) (any, error) { return int64(1), nil },
 		delFunc:   func() { onDelete(); <-unblock },
 	}
-	lock := New(stub, t.Name(), time.Second)
+	lock := NewRedisLock(stub, t.Name(), time.Second)
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("上锁失败")
 	}
@@ -178,7 +178,7 @@ func TestAbandonedAcquireSenderExitsWhenClientUnblocks(t *testing.T) {
 		}
 	}}
 	// ttl = MinTTL → 单次取锁预算 = MinTTL - MinTTL/6，客户端全程不回也不用等满 5s
-	lock := New(client, t.Name(), MinTTL)
+	lock := NewRedisLock(client, t.Name(), MinTTL)
 	baseline := runtime.NumGoroutine()
 
 	start := time.Now()
@@ -251,8 +251,8 @@ func TestConcurrentAcquireKeepsSingleCycle(t *testing.T) {
 				return redis.NewCmdResult(int64(1), nil)
 			}
 		}}
-		lock := New(client, t.Name(), MinTTL)
-		defer lock.Release(context.Background())
+		lock := NewRedisLock(client, t.Name(), MinTTL)
+		defer releaseOnDefer(t, lock)
 
 		const racers = 2
 		results := make(chan bool, racers)

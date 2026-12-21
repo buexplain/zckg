@@ -1,11 +1,12 @@
-// 本文件是 zclock 的模糊测试目标：种子、不变量与探索命令写在各目标注释中。
+// 本文件是 RedisLock 与共享预算函数的模糊测试目标（LocalLock 目标见 localLock_fuzz_test.go）：
+// 种子、不变量与探索命令写在各目标注释中。
 // 普通 go test 只跑种子与 testdata/fuzz 下已存语料；探索需单独加 -fuzz。
 //
 // 纯函数与构造校验目标（不需要 Redis）：
 //
 //	go test ./zclock -run '^$' -fuzz '^FuzzRenewTimeoutFor$' -fuzztime=10s
 //	go test ./zclock -run '^$' -fuzz '^FuzzLeaseBudget$' -fuzztime=10s
-//	go test ./zclock -run '^$' -fuzz '^FuzzNewValidation$' -fuzztime=10s
+//	go test ./zclock -run '^$' -fuzz '^FuzzNewRedisLockValidation$' -fuzztime=10s
 //
 // 脚本差分目标需要可达 Redis（默认 127.0.0.1:6379，可用 REDIS_LOCK_TEST_ADDR 覆盖）；
 // 仅设置 ZCLOCK_ENGINE_FUZZ=1 时运行，Redis 不可达时 Skip：
@@ -91,7 +92,7 @@ func FuzzLeaseBudget(f *testing.F) {
 	f.Add(fuzzTTLSeed(fuzzTTLMax - time.Nanosecond))
 	f.Fuzz(func(t *testing.T, ttlNs int64) {
 		ttl := fuzzTTL(ttlNs)
-		lock := New(&stubRedis{}, "FuzzLeaseBudget", ttl)
+		lock := NewRedisLock(&stubRedis{}, "FuzzLeaseBudget", ttl)
 		budget, renew := lock.leaseBudget(), renewTimeoutFor(ttl)
 		if budget <= 0 || budget >= ttl {
 			t.Fatalf("安全余量必须落在 (0, ttl) 内：ttl=%v budget=%v", ttl, budget)
@@ -106,11 +107,11 @@ func FuzzLeaseBudget(f *testing.F) {
 	})
 }
 
-// FuzzNewValidation 验证构造期校验契约：
+// FuzzNewRedisLockValidation 验证构造期校验契约：
 //   - 客户端为 nil、key 为空或 ttl < MinTTL 时必须 panic，且 panic 原因带对应关键字；
 //   - 其余输入不得 panic，并原样保存 key 与 ttl、采用默认 maxHold 与 stopTimeout，
 //     且不启动任何持锁周期（无 token、无看门狗通道）。
-func FuzzNewValidation(f *testing.F) {
+func FuzzNewRedisLockValidation(f *testing.F) {
 	f.Add("k", int64(time.Second), false)
 	f.Add("", int64(time.Second), false)
 	f.Add("k", int64(MinTTL), false)
@@ -125,11 +126,11 @@ func FuzzNewValidation(f *testing.F) {
 			client = nil
 		}
 
-		var lock *Lock
+		var lock *RedisLock
 		var recovered any
 		func() {
 			defer func() { recovered = recover() }()
-			lock = New(client, key, ttl)
+			lock = NewRedisLock(client, key, ttl)
 		}()
 
 		wantPanic := nilClient || key == "" || ttl < MinTTL

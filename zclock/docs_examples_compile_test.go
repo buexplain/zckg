@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,7 +43,7 @@ func zclockDocExamples(t *testing.T, doc string) []docExample {
 }
 
 // TestDocExamples_CompletePrograms 锁死文档约定：usage.md 的每个 go 块都是完整程序，
-// 必须自带 package 声明、import 块与 func main。
+// 必须自带 package main、import 声明与 func main。用 AST 判定，不绑定具体排版。
 func TestDocExamples_CompletePrograms(t *testing.T) {
 	examples := zclockDocExamples(t, "usage.md")
 	if len(examples) == 0 {
@@ -48,10 +51,26 @@ func TestDocExamples_CompletePrograms(t *testing.T) {
 	}
 	for _, example := range examples {
 		t.Run(example.name, func(t *testing.T) {
-			for _, want := range []string{"package main", "\nimport (", "\nfunc main() {"} {
-				if !strings.Contains(example.source, want) {
-					t.Fatalf("示例必须包含 %q\n%.4096s", want, example.source)
+			file, err := parser.ParseFile(token.NewFileSet(), example.name+".go", example.source, 0)
+			if err != nil {
+				t.Fatalf("示例应为可解析的 Go 程序: %v\n%.4096s", err, example.source)
+			}
+			if file.Name.Name != "main" {
+				t.Fatalf("示例包名应为 main，实际 %q", file.Name.Name)
+			}
+			if len(file.Imports) == 0 {
+				t.Fatal("示例必须包含 import 声明")
+			}
+			hasMain := false
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if ok && fn.Recv == nil && fn.Name.Name == "main" {
+					hasMain = true
+					break
 				}
+			}
+			if !hasMain {
+				t.Fatal("示例必须包含 func main()")
 			}
 		})
 	}

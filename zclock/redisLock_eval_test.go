@@ -63,7 +63,7 @@ func (canceledWithoutDoneContext) Deadline() (time.Time, bool) { return time.Tim
 // 两次之间被取消时不得写出命令，否则调用方放弃之后取锁/续期/删除仍会生效
 func TestEvalSkipsCommandWhenContextDoneBeforeSend(t *testing.T) {
 	var calls atomic.Int32
-	lock := New(countingClient(&calls, int64(1)), t.Name(), time.Second)
+	lock := NewRedisLock(countingClient(&calls, int64(1)), t.Name(), time.Second)
 	ctx := &cancelAfterChecksContext{Context: context.Background(), after: 1, err: context.Canceled, done: make(chan struct{})}
 
 	cmd, err := lock.eval(ctx, delLuaScript, nil, "token")
@@ -79,7 +79,7 @@ func TestEvalSkipsCommandWhenContextDoneBeforeSend(t *testing.T) {
 // 调用方靠它判断“命令已经发出”，从而清理未确认的取锁写入
 func TestEvalRejectsReplyArrivingAfterCancel(t *testing.T) {
 	var calls atomic.Int32
-	lock := New(countingClient(&calls, int64(1)), t.Name(), time.Second)
+	lock := NewRedisLock(countingClient(&calls, int64(1)), t.Name(), time.Second)
 	ctx := &cancelAfterChecksContext{Context: context.Background(), after: 2, err: context.Canceled, done: make(chan struct{})}
 
 	cmd, err := lock.eval(ctx, delLuaScript, nil, "token")
@@ -94,7 +94,7 @@ func TestEvalRejectsReplyArrivingAfterCancel(t *testing.T) {
 // 预算已过但 ctx 尚未被取消时，迟到的回包同样不得采信
 func TestEvalRejectsReplyArrivingAfterDeadline(t *testing.T) {
 	var calls atomic.Int32
-	lock := New(countingClient(&calls, int64(1)), t.Name(), time.Second)
+	lock := NewRedisLock(countingClient(&calls, int64(1)), t.Name(), time.Second)
 
 	cmd, err := lock.eval(expiredDeadlineContext{Context: context.Background()}, delLuaScript, nil, "token")
 	if cmd == nil || !errors.Is(err, context.DeadlineExceeded) {

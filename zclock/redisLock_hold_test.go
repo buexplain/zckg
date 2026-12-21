@@ -22,7 +22,7 @@ func TestMaxHoldDefault(t *testing.T) {
 	if maxHoldTimeout != want {
 		t.Fatalf("最长持锁时间应定为 24h，实际 %v", maxHoldTimeout)
 	}
-	lock := New(&stubRedis{}, "TestMaxHoldDefault", want)
+	lock := NewRedisLock(&stubRedis{}, "TestMaxHoldDefault", want)
 	if lock.maxHold != want {
 		t.Fatalf("默认最长持锁时间应为 24h，实际 %v", lock.maxHold)
 	}
@@ -35,7 +35,7 @@ func TestWatchdogStopsRenewingAfterMaxHold(t *testing.T) {
 	logs := captureRedisLockBusinessLogs(t)
 	stub := &stubRedis{renewFunc: func(int) (any, error) { return int64(1), nil }}
 	// ttl 300ms → 续期间隔 100ms；maxHold 250ms 时第 3 个 tick 就该停
-	lock := New(stub, "TestWatchdogStopsRenewingAfterMaxHold", 300*time.Millisecond)
+	lock := NewRedisLock(stub, "TestWatchdogStopsRenewingAfterMaxHold", 300*time.Millisecond)
 	lock.maxHold = 250 * time.Millisecond
 	if !lock.Acquire(context.Background(), 0) {
 		t.Fatal("上锁失败")
@@ -92,7 +92,7 @@ func TestLockExpiresNaturallyAfterMaxHold(t *testing.T) {
 		}
 		return cmd
 	}}
-	lock := New(wrapper, key, ttl)
+	lock := NewRedisLock(wrapper, key, ttl)
 	lock.maxHold = 500 * time.Millisecond
 	if !lock.Acquire(ctx, 0) {
 		t.Fatal("上锁失败")
@@ -161,8 +161,8 @@ func TestWatchdogAccountsForAcquireRoundTrip(t *testing.T) {
 				return redis.NewCmdResult(int64(1), nil)
 			}
 		}}
-		lock := New(client, t.Name(), ttl)
-		defer lock.Release(context.Background())
+		lock := NewRedisLock(client, t.Name(), ttl)
+		defer releaseOnDefer(t, lock)
 		issuedAt := time.Now()
 		if !lock.Acquire(t.Context(), 0) {
 			t.Fatal("租约还有足够时间时，取锁应该成功")
@@ -185,9 +185,9 @@ func TestMaxHoldDeadlineDoesNotWaitForNextRenewal(t *testing.T) {
 		t.Run(maxHold.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				client := &stubRedis{renewHang: true}
-				lock := New(client, t.Name(), MinTTL)
+				lock := NewRedisLock(client, t.Name(), MinTTL)
 				lock.maxHold = maxHold
-				defer lock.Release(context.Background())
+				defer releaseOnDefer(t, lock)
 				started := time.Now()
 				if !lock.Acquire(t.Context(), 0) {
 					t.Fatal("取锁失败")

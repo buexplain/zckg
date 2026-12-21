@@ -13,7 +13,7 @@
 | `zchttp` | HTTP 框架：路由（基数树，静态段 + 参数段 + 通配尾段同树）、反射式参数绑定与校验、中间件、OpenAPI 生成 | `httpEngine.go`、`router.go`、`router_trie.go`、`binding.go`、`validate.go`、`meta.go`、`openapi.go` |
 | `zcmodel` | 数据库模型代码生成：输入表结构，输出 Entity/DO 结构体与互转方法的 Go 源码，支持 AST 增量再生成 | `generate.go`、`build.go`、`columnTypeToGoType.go` |
 | `zcquit` | 优雅退出：全局可取消上下文 + 信号监听 + 分级清理 handler | `quit.go` |
-| `zclock` | 基于 Redis 的租约锁：Lua 脚本在服务端原子校验 token 的取锁/续期/删除，看门狗按 TTL/3 续期，失锁以 `ErrLockLost` 取消任务 ctx | `lock.go`、`lockScript.lua`、`renewScript.lua`、`delScript.lua` |
+| `zclock` | 租约锁：`RedisLock` 基于 Redis 的 Lua 脚本原子校验 token，另有单机单进程实现 `LocalLock`；看门狗按 TTL/3 续期，失锁以 `ErrLockLost` 取消任务 ctx | `redisLock.go`、`localLock.go`、`locker.go`、`lockScript.lua`、`renewScript.lua`、`delScript.lua` |
 
 - Go 版本：**1.27.0**（见 `go.mod`）
 - 依赖管理：Go Modules，添加依赖后运行 `go mod tidy`
@@ -47,7 +47,7 @@ docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql my
 docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 ```
 
-- zclock 集成测试默认连接 `127.0.0.1:6379`（`REDIS_LOCK_TEST_ADDR` 可覆盖），TCP 不可达时 `t.Skip`，端口可达后的建连/Ping 失败一律 `Fatal`；`TestBusinessRedisEvictionAndRestart/restart` 额外依赖本地 docker 与 `redis:7-alpine` 镜像，缺失时 `Skip`；`CLIENT PAUSE` 用例要求独占的测试 Redis 实例。
+- zclock 集成测试默认连接 `127.0.0.1:6379`（`REDIS_LOCK_TEST_ADDR` 可覆盖），TCP 不可达时 `t.Skip`，端口可达后的建连/Ping 失败一律 `Fatal`；`TestBusinessRedisEvictionAndRestart/restart` 额外依赖本地 docker 与本地已有的 Redis 镜像（`REDIS_LOCK_RESTART_IMAGE` 指定，未设置时依次探测 `redis:latest`、`redis:7-alpine`，不自动拉取），缺失时 `Skip`；`CLIENT PAUSE` 用例要求独占的测试 Redis 实例。
 
 ```shell
 docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
@@ -64,7 +64,7 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 | `*_mysql_integration_test.go` / `*_postgres_integration_test.go` / `*_sqlite_integration_test.go` | 按数据库方言拆分的集成测试 |
 | `{模块}_extra_test.go` / `{模块}_extra_unit_test.go` | 同一被测模块内的扩展/边界用例（允许；不得跨模块聚合） |
 | `*_regression_test.go` | 回归锁死测试（如 zchttp `recursion_regression_test.go`） |
-| `{源码模块}_fuzz_test.go` / `{功能}_fuzz_test.go` | 模糊测试：zcdb 按被测源码/功能独立成文件（如 `builder_compile_fuzz_test.go`）；zclock 统一放 `lock_fuzz_test.go`；zchttp、zcmodel 的 `Fuzz*` 就近放入对应模块测试文件。种子、不变量与探索命令写在同文件注释中 |
+| `{源码模块}_fuzz_test.go` / `{功能}_fuzz_test.go` | 模糊测试：zcdb 按被测源码/功能独立成文件（如 `builder_compile_fuzz_test.go`）；zclock 按源码拆分为 `redisLock_fuzz_test.go`（RedisLock 与共享预算函数）与 `localLock_fuzz_test.go`（LocalLock）；zchttp、zcmodel 的 `Fuzz*` 就近放入对应模块测试文件。种子、不变量与探索命令写在同文件注释中 |
 | `docs_examples_compile_test.go` | 文档示例代码的编译级校验（六个模块均有） |
 | `docs_deviation_review_test.go` | 文档-代码偏离审查的回归锁死测试（zcdb、zchttp） |
 
@@ -74,7 +74,7 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 - **zcdb（SchemaInspector 例外族）**：非 Builder 功能族的用例按被测源码归集——`schema_inspector_test.go` 放单元/接口契约用例，`schema_inspector_{mysql,postgres,sqlite}_integration_test.go` 放三方言集成用例（`schema_inspector.go` + `{mysql,postgres,sqlite}_schema.go`），**不混入** `builder_*_test.go`。
 - **zcdb（fuzz）**：fuzz 目标按被测源码/功能命名 `*_fuzz_test.go`；种子、不变量与探索命令写在同文件注释中。
 - **zchttp / zcconfig / zcmodel / zcquit**：按被测源码文件一一对应命名（如 `binding_test.go`、`validate_test.go`、`openapi_test.go`、`httpEngine_test.go`、`cast_test.go`、`quit_test.go`），新用例就近加入对应文件。跨测试文件共享的请求执行/建连等 helper 放 `testhelpers_test.go`。
-- **zclock**：被测源码只有 `lock.go`，按功能拆分为 `lock_test.go`（取锁主流程与重复取锁）、`lock_{eval,hold,renew,release,deadlock}_test.go` 与 `lock_business_test.go`（跨进程业务语义），fuzz 目标集中在 `lock_fuzz_test.go`；建连门控、脚本替身、日志捕获与收尾释放等共享基础设施放 `testhelpers_test.go`。文档示例的编译级校验放 `docs_examples_compile_test.go`（`usage.md` 的 go 块必须是完整程序，索引与维护者文档的片段用 text 块）。
+- **zclock**：被测源码为 `redisLock.go`、`localLock.go` 与 `locker.go`，按功能拆分为 `redisLock_test.go`（取锁主流程与重复取锁）、`redisLock_{eval,hold,renew,release,deadlock,pttl}_test.go`、`redisLock_business_test.go`（跨进程业务语义）、`localLock_test.go`（单机单进程实现）、`localLock_business_test.go`（单机进程内业务语义，不依赖 Redis 与子进程）与 `locker_test.go`（`Locker` 接口），fuzz 目标按源码拆分集中放 `redisLock_fuzz_test.go` 与 `localLock_fuzz_test.go`；建连门控、脚本替身、日志捕获与收尾释放等共享基础设施放 `testhelpers_test.go`。文档示例的编译级校验放 `docs_examples_compile_test.go`（`usage.md` 的 go 块必须是完整程序，索引与维护者文档的片段用 text 块）。
 
 ## 测试用例质量要求
 
@@ -160,4 +160,4 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 - **zcdb**：无 WHERE 的 Update/Delete 默认拒绝（需 `Force()`）；`Primary()` 标记的查询强制走主库；三方言的标识符包裹与占位符差异由 Grammar 隔离，勿在 Builder 层写死方言细节。
 - **zcdb（时间文本扫描）**：`ScanStruct`/`ScanStructClose` 的 `loc` 参数是「无时区时间文本」的解释时区（nil 按 UTC），必须与连接 DSN 的 `loc` 一致，否则文本路径与 `parseTime=true` 的驱动路径得到不同时刻；Builder 终端方法由连接池按**主库** DSN 自动推导（MySQL 取 `loc` 参数、其余驱动 UTC），推导结果不对外暴露。
 - **zcdb（ctx 约定）**：连接池建连与路由入口一律接收并透传 ctx——`NewPool(ctx, cfg)`、`AddSlave(ctx, dsn)`、`PickReadDB(ctx)`、`SlaveStrategy.Pick(ctx, slaves)`，内部**禁止** `context.Background()`；`ConnectTimeout` 只是单次 Ping 的上限、与调用方 ctx 取交集，且仅在驱动遵守 `PingContext` 的 ctx 时有效。`PickWriteDB()` 刻意不带 ctx（固定返回主库、不经过策略，无可传播环节）。`Pool.Close()` / `DBDao.Close()` 无 ctx（`sql.DB.Close` 无 ctx 版本），但**网络 I/O 必须在锁外**：`Close` 锁内只摘除 `slaves`、锁外逐个 Close；`Ping` 锁内只快照 `slaves`、锁外逐个 Ping；`AddSlave` 锁内只 append、`sql.Open` + `Ping` 在锁外。回退到锁内 I/O 会让已取消 ctx 的查询卡在读路由上。
-- **zclock**：锁值是本周期唯一的 token，续期与删除必须在 Redis 端（Lua 脚本内）先校验 token 再动手，**不得**改成先读后写；续期与刷新脚本**绝不创建 key**，同 token 重发取锁**不重置 TTL**。失锁只关闭 `lost`、**不主动删锁**；正常释放**不取消**任务 ctx。已取消的 ctx 不向 Redis 发出任何命令；迟到的回包不采信，已发出但未确认的取锁写入按 token 清理。`New` 对 nil 客户端、空 key、`ttl < MinTTL` 必须 panic，`ttl == MinTTL` 必须接受。取锁与释放整段持有实例互斥锁（含其中的 Redis I/O），看门狗续期不持锁，`Context` 只在读快照时持锁。框架日志统一 `slog.Default()` 并携带 `"zckg", "zclock"`。
+- **zclock**：锁值是本周期唯一的 token，续期与删除必须在 Redis 端（Lua 脚本内）先校验 token 再动手，**不得**改成先读后写；续期与刷新脚本**绝不创建 key**，同 token 重发取锁**不重置 TTL**。失锁只关闭 `lost`、**不主动删锁**；正常释放**不取消**任务 ctx。已取消的 ctx 不向 Redis 发出任何命令；迟到的回包不采信，已发出但未确认的取锁写入按 token 清理。`NewRedisLock` 对 nil 客户端、空 key、`ttl < MinTTL` 必须 panic，`ttl == MinTTL` 必须接受。取锁与释放整段持有实例互斥锁（含其中的 Redis I/O），看门狗续期不持锁，`Context` 只在读快照时持锁。`LocalLock` 同样按 token 校验续期与删除，共享注册表按 key 分片并以 key 隔离；阻塞取锁等待条目通知（释放或自然过期时立即重试）；失锁不主动删锁，租约按 TTL 自然过期并由清理定时器移除条目。框架日志统一 `slog.Default()` 并携带 `"zckg", "zclock"`。

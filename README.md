@@ -16,7 +16,7 @@ Web 应用开发链路。
 | [zchttp](zchttp)     | HTTP 服务框架：基数树路由（静态段优先）、反射式参数绑定与校验、中间件链、可定制回调（响应/错误/panic/404）、OpenAPI 生成                               | [zchttp/docs](zchttp/docs)               |
 | [zcmodel](zcmodel)   | 数据库模型代码生成：输入表结构，输出 Entity/DO 结构体与 `ToDO` 转换方法的 Go 源码，支持 AST 增量再生成（保留用户自定义代码）                                   | [zcmodel/docs](zcmodel/docs/README.md)    |
 | [zcquit](zcquit)     | 优雅退出：全局可取消上下文 + 信号监听（SIGTERM/SIGINT/SIGQUIT）+ 分级清理 handler，支持 `Shutdown()` 主动触发                        | [zcquit.md](zcquit/docs/zcquit.md)       |
-| [zclock](zclock)     | 基于 Redis 的租约锁：取锁/续期/删除均由 Lua 脚本在服务端原子校验 token，看门狗按 TTL/3 续期，失锁以 `ErrLockLost` 取消任务 ctx，支持重复取锁刷新租约 | [zclock/docs](zclock/docs/README.md)   |
+| [zclock](zclock)     | 租约锁：`RedisLock` 基于 Redis（Lua 脚本在服务端原子校验 token），另有单机单进程实现 `LocalLock`；看门狗按 TTL/3 续期，失锁以 `ErrLockLost` 取消任务 ctx，支持重复取锁刷新租约 | [zclock/docs](zclock/docs/README.md)   |
 
 ## 安装
 
@@ -162,14 +162,16 @@ CREATE TABLE users (
 - **zchttp**：路由注册、参数绑定、中间件、OpenAPI → [zchttp/docs](zchttp/docs)
 - **zcmodel**：从表结构生成模型代码 → [zcmodel/docs](zcmodel/docs/README.md)
 - **zcquit**：信号监听与分级清理 → [zcquit.md](zcquit/docs/zcquit.md)
-- **zclock**：Redis 租约锁（`redisClient` 为 go-redis v9 的 `redis.UniversalClient`；`New` / `Acquire` / `AcquireWithError` / `Context` / `Release` 与 `MinTTL`、`ReleaseTimeout`、`ErrLockLost` 详见 [zclock/docs/usage.md](zclock/docs/usage.md)）：
+- **zclock**：租约锁（`Locker` 接口由 `RedisLock` 与 `LocalLock` 实现；`redisClient` 为 go-redis v9 的 `redis.UniversalClient`；`NewRedisLock` / `NewLocalLock` / `Acquire` / `AcquireWithError` / `Context` / `PTTL` / `Release`，以及 `MinTTL`、`ReleaseTimeout`、`ErrLockLost` 详见 [zclock/docs/usage.md](zclock/docs/usage.md)）：
 
 ```go
-lock := zclock.New(redisClient, "job:daily-report", 30*time.Second) // ttl < zclock.MinTTL 时 panic
+lock := zclock.NewRedisLock(redisClient, "job:daily-report", 30*time.Second) // ttl < zclock.MinTTL 时 panic
 if !lock.Acquire(ctx, 5*time.Second) {                              // blocking 为含首次尝试的预算，0 表示只试一次
     return                                                          // 竞争失败返回 false；Redis 故障记错误日志后同样返回 false
 }
-defer lock.Release(ctx)                                             // 按 token 删除，失败返回 false 且保留 token 可重试
+releaseCtx, releaseCancel := context.WithTimeout(context.Background(), zclock.ReleaseTimeout)
+defer releaseCancel()
+defer lock.Release(releaseCtx)                                      // 独立 ctx 按 token 删除，失败返回 false 且保留 token 可重试
 
 taskCtx, cancel := lock.Context(ctx)                                // 失锁时以 zclock.ErrLockLost 取消，正常释放不取消
 defer cancel()
@@ -191,8 +193,8 @@ go test ./...
 - `*_unit_test.go`：纯单元测试，无外部依赖。
 - 数据库集成测试（`*_integration_test.go`）：MySQL / PostgreSQL 连接 `127.0.0.1:3306` / `127.0.0.1:5432`，不可达时 `t.Skip`；SQLite 使用纯 Go 驱动，无需外部数据库，执行失败不因“环境不可达”跳过。
 - zcquit 信号/子进程集成测试（`quit_signal*_test.go`）：向隔离子进程投递真实 OS 信号，不依赖数据库。Windows 控制事件与 Unix 信号用例按平台构建条件选择；环境无法投递信号时明确跳过。helper 的普通父进程入口 Skip 不代表真实信号用例跳过，应结合 `go test -v` 输出判断。
-- zclock 集成测试（`lock_*_test.go` 中经 `redisForTest` 建连的用例）：默认连接 `127.0.0.1:6379`，可用 `REDIS_LOCK_TEST_ADDR` 覆盖，TCP 不可达时 `t.Skip`，建连后的失败一律视为真实错误；`TestBusinessRedisEvictionAndRestart/restart` 额外依赖本地 docker 与 `redis:7-alpine` 镜像，缺失时 Skip；`CLIENT PAUSE` 用例要求独占的测试 Redis 实例。
-- zclock 模糊测试（`lock_fuzz_test.go`）：普通 `go test` 只跑种子与 `testdata/fuzz` 下已存语料，探索需单独加 `-fuzz`（各目标的种子、不变量与探索命令见文件头注释）。
+- zclock 集成测试（`zclock/` 中经 `redisForTest` 建连的用例）：默认连接 `127.0.0.1:6379`，可用 `REDIS_LOCK_TEST_ADDR` 覆盖，TCP 不可达时 `t.Skip`，建连后的失败一律视为真实错误；`TestBusinessRedisEvictionAndRestart/restart` 额外依赖本地 docker 与 `redis:7-alpine` 镜像，缺失时 Skip；`CLIENT PAUSE` 用例要求独占的测试 Redis 实例。
+- zclock 模糊测试（`redisLock_fuzz_test.go`）：普通 `go test` 运行纯函数目标的种子与 `testdata/fuzz` 已存语料；`FuzzLockScriptsAgainstModel` 需设置 `ZCLOCK_ENGINE_FUZZ=1` 才运行。探索任一目标需额外加 `-fuzz`（各目标的种子、不变量与探索命令见文件头注释）。
 
 ### 测试覆盖率
 
@@ -224,7 +226,7 @@ zckg/
 ├── zchttp/     # HTTP 框架模块（含 docs/ 文档）
 ├── zcmodel/    # 模型代码生成模块（含 docs/ 文档）
 ├── zcquit/     # 优雅退出模块（含 docs/ 文档）
-├── zclock/     # Redis 租约锁模块（含 docs/ 文档）
+├── zclock/     # 租约锁模块（RedisLock / LocalLock，含 docs/ 文档）
 ├── AGENTS.md   # 面向 AI 编码代理的仓库工作指南
 ├── LICENSE     # Apache-2.0
 └── go.mod
