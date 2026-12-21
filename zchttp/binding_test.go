@@ -5056,7 +5056,7 @@ func TestPathParamE2E_OverridesQuery(t *testing.T) {
 	}
 }
 
-// TestPathParamE2E_WithBody 验证 POST 请求体与路径参数同时绑定
+// e2eBodyParamReq/e2eBodyParamRes 用于 POST 路径参数与 JSON 请求体同时绑定的端到端测试。
 type e2eBodyParamReq struct {
 	PostID int    `json:"post_id"`
 	Body   string `json:"body"`
@@ -5067,6 +5067,7 @@ type e2eBodyParamRes struct {
 	Body   string `json:"body"`
 }
 
+// TestPathParamE2E_WithBody 经 ServeHTTP 验证 POST 的 JSON 请求体字段与路径参数同时绑定到 Req。
 func TestPathParamE2E_WithBody(t *testing.T) {
 	router := NewRouter()
 	router.POST("/posts/{post_id}/comments", func(_ context.Context, req e2eBodyParamReq) (e2eBodyParamRes, error) {

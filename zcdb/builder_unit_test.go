@@ -337,6 +337,7 @@ func TestNewDBDao_CommentValidationOrder(t *testing.T) {
 	}
 }
 
+// TestSnakeCase 验证 toSnakeCase 将常见命名（首字母缩写、驼峰、小写开头）转换为 snake_case。
 func TestSnakeCase(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -357,6 +358,7 @@ func TestSnakeCase(t *testing.T) {
 	}
 }
 
+// TestSelectWithSnakeCaseColumns 验证 Select 列名经 toSnakeCase 转换，MySQL 方言输出反引号列列表。
 func TestSelectWithSnakeCaseColumns(t *testing.T) {
 	g := NewMySQLGrammar()
 	sql, _, err := newTestBuilder(g, nil).
@@ -442,6 +444,7 @@ func TestUpdateWithConcreteTypeStruct(t *testing.T) {
 	assertArgs(t, []any{0, "bob", 0, "", 1}, args)
 }
 
+// TestErrorEmptyTable 验证未设置 Table 时 ToSelect 返回 ErrEmptyTable。
 func TestErrorEmptyTable(t *testing.T) {
 	g := NewMySQLGrammar()
 	_, _, err := newTestBuilder(g, nil).ToSelect()
@@ -450,6 +453,7 @@ func TestErrorEmptyTable(t *testing.T) {
 	}
 }
 
+// TestErrorInvalidInsertData 验证 ToInsert 传入非结构体数据时返回 ErrInvalidStruct。
 func TestErrorInvalidInsertData(t *testing.T) {
 	g := NewMySQLGrammar()
 	_, _, err := newTestBuilder(g, nil).Table("users").ToInsert("not a struct")

@@ -848,6 +848,7 @@ func TestSplitPathSegments(t *testing.T) {
 	}
 }
 
+// TestParseRoutePathValid 验证 parseRoutePath 将合法路径拆分为静态段与参数段并记录参数名。
 func TestParseRoutePathValid(t *testing.T) {
 	segments, err := parseRoutePath("/posts/{post_id}/comments/{comment_id}")
 	if err != nil {
@@ -864,6 +865,8 @@ func TestParseRoutePathValid(t *testing.T) {
 	}
 }
 
+// TestParseRoutePathInvalid 验证 parseRoutePath 对非法参数名、非整段参数、括号不配对、
+// 可选语法、重复参数名、空段与通配段后路由等返回对应错误。
 func TestParseRoutePathInvalid(t *testing.T) {
 	cases := []struct {
 		name    string

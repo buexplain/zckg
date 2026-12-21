@@ -15,6 +15,9 @@ func TestCrossDialect_PostgreSQL_SQLComment(t *testing.T) {
 	runCrossDialectSQLComment(t, openPgCommentDAO)
 }
 
+// TestCrossDialect_PostgreSQL_Integration 在 PostgreSQL 上执行 cross_dialect_integration_test.go 的共享用例子测试表。
+// DSN: host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres；不可达时 Skip。
+// docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func TestCrossDialect_PostgreSQL_Integration(t *testing.T) {
 	subtests := []struct {
 		name string

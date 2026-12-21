@@ -227,6 +227,8 @@ func TestBuildStructMeta_FileFields(t *testing.T) {
 	}
 }
 
+// TestBuildStructMeta_TimeFields 验证 buildStructMeta 解析 time_format / time_location：
+// 合法时区落地、未指定时区为 nil、普通时间字段无格式。
 func TestBuildStructMeta_TimeFields(t *testing.T) {
 	type reqTime struct {
 		Start time.Time `json:"start" time_format:"2006-01-02" time_location:"Asia/Shanghai"`
@@ -260,6 +262,7 @@ func TestBuildStructMeta_TimeFields(t *testing.T) {
 	}
 }
 
+// TestBuildStructMeta_InvalidTimeLocation 验证非法 time_location 回退为 nil 且保留 time_format，不丢弃字段。
 func TestBuildStructMeta_InvalidTimeLocation(t *testing.T) {
 	type reqBadTz struct {
 		T time.Time `json:"t" time_format:"2006-01-02" time_location:"Invalid/Zone"`
@@ -301,6 +304,7 @@ func TestBuildStructMeta_SkipUnexported(t *testing.T) {
 	}
 }
 
+// TestBuildStructMeta_SkipOpenAPIMeta 验证嵌入的 OpenAPIMeta 不产生字段元数据。
 func TestBuildStructMeta_SkipOpenAPIMeta(t *testing.T) {
 	type reqAPIMeta struct {
 		OpenAPIMeta `tags:"Test" summary:"test"`
@@ -338,6 +342,7 @@ func TestBuildStructMeta_SkipKeepRawBody(t *testing.T) {
 	}
 }
 
+// TestBuildStructMeta_JsonDash 验证 json:"-" 字段仍被记录（name 为 "-"）但不解析 nonzero/default 标签。
 func TestBuildStructMeta_JsonDash(t *testing.T) {
 	type reqDash struct {
 		Name   string `json:"name"`
@@ -395,6 +400,7 @@ func TestBuildStructMeta_DashCommaAndFormDash(t *testing.T) {
 	}
 }
 
+// TestBuildStructMeta_NonzeroParsing 验证 nonzero 标签仅字符串 "true" 开启，其余值与缺省均为 false。
 func TestBuildStructMeta_NonzeroParsing(t *testing.T) {
 	type reqNonzero struct {
 		A string `json:"a" nonzero:"true"`
@@ -435,6 +441,7 @@ func (r buildEntryValidatorReq) Validate() error {
 	return nil
 }
 
+// TestBuildStructMeta_ImplementsValidator 验证实现 Validator 接口的类型 implementsValidator 为 true。
 func TestBuildStructMeta_ImplementsValidator(t *testing.T) {
 	meta := buildStructMeta(reflect.TypeOf(buildEntryValidatorReq{}))
 
@@ -443,6 +450,7 @@ func TestBuildStructMeta_ImplementsValidator(t *testing.T) {
 	}
 }
 
+// TestBuildStructMeta_NotImplementsValidator 验证未实现 Validator 的类型 implementsValidator 为 false。
 func TestBuildStructMeta_NotImplementsValidator(t *testing.T) {
 	meta := buildStructMeta(reflect.TypeOf(testReq{}))
 
@@ -471,6 +479,7 @@ func TestFieldByIndex_Simple(t *testing.T) {
 	}
 }
 
+// TestFieldByIndex_NilPtrAutoInit 验证 fieldByIndex 经过 nil 指针时自动初始化并返回目标零值字段。
 func TestFieldByIndex_NilPtrAutoInit(t *testing.T) {
 	type inner struct {
 		Value string
@@ -499,6 +508,7 @@ func TestFieldByIndex_NilPtrAutoInit(t *testing.T) {
 	}
 }
 
+// TestFieldByIndex_MultiLevel 验证 fieldByIndex 多级 nil 指针链逐层自动初始化并返回最内层字段。
 func TestFieldByIndex_MultiLevel(t *testing.T) {
 	type level2 struct {
 		Code int

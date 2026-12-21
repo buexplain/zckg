@@ -16,6 +16,9 @@ func TestCrossDialect_MySQL_SQLComment(t *testing.T) {
 	runCrossDialectSQLComment(t, openMySQLCommentDAO)
 }
 
+// TestCrossDialect_MySQL_Integration 在 MySQL 上执行 cross_dialect_integration_test.go 的共享用例子测试表。
+// DSN: root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local；不可达时 Skip。
+// docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func TestCrossDialect_MySQL_Integration(t *testing.T) {
 	subtests := []struct {
 		name string

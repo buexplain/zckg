@@ -8,6 +8,7 @@ import (
 	"time"
 )
 
+// TestConfig_BasicLookup 验证 Register 后按点路径查找顶层、嵌套与空前缀注册的配置值。
 func TestConfig_BasicLookup(t *testing.T) {
 	resetForTest(t)
 	Register("app", func() map[string]any {
@@ -47,6 +48,7 @@ func TestConfig_BasicLookup(t *testing.T) {
 	}
 }
 
+// TestConfig_DefaultValues 验证不存在的顶层与嵌套路径返回调用方默认值。
 func TestConfig_DefaultValues(t *testing.T) {
 	resetForTest(t)
 	Register("app", func() map[string]any {
@@ -216,6 +218,7 @@ func TestConfig_DotSeparatorNotEscapable(t *testing.T) {
 	}
 }
 
+// TestConfig_NestedRegistration 验证向已注册节点的子路径再次注册时，新旧子节点数据同时可读。
 func TestConfig_NestedRegistration(t *testing.T) {
 	resetForTest(t)
 	Register("app", func() map[string]any {
@@ -248,6 +251,7 @@ func TestConfig_NestedRegistration(t *testing.T) {
 	}
 }
 
+// TestConfig_ImmediateExecution 验证 Register 的 fn 在注册时立即执行一次，后续 Config 读取不会再次调用。
 func TestConfig_ImmediateExecution(t *testing.T) {
 	resetForTest(t)
 	callCount := 0
@@ -270,6 +274,7 @@ func TestConfig_ImmediateExecution(t *testing.T) {
 	}
 }
 
+// TestConfig_MergeRegistration 验证同一路径重复注册按 map 合并：未冲突字段保留、冲突字段后注册覆盖、新字段加入。
 func TestConfig_MergeRegistration(t *testing.T) {
 	resetForTest(t)
 	Register("app", func() map[string]any {
@@ -301,6 +306,7 @@ func TestConfig_MergeRegistration(t *testing.T) {
 	}
 }
 
+// TestConfig_TypeConversion 验证 Config 注册的字符串值按目标类型转换为 int / float64。
 func TestConfig_TypeConversion(t *testing.T) {
 	resetForTest(t)
 	Register("db", func() map[string]any {
@@ -321,6 +327,7 @@ func TestConfig_TypeConversion(t *testing.T) {
 	}
 }
 
+// TestConfigAll 验证 ConfigAll 返回合并后的完整配置树（含空前缀注册的顶层键）。
 func TestConfigAll(t *testing.T) {
 	resetForTest(t)
 	Register("app", func() map[string]any {

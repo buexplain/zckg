@@ -219,6 +219,7 @@ func TestCast_StringToIntSeries(t *testing.T) {
 	}
 }
 
+// TestCast_StringToIntOverflow 验证字符串整数字面量超出目标位宽（int8/int32）时不可转换并返回 def。
 func TestCast_StringToIntOverflow(t *testing.T) {
 	// 超出目标范围不可转换；def 取非零值，避免与“失败返回类型零值”混淆
 	for _, run := range []func(t *testing.T){
@@ -229,6 +230,7 @@ func TestCast_StringToIntOverflow(t *testing.T) {
 	}
 }
 
+// TestCast_StringToIntInvalid 验证非整数字符串（字母、小数、空串、前导空白）转 int 不可转换并返回 def。
 func TestCast_StringToIntInvalid(t *testing.T) {
 	// 各用例 def 取互不相同的非零值，避免与“失败返回类型零值”混淆
 	for _, run := range []func(t *testing.T){
@@ -258,11 +260,13 @@ func TestCast_StringToUintSeries(t *testing.T) {
 	}
 }
 
+// TestCast_StringToUintNegative 验证负数字符串转 uint 不可转换并返回 def。
 func TestCast_StringToUintNegative(t *testing.T) {
 	// 负数无法转 uint，不可转换
 	castFails("-1", uint(0))(t)
 }
 
+// TestCast_StringToUintOverflow 验证超出 uint8 范围的字符串不可转换并返回非零 def。
 func TestCast_StringToUintOverflow(t *testing.T) {
 	// def 取非零值，避免与“失败返回类型零值”混淆
 	castFails("300", uint8(77))(t)
@@ -287,6 +291,7 @@ func TestCast_StringToFloatSeries(t *testing.T) {
 	}
 }
 
+// TestCast_StringToFloatInvalid 验证非浮点字符串（字母、空串）不可转换并返回 def。
 func TestCast_StringToFloatInvalid(t *testing.T) {
 	// def 取非零值，避免与“失败返回类型零值”混淆
 	for _, run := range []func(t *testing.T){
@@ -297,6 +302,7 @@ func TestCast_StringToFloatInvalid(t *testing.T) {
 	}
 }
 
+// TestCast_StringToFloatNaNInf 验证 NaN/Inf/溢出指数等可被 ParseFloat 接受的字面量在配置场景下不可转换。
 func TestCast_StringToFloatNaNInf(t *testing.T) {
 	// NaN/Inf 字面量可被 ParseFloat 接受，但配置场景应视为非法输入、不可转换
 	for _, run := range []func(t *testing.T){
@@ -326,6 +332,7 @@ func TestCast_StringToBool(t *testing.T) {
 	}
 }
 
+// TestCast_StringToBoolInvalid 验证非法布尔字面量（yes、空串、2）不可转换并返回 def。
 func TestCast_StringToBoolInvalid(t *testing.T) {
 	for _, run := range []func(t *testing.T){
 		castFails("yes", false),
@@ -358,6 +365,7 @@ func TestCast_StringToDuration(t *testing.T) {
 	}
 }
 
+// TestCast_StringToDurationInvalid 验证非法或缺少单位的 Duration 字符串（abc、空串、裸数字 10）不可转换并返回 def。
 func TestCast_StringToDurationInvalid(t *testing.T) {
 	def := 5 * time.Second
 	for _, run := range []func(t *testing.T){
@@ -521,6 +529,7 @@ func TestCast_IntToBool(t *testing.T) {
 	}
 }
 
+// TestCast_UintToBool 验证 uint 系列源值转 bool 遵循 C 惯例：0 为 false，非 0 为 true。
 func TestCast_UintToBool(t *testing.T) {
 	// uint 系列 -> bool 走同一 C 惯例分支（cast.go 的 uint 分支）。
 	cases := []struct {
@@ -554,6 +563,7 @@ func TestCast_IntToStringRejected(t *testing.T) {
 	}
 }
 
+// TestCast_BoolToIntNotConvertible 验证 bool 源值不能转换为 int，cast 返回 def。
 func TestCast_BoolToIntNotConvertible(t *testing.T) {
 	// bool 不可转换为 int，应不可转换
 	castFails(true, 0)(t)

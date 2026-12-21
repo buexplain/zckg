@@ -46,11 +46,12 @@ func TestDocReview_NewEngineDefaults(t *testing.T) {
 	}
 }
 
-// DEV-01：ReadFrom 标记 written（io.Copy(w, reader) 走零拷贝路径后默认 JSON 响应跳过）
-// （http-engine-callback.md 第五节 written 判定清单）。
+// drReadFromReq/drReadFromRes 用于 ReadFrom 写入响应后默认回调跳过的端到端测试。
 type drReadFromReq struct{}
 type drReadFromRes struct{ OK bool }
 
+// TestDocReview_ReadFromMarksWritten 锁死 DEV-01：io.Copy 经 ReadFrom 写入响应后标记 written，
+// 默认 JSON 响应跳过覆盖，响应体保持原始写入内容。
 func TestDocReview_ReadFromMarksWritten(t *testing.T) {
 	e := NewEngine()
 	e.Router.GET("/dr-readfrom", func(ctx context.Context, req drReadFromReq) (drReadFromRes, error) {
@@ -65,8 +66,7 @@ func TestDocReview_ReadFromMarksWritten(t *testing.T) {
 	}
 }
 
-// parameter-binding.md「带 body 的方法」：POST 等方法合并绑定（先 query 后 body），
-// body 覆盖 query 的粒度表（显式零值覆盖 / null 非指针保留 / null 指针置 nil / 未出现保留）。
+// drMergeReq/drMergeRes 用于验证 POST 合并绑定中各字段粒度的覆盖规则。
 type drMergeReq struct {
 	Page int     `json:"page"`
 	Name string  `json:"name"`
@@ -78,6 +78,8 @@ type drMergeRes struct {
 	Nick *string `json:"nick"`
 }
 
+// TestDocReview_MergeBindingGranularity 锁死 parameter-binding.md 的合并绑定粒度表：
+// 显式零值覆盖 query、null 对非指针保留 query、null 对指针置 nil、body 未出现字段保留 query。
 func TestDocReview_MergeBindingGranularity(t *testing.T) {
 	e := NewEngine()
 	e.Router.POST("/dr-merge", func(ctx context.Context, req drMergeReq) (drMergeRes, error) {
@@ -140,6 +142,9 @@ type drResWithTags struct {
 	Addr *string `json:"addr" default:"银河系"`
 }
 
+// TestDocReview_ContainerMatrixAndOpenAPIDisplay 锁死 reference.md 容器深度矩阵与 DEV-04：
+// 单层容器 nonzero/default 生效、多层容器均不生效；Res 侧约束标签不进入文档，
+// 同一类型请求/响应 schema 按角色区分（响应带 Response 后缀且不含请求侧约束）。
 func TestDocReview_ContainerMatrixAndOpenAPIDisplay(t *testing.T) {
 	e := NewEngine()
 	e.Router.POST("/dr-matrix", func(ctx context.Context, req drMatrixReq) (drMatrixRes, error) {

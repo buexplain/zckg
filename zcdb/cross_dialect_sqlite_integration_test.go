@@ -16,6 +16,8 @@ func TestCrossDialect_SQLite_SQLComment(t *testing.T) {
 	runCrossDialectSQLComment(t, openSQLiteCommentDAO)
 }
 
+// TestCrossDialect_SQLite_Integration 在纯 Go SQLite 上执行 cross_dialect_integration_test.go 的共享用例子测试表。
+// 每例使用独立内存 DSN（见 openSQLiteTestDB），无需 Docker，不跳过。
 func TestCrossDialect_SQLite_Integration(t *testing.T) {
 	subtests := []struct {
 		name string

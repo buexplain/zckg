@@ -30,6 +30,7 @@ func TestBuildEntry_NilHandler(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_NonFuncHandler 验证 handler 不是函数时 buildEntry 返回含 "must be a function" 的错误。
 func TestBuildEntry_NonFuncHandler(t *testing.T) {
 	_, err := buildEntry("not a function", nil, nil, nil)
 	if err == nil {
@@ -40,6 +41,7 @@ func TestBuildEntry_NonFuncHandler(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_WrongNumIn_Zero 验证 handler 入参为 0 个时返回含 "exactly two arguments" 的错误。
 func TestBuildEntry_WrongNumIn_Zero(t *testing.T) {
 	fn := func() (testRes, error) { return testRes{}, nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -51,6 +53,7 @@ func TestBuildEntry_WrongNumIn_Zero(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_WrongNumIn_One 验证 handler 入参为 1 个时返回含 "exactly two arguments" 的错误。
 func TestBuildEntry_WrongNumIn_One(t *testing.T) {
 	fn := func(ctx context.Context) (testRes, error) { return testRes{}, nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -62,6 +65,7 @@ func TestBuildEntry_WrongNumIn_One(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_WrongNumIn_Three 验证 handler 入参为 3 个时返回含 "exactly two arguments" 的错误。
 func TestBuildEntry_WrongNumIn_Three(t *testing.T) {
 	fn := func(ctx context.Context, req testReq, extra int) (testRes, error) { return testRes{}, nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -73,6 +77,7 @@ func TestBuildEntry_WrongNumIn_Three(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_FirstArgNotContext 验证 handler 首参不是 context.Context 时返回含 "first argument" 的错误。
 func TestBuildEntry_FirstArgNotContext(t *testing.T) {
 	fn := func(s string, req testReq) (testRes, error) { return testRes{}, nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -84,6 +89,7 @@ func TestBuildEntry_FirstArgNotContext(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_SecondArgNotStruct_String 验证 handler 次参为 string（非结构体）时返回含 "second argument" 的错误。
 func TestBuildEntry_SecondArgNotStruct_String(t *testing.T) {
 	fn := func(ctx context.Context, name string) (testRes, error) { return testRes{}, nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -95,6 +101,7 @@ func TestBuildEntry_SecondArgNotStruct_String(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_SecondArgNotStruct_Int 验证 handler 次参为 int（非结构体）时返回含 "second argument" 的错误。
 func TestBuildEntry_SecondArgNotStruct_Int(t *testing.T) {
 	fn := func(ctx context.Context, n int) (testRes, error) { return testRes{}, nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -106,6 +113,7 @@ func TestBuildEntry_SecondArgNotStruct_Int(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_SecondArgNotStruct_Map 验证 handler 次参为 map（非结构体）时返回含 "second argument" 的错误。
 func TestBuildEntry_SecondArgNotStruct_Map(t *testing.T) {
 	fn := func(ctx context.Context, m map[string]any) (testRes, error) { return testRes{}, nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -117,6 +125,7 @@ func TestBuildEntry_SecondArgNotStruct_Map(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_WrongNumOut_Zero 验证 handler 返回 0 个值时返回含 "exactly two return values" 的错误。
 func TestBuildEntry_WrongNumOut_Zero(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) {}
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -128,6 +137,7 @@ func TestBuildEntry_WrongNumOut_Zero(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_WrongNumOut_One 验证 handler 返回 1 个值时返回含 "exactly two return values" 的错误。
 func TestBuildEntry_WrongNumOut_One(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) error { return nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -139,6 +149,7 @@ func TestBuildEntry_WrongNumOut_One(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_WrongNumOut_Three 验证 handler 返回 3 个值时返回含 "exactly two return values" 的错误。
 func TestBuildEntry_WrongNumOut_Three(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (testRes, error, int) { return testRes{}, nil, 0 }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -150,6 +161,7 @@ func TestBuildEntry_WrongNumOut_Three(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_FirstReturnNotStruct_String 验证首返回值不是结构体或其指针时返回含 "first return value" 的错误（string）。
 func TestBuildEntry_FirstReturnNotStruct_String(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (string, error) { return "", nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -161,6 +173,7 @@ func TestBuildEntry_FirstReturnNotStruct_String(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_FirstReturnNotStruct_Int 验证首返回值为 int 时返回含 "first return value" 的错误。
 func TestBuildEntry_FirstReturnNotStruct_Int(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (int, error) { return 0, nil }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -172,6 +185,7 @@ func TestBuildEntry_FirstReturnNotStruct_Int(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_SecondReturnNotError 验证第二个返回值未实现 error 接口时返回含 "second return value" 的错误。
 func TestBuildEntry_SecondReturnNotError(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (testRes, string) { return testRes{}, "" }
 	_, err := buildEntry(fn, nil, nil, nil)
@@ -183,6 +197,7 @@ func TestBuildEntry_SecondReturnNotError(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_CustomErrorType 验证自定义类型指针未实现 error 接口时同样返回 "second return value" 错误。
 func TestBuildEntry_CustomErrorType(t *testing.T) {
 	// 返回未实现 error 接口的自定义类型，*myErr 没有 Error() 方法
 	type myErr struct{}
@@ -249,6 +264,7 @@ func TestBuildEntry_ValueStructParams(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_PointerStructParams 验证 Req/Res 均为结构体指针时 reqIsPtr/resIsPtr 为 true 且记录元素类型。
 func TestBuildEntry_PointerStructParams(t *testing.T) {
 	fn := func(ctx context.Context, req *testReq) (*testRes, error) {
 		return &testRes{Message: req.Name}, nil
@@ -272,6 +288,7 @@ func TestBuildEntry_PointerStructParams(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_MixedParams_ValueReqPointerRes 验证值类型 Req 与指针类型 Res 混合时仅 resIsPtr 为 true。
 func TestBuildEntry_MixedParams_ValueReqPointerRes(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (*testRes, error) {
 		return &testRes{Message: req.Name}, nil
@@ -289,6 +306,7 @@ func TestBuildEntry_MixedParams_ValueReqPointerRes(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_MixedParams_PointerReqValueRes 验证指针类型 Req 与值类型 Res 混合时仅 reqIsPtr 为 true。
 func TestBuildEntry_MixedParams_PointerReqValueRes(t *testing.T) {
 	fn := func(ctx context.Context, req *testReq) (testRes, error) {
 		return testRes{Message: req.Name}, nil
@@ -306,6 +324,7 @@ func TestBuildEntry_MixedParams_PointerReqValueRes(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_MiddlewareSnapshot 验证中间件快照顺序为 global → group → route，route 级位于最内层。
 func TestBuildEntry_MiddlewareSnapshot(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (testRes, error) {
 		return testRes{}, nil
@@ -356,6 +375,7 @@ func TestBuildEntry_MiddlewareSnapshot(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_MiddlewareSnapshot_IndependentCopy 验证 entry 的中间件切片是独立拷贝，外部改动不生效。
 func TestBuildEntry_MiddlewareSnapshot_IndependentCopy(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (testRes, error) {
 		return testRes{}, nil
@@ -384,6 +404,7 @@ func TestBuildEntry_MiddlewareSnapshot_IndependentCopy(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_EmptyMiddlewares 验证未配置任何中间件时 entry.middlewares 长度为 0。
 func TestBuildEntry_EmptyMiddlewares(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (testRes, error) {
 		return testRes{}, nil
@@ -399,6 +420,7 @@ func TestBuildEntry_EmptyMiddlewares(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_HandlerLocation 验证 handlerName/handlerFile/handlerLine 记录真实函数位置。
 func TestBuildEntry_HandlerLocation(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (testRes, error) {
 		return testRes{}, nil
@@ -422,6 +444,7 @@ func TestBuildEntry_HandlerLocation(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_HandlerEquality 验证 entry.handler 与传入 handler 是同一函数指针。
 func TestBuildEntry_HandlerEquality(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (testRes, error) {
 		return testRes{}, nil
@@ -437,6 +460,7 @@ func TestBuildEntry_HandlerEquality(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_NilGlobalMiddlewares 验证全局中间件为 nil 时 buildEntry 正常返回非 nil entry。
 func TestBuildEntry_NilGlobalMiddlewares(t *testing.T) {
 	fn := func(ctx context.Context, req testReq) (testRes, error) {
 		return testRes{}, nil
@@ -452,6 +476,7 @@ func TestBuildEntry_NilGlobalMiddlewares(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_AnonymousStructReq 验证匿名结构体作为 Req 时 reqType 与 reqElemType 的 Kind 均为 struct。
 func TestBuildEntry_AnonymousStructReq(t *testing.T) {
 	fn := func(ctx context.Context, req struct {
 		Name string `json:"name"`
@@ -472,6 +497,7 @@ func TestBuildEntry_AnonymousStructReq(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_EmbeddedStructReq 验证带嵌入结构体的 Req 类型被正确记录为 reqType。
 func TestBuildEntry_EmbeddedStructReq(t *testing.T) {
 	type base struct {
 		ID int `json:"id"`
@@ -613,6 +639,7 @@ func TestBuildEntry_ReqMeta_Fields(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_NeedsNonzeroValidation_TopLevel 验证顶层字段带 nonzero:"true" 时 needsNonzeroValidation 为 true。
 func TestBuildEntry_NeedsNonzeroValidation_TopLevel(t *testing.T) {
 	type reqWithRequired struct {
 		Name string `json:"name" nonzero:"true"`
@@ -678,6 +705,7 @@ func TestBuildEntry_NeedsNonzeroValidation_None(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_ReqMeta_HasDefault 验证字符串 default 字段（值类型）不触发 needsDeepCopy。
 func TestBuildEntry_ReqMeta_HasDefault(t *testing.T) {
 	type reqWithDefault struct {
 		Name string `json:"name" default:"hello"`
@@ -697,6 +725,7 @@ func TestBuildEntry_ReqMeta_HasDefault(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_ReqMeta_NoDefault 验证无 default 字段时 needsDeepCopy 为 false。
 func TestBuildEntry_ReqMeta_NoDefault(t *testing.T) {
 	type reqNoDefault struct {
 		Name string `json:"name"`
@@ -758,6 +787,7 @@ func TestBuildEntry_ReqMeta_ImplementsValidator(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_ReqMeta_PointerReq 验证指针 Req 的字段元数据、nonzero 标记与字段名正确解析。
 func TestBuildEntry_ReqMeta_PointerReq(t *testing.T) {
 	type reqWithTag struct {
 		Title string `json:"title" nonzero:"true"`
@@ -804,6 +834,7 @@ func TestBuildOperationMeta_WithMeta(t *testing.T) {
 	}
 }
 
+// TestBuildOperationMeta_NoMeta 验证无 OpenAPIMeta 的 Req 返回零值操作元数据。
 func TestBuildOperationMeta_NoMeta(t *testing.T) {
 	type reqNoMeta struct {
 		Name string `json:"name"`
@@ -816,6 +847,7 @@ func TestBuildOperationMeta_NoMeta(t *testing.T) {
 	}
 }
 
+// TestBuildOperationMeta_TagsTrimSpace 验证 tags 标签按 / 拆分并裁剪各段两端空白。
 func TestBuildOperationMeta_TagsTrimSpace(t *testing.T) {
 	type reqSpaced struct {
 		OpenAPIMeta `tags:" User / Account / Admin " summary:"test"`
@@ -832,6 +864,7 @@ func TestBuildOperationMeta_TagsTrimSpace(t *testing.T) {
 	}
 }
 
+// TestBuildOperationMeta_EmptyTagsField 验证未写 tags 标签时 tags 为空且 summary 仍被读取。
 func TestBuildOperationMeta_EmptyTagsField(t *testing.T) {
 	type reqOnlySummary struct {
 		OpenAPIMeta `summary:"only summary"`
@@ -848,6 +881,7 @@ func TestBuildOperationMeta_EmptyTagsField(t *testing.T) {
 	}
 }
 
+// TestBuildOperationMeta_NonStruct 验证非结构体类型输入返回零值操作元数据且不 panic。
 func TestBuildOperationMeta_NonStruct(t *testing.T) {
 	meta := buildOperationMeta(reflect.TypeOf(0))
 	if len(meta.tags) != 0 || meta.summary != "" {
@@ -902,6 +936,7 @@ func TestBuildEntry_NeedsDeepCopy_SliceDefault(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_DefaultReq_Template 验证 defaultReq 模板预填充字符串与整型默认值。
 func TestBuildEntry_DefaultReq_Template(t *testing.T) {
 	type reqDefaults struct {
 		Name string `json:"name" default:"world"`
@@ -931,6 +966,7 @@ func TestBuildEntry_DefaultReq_Template(t *testing.T) {
 	}
 }
 
+// TestBuildEntry_OpMeta_Computed 验证 buildEntry 从 Req 的 OpenAPIMeta 标签计算 tags/summary/description。
 func TestBuildEntry_OpMeta_Computed(t *testing.T) {
 	type reqOp struct {
 		OpenAPIMeta `tags:"Order/Payment" summary:"支付订单" description:"发起支付"`

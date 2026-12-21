@@ -255,6 +255,8 @@ func openFaultDAO(t *testing.T) *DBDao {
 	return dao
 }
 
+// TestFaultInjection_QueryExecPrepareBegin 验证故障注入下查询/执行/事务各阶段的失败路径：
+// prepare/query/exec 返回注入错误；begin 失败包装 ErrTxBegin 且事务回调不执行；commit/rollback 失败返回对应包装错误。
 func TestFaultInjection_QueryExecPrepareBegin(t *testing.T) {
 	ctx := context.Background()
 
@@ -406,6 +408,8 @@ func TestFaultInjection_CommitFailureRollsBack(t *testing.T) {
 	})
 }
 
+// TestFaultInjection_RowsNext 验证 Rows.Next 注入故障后 Cursor/CursorBy 返回注入错误并释放连接，
+// 以及 ScanStructClose 扫描全量行时上报注入错误。
 func TestFaultInjection_RowsNext(t *testing.T) {
 	ctx := context.Background()
 
@@ -467,6 +471,7 @@ func TestFaultInjection_RowsNext(t *testing.T) {
 	})
 }
 
+// TestFaultInjection_ScanConversion 验证 ScanStructClose 扫描转换失败时返回 ErrScanConvert。
 func TestFaultInjection_ScanConversion(t *testing.T) {
 	dao := openFaultDAO(t)
 	testFaultConfig.configure(func(c *faultConfig) { c.failScan = true })

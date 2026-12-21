@@ -32,6 +32,8 @@ func TestTrieRequiredParamMatch(t *testing.T) {
 	}
 }
 
+// TestTrieStaticPreferredOverParam 验证基数树静态段优先于参数段匹配，无静态命中时回退参数分支；
+// 并验证引擎层请求 /user/list 命中静态路由。
 func TestTrieStaticPreferredOverParam(t *testing.T) {
 	router := NewRouter()
 	router.GET("/user/list", hello)
@@ -58,6 +60,7 @@ func TestTrieStaticPreferredOverParam(t *testing.T) {
 	}
 }
 
+// TestTrieBacktrackToParamBranch 验证静态分支匹配失败后回溯到参数分支并捕获参数。
 func TestTrieBacktrackToParamBranch(t *testing.T) {
 	router := NewRouter()
 	router.GET("/a/{x}/b", paramEcho)
@@ -70,6 +73,8 @@ func TestTrieBacktrackToParamBranch(t *testing.T) {
 	}
 }
 
+// TestTrieParamConflictPanics 验证同一路径重复注册与同位置参数名不一致在注册时 panic，
+// 并携带冲突路由与参数名信息。
 func TestTrieParamConflictPanics(t *testing.T) {
 	// 同一路径重复注册
 	expectPanicContains(t, []string{"route conflict", "GET", "/posts/{post_id}"}, func() {
