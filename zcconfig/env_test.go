@@ -1,7 +1,6 @@
 package zcconfig
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +12,8 @@ import (
 	"time"
 )
 
+// TestLoadEnv_BasicTypes 验证基本 .env 装载与 Env 读取：双引号字符串、整数/布尔/浮点转换、
+// export 前缀、空值、无引号含空格值与不存在 key 返回默认值。
 func TestLoadEnv_BasicTypes(t *testing.T) {
 	resetForTest(t)
 	content := `
@@ -68,11 +69,10 @@ NO_QUOTE=hello world
 	}
 }
 
-// 超长单行（70KB，超过 bufio.Scanner 默认 64KB 上限）应能正常加载，
-// 调大后的缓冲区（上限 1MB）避免 bufio.ErrTooLong 导致整体加载失败。
+// 超长单行（2MB，远超旧实现的 1MB 上限）应能正常加载：改造后取消单行长度限制。
 func TestLoadEnv_LongLine(t *testing.T) {
 	resetForTest(t)
-	longVal := strings.Repeat("a", 70*1024)
+	longVal := strings.Repeat("a", 2*1024*1024)
 	loadTestEnv(t, "LONG_KEY="+longVal+"\n")
 
 	if v := Env("LONG_KEY", "fallback"); v != longVal {
@@ -80,34 +80,26 @@ func TestLoadEnv_LongLine(t *testing.T) {
 	}
 }
 
-// export 前缀识别：大小写不敏感，兼容多个空格/Tab；无空白分隔的 "exportKEY=v" 不受影响。
+// export 前缀识别：只识别小写 export，兼容多个空格/Tab；
+// 无空白分隔的 exportKEY/export_FOO/export.FOO 与连续 export 前缀均按普通 key 处理。
 func TestLoadEnv_ExportPrefixVariants(t *testing.T) {
 	resetForTest(t)
-	content := "EXPORT KEY=v1\nexport  KEY2=v2\nexport\tKEY3=v3\nExPoRt   KEY4=v4\nexportKEY=v5\n"
+	content := "export KEY=v1\nexport  KEY2=v2\nexport\tKEY3=v3\nexportKEY=v5\nexport_FOO=v6\nexport.FOO=v7\nexport exportFoo=v8\n"
 	loadTestEnv(t, content)
 
-	// 大小写不敏感
-	if v := Env("KEY", "fallback"); v != "v1" {
-		t.Errorf("EXPORT KEY=v 期望 'v1'，实际 %q", v)
+	want := map[string]string{
+		"KEY":        "v1",
+		"KEY2":       "v2",
+		"KEY3":       "v3",
+		"exportKEY":  "v5",
+		"export_FOO": "v6",
+		"export.FOO": "v7",
+		"exportFoo":  "v8",
 	}
-	// 多个空格
-	if v := Env("KEY2", "fallback"); v != "v2" {
-		t.Errorf("export  KEY2=v 期望 'v2'，实际 %q", v)
-	}
-	// Tab 分隔
-	if v := Env("KEY3", "fallback"); v != "v3" {
-		t.Errorf("export\\tKEY3=v 期望 'v3'，实际 %q", v)
-	}
-	// 混合大小写 + 多空格
-	if v := Env("KEY4", "fallback"); v != "v4" {
-		t.Errorf("ExPoRt   KEY4=v 期望 'v4'，实际 %q", v)
-	}
-	// 无空白分隔：exportKEY 是普通 key，不触发前缀剥离
-	if v := Env("exportKEY", "fallback"); v != "v5" {
-		t.Errorf("exportKEY=v 期望 'v5'，实际 %q", v)
-	}
+	assertEnvAll(t, want)
 }
 
+// TestLoadEnv_MergeMultipleFiles 验证多次 LoadEnv 合并：各自新增 key 保留，同名 key 由后加载文件覆盖。
 func TestLoadEnv_MergeMultipleFiles(t *testing.T) {
 	resetForTest(t)
 
@@ -126,6 +118,8 @@ func TestLoadEnv_MergeMultipleFiles(t *testing.T) {
 	}
 }
 
+// TestEnv_TypeConversion 验证 .env 文本经 Env 读取为 int / int64 / float64 / bool；
+// 类型不符时 panic *TypeMismatchError。
 func TestEnv_TypeConversion(t *testing.T) {
 	resetForTest(t)
 	content := `
@@ -282,7 +276,7 @@ func TestConcurrent_LoadEnvAndEnv(t *testing.T) {
 	}
 }
 
-// ZCC-03/04：加载不存在的文件应返回错误，且错误信息包含文件路径
+// TestLoadEnv_FileNotFound 验证加载不存在的文件返回错误，且错误信息包含文件路径。
 func TestLoadEnv_FileNotFound(t *testing.T) {
 	resetForTest(t)
 	path := filepath.Join(t.TempDir(), "not_exist.env")
@@ -295,62 +289,102 @@ func TestLoadEnv_FileNotFound(t *testing.T) {
 	}
 }
 
-// TestLoadEnv_LineTooLong 验证单行超过 1MB 上限时返回 bufio.ErrTooLong，且错误信息包含文件路径
-func TestLoadEnv_LineTooLong(t *testing.T) {
+// TestLoadEnv_ReadDirectoryError 验证路径指向目录（读取失败）时返回错误，错误信息包含文件路径。
+func TestLoadEnv_ReadDirectoryError(t *testing.T) {
 	resetForTest(t)
-	longVal := strings.Repeat("a", 1024*1024+1)
-	path := writeTestFile(t, "LONG_KEY="+longVal+"\n")
-	err := LoadEnv(path)
+	dir := t.TempDir()
+	err := LoadEnv(dir)
 	if err == nil {
-		t.Fatalf("单行超过 1MB 期望返回错误")
+		t.Fatalf("加载目录路径期望返回错误")
 	}
-	if !errors.Is(err, bufio.ErrTooLong) {
-		t.Errorf("期望 errors.Is(err, bufio.ErrTooLong)，实际 %v", err)
+	if !strings.Contains(err.Error(), dir) {
+		t.Errorf("错误信息期望包含文件路径 %q，实际 %q", dir, err.Error())
 	}
-	if !strings.Contains(err.Error(), path) {
-		t.Errorf("错误信息期望包含文件路径 %q，实际 %q", path, err.Error())
+	if !strings.Contains(err.Error(), "打开 .env 文件失败") {
+		t.Errorf("错误信息期望包含打开失败前缀，实际 %q", err.Error())
 	}
 }
 
-// TestLoadEnv_LineLimitBoundary 锁死扫描上限的确切边界：
-// 单行内容为 1MB-1 字节时可加载；达到 1MB 即返回 bufio.ErrTooLong，
-// 且文件末尾是否有换行符不影响该边界（bufio.Scanner 的上限是 token 长度，不是“行+换行符”）。
-func TestLoadEnv_LineLimitBoundary(t *testing.T) {
-	const mb = 1024 * 1024
-
-	t.Run("below_limit_with_newline", func(t *testing.T) {
-		resetForTest(t)
-		value := strings.Repeat("a", mb-3) // 行内容 = "K=" + value = 1MB-1 字节
-		loadTestEnv(t, "K="+value+"\n")
-		if got := len(Env("K", "")); got != len(value) {
-			t.Errorf("期望读到 %d 字节，实际 %d", len(value), got)
-		}
-	})
-
-	for _, trailingNewline := range []bool{true, false} {
-		name := "at_limit_with_newline"
-		if !trailingNewline {
-			name = "at_limit_without_newline"
-		}
-		t.Run(name, func(t *testing.T) {
+// TestLoadEnv_InvalidInputs 验证非法配置 fail-fast：返回错误、错误含文件路径与解析原因，
+// 且不污染已有 envData（旧值不变、新 key 不泄漏）。
+func TestLoadEnv_InvalidInputs(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		content    string
+		wantSubstr string
+	}{
+		{"no_delimiter_eof", "INVALID LINE", "key 不能为空"},
+		{"no_delimiter_with_newline", "INVALID LINE\n", "unexpected character"},
+		{"empty_key", "=empty_key\n", "key 不能为空"},
+		{"hyphen_key", "BAD-KEY=value\n", `unexpected character "-"`},
+		{"export_only_space_eof", "export ", "zero length string"},
+		{"space_key", "BAD KEY=value\n", `key "BAD KEY" 含非法字符 ' '`},
+		{"uppercase_export", "EXPORT KEY=value\n", `key "EXPORT KEY" 含非法字符 ' '`},
+		{"unterminated_quote", "KEY=\"unterminated\n", "unterminated quoted value"},
+		{"trailing_junk", "KEY=\"value\" junk\n", "unexpected character"},
+		{"trailing_junk_eof", "KEY=\"value\" junk", "key 不能为空"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			resetForTest(t)
-			content := "K=" + strings.Repeat("a", mb-2) // 行内容恰好 1MB
-			if trailingNewline {
-				content += "\n"
+			seedPath := writeTestFile(t, "OLD_KEY=old\n")
+			if err := LoadEnv(seedPath); err != nil {
+				t.Fatalf("加载基线文件失败: %v", err)
 			}
-			err := LoadEnv(writeTestFile(t, content))
+
+			badPath := writeTestFile(t, tt.content)
+			err := LoadEnv(badPath)
 			if err == nil {
-				t.Fatalf("单行达到 1MB 期望返回错误")
+				t.Fatalf("非法输入 %q 期望返回错误，实际为 nil", tt.content)
 			}
-			if !errors.Is(err, bufio.ErrTooLong) {
-				t.Errorf("期望 errors.Is(err, bufio.ErrTooLong)，实际 %v", err)
+			if !strings.Contains(err.Error(), badPath) {
+				t.Errorf("错误信息期望包含文件路径 %q，实际 %q", badPath, err.Error())
+			}
+			if !strings.Contains(err.Error(), "解析 .env 文件失败") {
+				t.Errorf("错误信息期望包含解析失败前缀，实际 %q", err.Error())
+			}
+			if !strings.Contains(err.Error(), tt.wantSubstr) {
+				t.Errorf("错误信息期望包含 %q，实际 %q", tt.wantSubstr, err.Error())
+			}
+			assertEnvAll(t, map[string]string{"OLD_KEY": "old"})
+		})
+	}
+}
+
+// TestLoadEnv_ErrorDoesNotLeakSensitiveValue 验证解析错误经过脱敏，不携带原始行或 value 片段，
+// 避免密码、令牌等敏感配置写入日志；同时确认失败不会把解析中的半份数据写入 envData。
+func TestLoadEnv_ErrorDoesNotLeakSensitiveValue(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		secret  string
+	}{
+		{"unterminated_double_quote", "PASSWORD=\"s3cr3t-token\n", "s3cr3t-token"},
+		{"unterminated_single_quote", "PASSWORD='s3cr3t-token\n", "s3cr3t-token"},
+		{"bad_key_character", "BAD-KEY=s3cr3t-token\n", "s3cr3t-token"},
+		{"trailing_junk", "PASSWORD=\"value\" junk-secret\n", "junk-secret"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			badPath := writeTestFile(t, tt.content)
+			err := LoadEnv(badPath)
+			if err == nil {
+				t.Fatalf("非法输入期望返回错误")
+			}
+			if !strings.Contains(err.Error(), badPath) {
+				t.Errorf("错误信息期望包含文件路径 %q，实际 %q", badPath, err.Error())
+			}
+			if strings.Contains(err.Error(), tt.secret) {
+				t.Errorf("错误信息泄漏了敏感片段 %q：%q", tt.secret, err.Error())
+			}
+			if got := EnvAll(); len(got) != 0 {
+				t.Errorf("加载失败后 envData 期望为空，实际 %v", got)
 			}
 		})
 	}
 }
 
-// ZCC-04：加载失败不污染已有数据：失败文件在超限行前包含会覆盖旧 key 和新增 key 的有效行，
-// 失败后旧值不得改变、新 key 与超限行 key 均不得泄漏，锁死整文件解析成功后才合并的原子性。
+// 加载失败不污染已有数据：失败文件在非法行前包含会覆盖旧 key 和新增 key 的有效行，
+// 失败后旧值不得改变、新 key 不得泄漏，锁死整文件解析成功后才合并的原子性。
 func TestLoadEnv_FailureDoesNotPollute(t *testing.T) {
 	resetForTest(t)
 	goodPath := writeTestFile(t, "GOOD_KEY=good_value\nOLD_KEY=old\n")
@@ -358,17 +392,16 @@ func TestLoadEnv_FailureDoesNotPollute(t *testing.T) {
 		t.Fatalf("LoadEnv 合法文件失败: %v", err)
 	}
 
-	longVal := strings.Repeat("a", 1024*1024+1)
-	badPath := writeTestFile(t, "OLD_KEY=changed\nNEW_BEFORE_ERROR=must_not_leak\nBAD_KEY="+longVal+"\n")
+	badPath := writeTestFile(t, "OLD_KEY=changed\nNEW_BEFORE_ERROR=must_not_leak\nBAD-KEY=value\n")
 	err := LoadEnv(badPath)
 	if err == nil {
-		t.Fatalf("LoadEnv 超限行文件期望返回错误")
-	}
-	if !errors.Is(err, bufio.ErrTooLong) {
-		t.Errorf("期望 errors.Is(err, bufio.ErrTooLong)，实际 %v", err)
+		t.Fatalf("LoadEnv 含非法 key 的文件期望返回错误")
 	}
 	if !strings.Contains(err.Error(), badPath) {
 		t.Errorf("错误信息期望包含文件路径 %q，实际 %q", badPath, err.Error())
+	}
+	if !strings.Contains(err.Error(), `unexpected character "-"`) {
+		t.Errorf("错误信息期望包含非法字符描述，实际 %q", err.Error())
 	}
 
 	if v := Env("GOOD_KEY", "fallback"); v != "good_value" {
@@ -378,46 +411,357 @@ func TestLoadEnv_FailureDoesNotPollute(t *testing.T) {
 		t.Errorf("加载失败后期望旧值保持 'old'，实际 %q", v)
 	}
 	if v := Env("NEW_BEFORE_ERROR", "fallback"); v != "fallback" {
-		t.Errorf("加载失败后期望超限前的有效新 key 不泄漏，实际 %q", v)
+		t.Errorf("加载失败后期望非法行前的有效新 key 不泄漏，实际 %q", v)
 	}
-	if v := Env("BAD_KEY", "fallback"); v != "fallback" {
-		t.Errorf("加载失败后期望 BAD_KEY 回退默认值，实际 %q", v)
+	if got := EnvAll(); len(got) != 2 {
+		t.Errorf("加载失败后 envData 期望保持 2 个 key，实际 %d：%v", len(got), got)
 	}
 }
 
-// ZCC-06：无 "=" 的行与空 key 行被静默跳过，且不影响其他行解析
-func TestLoadEnv_SkipsInvalidLines(t *testing.T) {
+// TestLoadEnv_BasicAssignment 覆盖基本赋值、空白裁剪、空值、多等号、无末尾换行与重复 key（最后生效）。
+func TestLoadEnv_BasicAssignment(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		want    map[string]string
+	}{
+		{"basic", "KEY=value\n", map[string]string{"KEY": "value"}},
+		{"spaces_around_equals", "KEY = value\n", map[string]string{"KEY": "value"}},
+		{"leading_indent", "  KEY=value\n", map[string]string{"KEY": "value"}},
+		{"trailing_key_spaces", "KEY   =value\n", map[string]string{"KEY": "value"}},
+		{"trailing_value_spaces", "KEY=value   \n", map[string]string{"KEY": "value"}},
+		{"internal_spaces", "KEY=value with spaces\n", map[string]string{"KEY": "value with spaces"}},
+		{"empty_value", "KEY=\n", map[string]string{"KEY": ""}},
+		{"empty_value_eof", "KEY=", map[string]string{"KEY": ""}},
+		{"single_quoted_empty", "KEY=''\n", map[string]string{"KEY": ""}},
+		{"double_quoted_empty", "KEY=\"\"\n", map[string]string{"KEY": ""}},
+		{"value_contains_equals", "KEY=a=b=c\n", map[string]string{"KEY": "a=b=c"}},
+		{"no_trailing_newline", "KEY=value", map[string]string{"KEY": "value"}},
+		{"duplicate_key_last_wins", "KEY=first\nKEY=second\n", map[string]string{"KEY": "second"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			loadTestEnv(t, tt.content)
+			assertEnvAll(t, tt.want)
+		})
+	}
+}
+
+// TestLoadEnv_Comments 覆盖整行注释、行尾注释与 # 作为字面量的边界（# 前需有空白才算注释）。
+func TestLoadEnv_Comments(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		want    map[string]string
+	}{
+		{"full_line_comment", "# comment\nKEY=value\n", map[string]string{"KEY": "value"}},
+		{"indented_comment", "  # comment\nKEY=value\n", map[string]string{"KEY": "value"}},
+		{"trailing_comment", "KEY=value # comment\n", map[string]string{"KEY": "value"}},
+		{"hash_without_space_is_literal", "KEY=value#literal\n", map[string]string{"KEY": "value#literal"}},
+		{"leading_hash_is_literal", "KEY=#literal\n", map[string]string{"KEY": "#literal"}},
+		{"double_quoted_hash", "KEY=\"value#literal\"\n", map[string]string{"KEY": "value#literal"}},
+		{"single_quoted_hash", "KEY='value#literal'\n", map[string]string{"KEY": "value#literal"}},
+		{"double_quoted_then_comment", "KEY=\"value#literal\" # comment\n", map[string]string{"KEY": "value#literal"}},
+		{"single_quoted_then_comment", "KEY='value#literal' # comment\n", map[string]string{"KEY": "value#literal"}},
+		{"comment_only_eof", "# trailing comment without newline", map[string]string{}},
+		{"quoted_comment_without_space", "KEY=\"value\"#comment\n", map[string]string{"KEY": "value"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			loadTestEnv(t, tt.content)
+			assertEnvAll(t, tt.want)
+		})
+	}
+}
+
+// TestLoadEnv_QuotesAndMultiline 覆盖单/双引号、引号嵌套、未加引号值中的引号与跨行引号值。
+func TestLoadEnv_QuotesAndMultiline(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		want    map[string]string
+	}{
+		{"double_quoted", "KEY=\"value\"\n", map[string]string{"KEY": "value"}},
+		{"single_quoted", "KEY='value'\n", map[string]string{"KEY": "value"}},
+		{"double_quotes_around_single", "KEY=\"'value'\"\n", map[string]string{"KEY": "'value'"}},
+		{"single_quotes_around_double", "KEY='\"value\"'\n", map[string]string{"KEY": `"value"`}},
+		{"unquoted_with_quotes", "KEY=abc\"def\"\n", map[string]string{"KEY": "abc\"def\""}},
+		{"single_quoted_multiline", "KEY='line1\nline2'\n", map[string]string{"KEY": "line1\nline2"}},
+		{"double_quoted_multiline", "KEY=\"line1\nline2\"\n", map[string]string{"KEY": "line1\nline2"}},
+		{"double_quoted_escape_newline", "KEY=\"line1\\nline2\"\n", map[string]string{"KEY": "line1\nline2"}},
+		{"quoted_trailing_comment", "KEY=\"value\" # comment\n", map[string]string{"KEY": "value"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			loadTestEnv(t, tt.content)
+			assertEnvAll(t, tt.want)
+		})
+	}
+}
+
+// TestLoadEnv_DoubleQuoteEscapes 覆盖双引号转义规则；单引号不做转义，未知转义去掉反斜杠。
+func TestLoadEnv_DoubleQuoteEscapes(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		want    map[string]string
+	}{
+		{"newline", "KEY=\"a\\nb\"\n", map[string]string{"KEY": "a\nb"}},
+		{"carriage_return", "KEY=\"a\\rb\"\n", map[string]string{"KEY": "a\rb"}},
+		{"backslash", "KEY=\"a\\\\b\"\n", map[string]string{"KEY": "a\\b"}},
+		{"double_quote", "KEY=\"a\\\"b\"\n", map[string]string{"KEY": "a\"b"}},
+		{"dollar", "KEY=\"a\\$b\"\n", map[string]string{"KEY": "a$b"}},
+		{"unknown_escape", "KEY=\"a\\qb\"\n", map[string]string{"KEY": "aqb"}},
+		{"single_quoted_backslash_n", "KEY='a\\nb'\n", map[string]string{"KEY": "a\\nb"}},
+		{"single_quoted_escaped_quote", "KEY='a\\'b'\n", map[string]string{"KEY": "a\\'b"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			loadTestEnv(t, tt.content)
+			assertEnvAll(t, tt.want)
+		})
+	}
+}
+
+// TestLoadEnv_VariableExpansion 覆盖 $VAR/${VAR} 展开、未定义变量、引号与转义对展开的影响，
+// 以及仅识别大写变量名、只使用当前文件已解析 key 的规则。
+func TestLoadEnv_VariableExpansion(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		want    map[string]string
+	}{
+		{"simple_var", "BASE=file\nPATH=$BASE/x\n", map[string]string{"BASE": "file", "PATH": "file/x"}},
+		{"braced_var", "BASE=file\nPATH=${BASE}/x\n", map[string]string{"BASE": "file", "PATH": "file/x"}},
+		{"undefined_var", "PATH=$MISSING/x\n", map[string]string{"PATH": "/x"}},
+		{"double_quoted", "BASE=file\nPATH=\"$BASE/x\"\n", map[string]string{"BASE": "file", "PATH": "file/x"}},
+		{"single_quoted_literal", "BASE=file\nPATH='$BASE/x'\n", map[string]string{"BASE": "file", "PATH": "$BASE/x"}},
+		{"escaped_dollar_unquoted", "PATH=\\$BASE/x\n", map[string]string{"PATH": "$BASE/x"}},
+		{"escaped_braces_unquoted", "PATH=\\${BASE}/x\n", map[string]string{"PATH": "${BASE}/x"}},
+		{"lowercase_not_expanded", "base=file\nPATH=$base\n", map[string]string{"base": "file", "PATH": "$base"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			loadTestEnv(t, tt.content)
+			assertEnvAll(t, tt.want)
+		})
+	}
+}
+
+// TestLoadEnv_ExpansionIgnoresOSEnv 验证变量展开来源不含 OS 环境变量：仅能使用当前文件已解析的 key。
+func TestLoadEnv_ExpansionIgnoresOSEnv(t *testing.T) {
 	resetForTest(t)
-	content := `
-PORT 8080
-=value_without_key
-   =also_skipped
-VALID_KEY=value
-`
-	loadTestEnv(t, content)
+	t.Setenv("ZCCONFIG_EXPAND_OS_ONLY", "from_os")
+	loadTestEnv(t, "DERIVED=$ZCCONFIG_EXPAND_OS_ONLY/x\n")
 
-	if v := Env("VALID_KEY", "fallback"); v != "value" {
-		t.Errorf("期望 'value'，实际 %q", v)
-	}
-	// 仅剩 VALID_KEY 一个 key：无 = 行与空 key 行均未入库
-	if all := EnvAll(); len(all) != 1 {
-		t.Errorf("期望仅 1 个 key，实际 %d：%v", len(all), all)
+	if got := Env("DERIVED", "fallback"); got != "/x" {
+		t.Errorf("展开不应读取 OS 环境变量：期望 \"/x\"，实际 %q", got)
 	}
 }
 
-// ZCC-07：首行 UTF-8 BOM 被剥离，首行 key 可正常读取
+// TestLoadEnv_KeySyntaxAndDelimiters 覆盖合法 key 字符与 = / : 分隔符；只按首个分隔符切分。
+func TestLoadEnv_KeySyntaxAndDelimiters(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		want    map[string]string
+	}{
+		{"letters_digits_underscore", "KEY_1=value\n", map[string]string{"KEY_1": "value"}},
+		{"unicode_letters", "配置=value\n", map[string]string{"配置": "value"}},
+		{"dot_key", "FOO.BAR=value\n", map[string]string{"FOO.BAR": "value"}},
+		{"export_equals_plain_key", "export=value\n", map[string]string{"export": "value"}},
+		{"colon_separator", "KEY: value\n", map[string]string{"KEY": "value"}},
+		{"colon_without_space", "KEY:value\n", map[string]string{"KEY": "value"}},
+		{"colon_value_with_equals", "KEY: a=b\n", map[string]string{"KEY": "a=b"}},
+		{"numeric_key", "123=value\n", map[string]string{"123": "value"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			loadTestEnv(t, tt.content)
+			assertEnvAll(t, tt.want)
+		})
+	}
+}
+
+// TestLoadEnv_LineEndings 覆盖 LF、CRLF、单独 CR 与文件末尾无换行。
+func TestLoadEnv_LineEndings(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		want    map[string]string
+	}{
+		{"lf", "A=1\nB=2\n", map[string]string{"A": "1", "B": "2"}},
+		{"crlf", "A=1\r\nB=2\r\n", map[string]string{"A": "1", "B": "2"}},
+		{"cr_only", "A=1\rB=2\r", map[string]string{"A": "1", "B": "2"}},
+		{"no_trailing_newline", "A=1\nB=2", map[string]string{"A": "1", "B": "2"}},
+		{"blank_only", "\n  \t \n", map[string]string{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			loadTestEnv(t, tt.content)
+			assertEnvAll(t, tt.want)
+		})
+	}
+}
+
+// TestLoadEnv_ValidCorpus 用完整有效语料校验解析结果与显式期望 map 完全一致，
+// 确认 EnvAll 返回解析后文本而非原始字节，且不写入进程环境变量。
+func TestLoadEnv_ValidCorpus(t *testing.T) {
+	resetForTest(t)
+	const corpus = "# basic\n" +
+		"APP_NAME=demo\n" +
+		"APP_PORT = 8080\n" +
+		"EMPTY=\n" +
+		"QUOTED_EMPTY=\"\"\n" +
+		"\n" +
+		"# comments\n" +
+		"HASH=value#literal\n" +
+		"COMMENTED=value # comment\n" +
+		"QUOTED_HASH=\"value#literal\" # comment\n" +
+		"\n" +
+		"# quotes and escapes\n" +
+		"SINGLE='line1\nline2'\n" +
+		"DOUBLE=\"line1\\nline2\"\n" +
+		"ESCAPED=\"a\\\"b\\\\c\"\n" +
+		"\n" +
+		"# expansion\n" +
+		"BASE=file\n" +
+		"DERIVED=${BASE}/child\n" +
+		"LITERAL='$BASE'\n" +
+		"ESCAPED_DOLLAR=\\$BASE\n" +
+		"\n" +
+		"# yaml-ish\n" +
+		"COLON: value\n" +
+		"COLON_EQUALS: a=b\n" +
+		"\n" +
+		"# extra compatibility\n" +
+		"export EXPORTED_KEY=exported\n" +
+		"ESCAPED_BRACES=\\${BASE}/y\n" +
+		"UNKNOWN_ESCAPE=\"a\\qb\"\n" +
+		"SINGLE_BACKSLASH='a\\nb'\n" +
+		"SINGLE_ESCAPED_QUOTE='a\\'b'\n" +
+		"LEADING_HASH=#literal\n" +
+		"MULTILINE_DOUBLE=\"line1\nline2\"\n"
+
+	want := map[string]string{
+		"APP_NAME":             "demo",
+		"APP_PORT":             "8080",
+		"EMPTY":                "",
+		"QUOTED_EMPTY":         "",
+		"HASH":                 "value#literal",
+		"COMMENTED":            "value",
+		"QUOTED_HASH":          "value#literal",
+		"SINGLE":               "line1\nline2",
+		"DOUBLE":               "line1\nline2",
+		"ESCAPED":              "a\"b\\c",
+		"BASE":                 "file",
+		"DERIVED":              "file/child",
+		"LITERAL":              "$BASE",
+		"ESCAPED_DOLLAR":       "$BASE",
+		"COLON":                "value",
+		"COLON_EQUALS":         "a=b",
+		"EXPORTED_KEY":         "exported",
+		"ESCAPED_BRACES":       "${BASE}/y",
+		"UNKNOWN_ESCAPE":       "aqb",
+		"SINGLE_BACKSLASH":     "a\\nb",
+		"SINGLE_ESCAPED_QUOTE": "a\\'b",
+		"LEADING_HASH":         "#literal",
+		"MULTILINE_DOUBLE":     "line1\nline2",
+	}
+
+	before := make(map[string]struct {
+		val string
+		ok  bool
+	}, len(want))
+	for key := range want {
+		val, ok := os.LookupEnv(key)
+		before[key] = struct {
+			val string
+			ok  bool
+		}{val: val, ok: ok}
+	}
+
+	loadTestEnv(t, corpus)
+	if got := EnvAll(); !reflect.DeepEqual(got, want) {
+		t.Errorf("LoadEnv 解析结果与期望不一致：\n got=%#v\nwant=%#v", got, want)
+	}
+	// EnvAll 返回的是解析后的文本：行尾注释已移除、变量已展开。
+	if got := Env("COMMENTED", "fallback"); got != "value" {
+		t.Errorf("Env(COMMENTED) 期望解析后文本 %q，实际 %q", "value", got)
+	}
+	// LoadEnv 只写内部 envData，不调用 os.Setenv。
+	for key := range want {
+		val, ok := os.LookupEnv(key)
+		if ok != before[key].ok || val != before[key].val {
+			t.Errorf("LoadEnv 改动了进程环境变量 %q：之前 (%q,%v)，之后 (%q,%v)", key, before[key].val, before[key].ok, val, ok)
+		}
+	}
+}
+
+// TestLoadEnv_MigrationRisks 锁死迁移风险语义：未加引号 $VAR 展开、单引号与 \$ 保留字面量、
+// 双引号 \n 变真实换行、单引号 \n 保持字面量、行尾注释移除、value#literal 保留 #。
+func TestLoadEnv_MigrationRisks(t *testing.T) {
+	resetForTest(t)
+	loadTestEnv(t, "BASE=file\n"+
+		"UNQUOTED=$BASE\n"+
+		"SINGLE='$BASE'\n"+
+		"ESCAPED=\\$BASE\n"+
+		"DOUBLE=\"a\\nb\"\n"+
+		"SINGLE_NEWLINE='a\\nb'\n"+
+		"COMMENTED=value # comment\n"+
+		"HASH=value#literal\n")
+
+	assertEnvAll(t, map[string]string{
+		"BASE":           "file",
+		"UNQUOTED":       "file",
+		"SINGLE":         "$BASE",
+		"ESCAPED":        "$BASE",
+		"DOUBLE":         "a\nb",
+		"SINGLE_NEWLINE": "a\\nb",
+		"COMMENTED":      "value",
+		"HASH":           "value#literal",
+	})
+}
+
+// TestEnv_DotEnvOverridesOSEnv 验证查找优先级不变：同一 key 在 .env 与 OS 中都存在时，
+// .env 内部存储优先（包括空值 KEY=，不会回退到 OS 环境变量）。
+func TestEnv_DotEnvOverridesOSEnv(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		fileVal string
+		want    string
+	}{
+		{"non_empty_value", "from_file", "from_file"},
+		{"empty_value", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetForTest(t)
+			const key = "ZCCONFIG_ENV_PRIORITY"
+			t.Setenv(key, "from_os")
+			loadTestEnv(t, key+"="+tt.fileVal+"\n")
+
+			if got := Env(key, "fallback"); got != tt.want {
+				t.Errorf("Env 优先级期望 .env 值 %q，实际 %q", tt.want, got)
+			}
+		})
+	}
+}
+
+// TestLoadEnv_Utf8Bom 验证首行 UTF-8 BOM 被剥离后 key 可正常读取，覆盖带换行与单行无换行文件。
 func TestLoadEnv_Utf8Bom(t *testing.T) {
-	resetForTest(t)
-	loadTestEnv(t, "\ufeffAPP_NAME=bom_app\nOTHER_KEY=v\n")
+	t.Run("with_newline", func(t *testing.T) {
+		resetForTest(t)
+		loadTestEnv(t, "\ufeffAPP_NAME=bom_app\nOTHER_KEY=v\n")
 
-	// BOM 剥离后首行 key 不带 \ufeff 前缀
-	if v := Env("APP_NAME", "default"); v != "bom_app" {
-		t.Errorf("期望 'bom_app'，实际 %q", v)
-	}
-	// 后续行不受影响
-	if v := Env("OTHER_KEY", "default"); v != "v" {
-		t.Errorf("期望 'v'，实际 %q", v)
-	}
+		assertEnvAll(t, map[string]string{"APP_NAME": "bom_app", "OTHER_KEY": "v"})
+	})
+
+	t.Run("single_line_without_newline", func(t *testing.T) {
+		resetForTest(t)
+		loadTestEnv(t, "\ufeffAPP_NAME=bom_app")
+
+		assertEnvAll(t, map[string]string{"APP_NAME": "bom_app"})
+	})
 }
 
 // TestLoadEnv_BOMIndentedFirstLine 验证 BOM 后缩进的 export、含等号注释、普通键与空行，并保留 BOM 前空白的兼容性。
@@ -441,7 +785,7 @@ func TestLoadEnv_BOMIndentedFirstLine(t *testing.T) {
 				first string
 				want  map[string]string
 			}{
-				{"export", "ExPoRt \tFIRST=ok", map[string]string{"FIRST": "ok", "SECOND": "kept"}},
+				{"export", "export \tFIRST=ok", map[string]string{"FIRST": "ok", "SECOND": "kept"}},
 				{"comment", "# COMMENT=must_not_load", map[string]string{"SECOND": "kept"}},
 				{"key", "FIRST=ok", map[string]string{"FIRST": "ok", "SECOND": "kept"}},
 				{"blank", "", map[string]string{"SECOND": "kept"}},

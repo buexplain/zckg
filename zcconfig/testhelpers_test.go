@@ -40,6 +40,14 @@ func loadTestEnv(t *testing.T, content string) string {
 	return path
 }
 
+// assertEnvAll 断言 EnvAll 返回的完整键值集合与 want 完全一致（含空值 key）。
+func assertEnvAll(t *testing.T, want map[string]string) {
+	t.Helper()
+	if got := EnvAll(); !reflect.DeepEqual(got, want) {
+		t.Errorf("EnvAll 完整键值集合不一致：期望 %#v，实际 %#v", want, got)
+	}
+}
+
 // assertTypeMismatchPanic 断言 fn panic 出 *TypeMismatchError，且 Key / Expected / Actual
 // 与错误消息三要素（key、期望类型、实际类型）均符合预期。
 func assertTypeMismatchPanic(t *testing.T, key string, expected, actual reflect.Type, fn func()) {

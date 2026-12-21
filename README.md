@@ -200,14 +200,14 @@ go test ./...
 
 | 模块       | 覆盖率   |
 |----------|-------|
-| zcconfig | 99.5% |
+| zcconfig | 99.7% |
 | zcdb     | 99.0% |
 | zchttp   | 99.4% |
 | zcmodel  | 99.1% |
 | zcquit   | 98.4% |
 | zclock   | 100.0% |
 
-> 语句覆盖率：zclock 与 zchttp 为 2026-12-16 实测，其余模块为 2026-12-12 实测；运行 `go test ./... -cover` 复现（zcdb 集成测试在数据库可达时计入，zclock 集成测试在 Redis 可达时计入）。zcconfig 未覆盖语句仅剩 `config.go` 中 1 条不可达的 `return def`（`Config` 循环之后）；数值转换安全子集与 `.env` 原文存储均已由测试锁死。
+> 语句覆盖率：zclock 与 zchttp 为 2026-12-16 实测，zcconfig 为 2026-12-21 实测，其余模块为 2026-12-12 实测；运行 `go test ./... -cover` 复现（zcdb 集成测试在数据库可达时计入，zclock 集成测试在 Redis 可达时计入）。zcconfig 未覆盖语句仅剩 `config.go` 中 1 条不可达的 `return def`（`Config` 循环之后）；数值转换安全子集与 `.env` 解析（dotenv 常用语法、fail-fast、脱敏错误）均已由测试锁死。
 
 本地准备 MySQL / PostgreSQL / Redis 测试环境：
 

@@ -8,7 +8,7 @@
 
 | 模块 | 职责 | 核心文件 |
 |---|---|---|
-| `zcconfig` | 配置加载与读取：`.env` 文件（Env 通道，值按原文文本存储、类型由读取方决定）+ 业务配置树（Config 通道），泛型读取，另提供 `DBConfig` DSN 生成 | `config.go`、`cast.go`、`env.go`、`dbConfig.go` |
+| `zcconfig` | 配置加载与读取：`.env` 文件（Env 通道，值按解析后的文本存储、类型由读取方决定）+ 业务配置树（Config 通道），泛型读取，另提供 `DBConfig` DSN 生成 | `config.go`、`cast.go`、`env.go`、`dbConfig.go` |
 | `zcdb` | 数据库访问：Builder 查询构造器（MySQL / PostgreSQL / SQLite 三方言）、主从连接池、读写分离、事务、Schema 元数据 | `builder_*.go`、`grammar.go`、`{mysql,postgres,sqlite}_grammar.go`、`{mysql,postgres,sqlite}_schema.go`、`pool.go`、`db_dao.go`、`schema_inspector.go` |
 | `zchttp` | HTTP 框架：路由（基数树，静态段 + 参数段 + 通配尾段同树）、反射式参数绑定与校验、中间件、OpenAPI 生成 | `httpEngine.go`、`router.go`、`router_trie.go`、`binding.go`、`validate.go`、`meta.go`、`openapi.go` |
 | `zcmodel` | 数据库模型代码生成：输入表结构，输出 Entity/DO 结构体与互转方法的 Go 源码，支持 AST 增量再生成 | `generate.go`、`build.go`、`columnTypeToGoType.go` |
@@ -156,7 +156,7 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 - **zchttp**：`HttpEngine` 必须通过 `NewEngine()` 构造（自动装配默认回调，`MaxBodyBytes` 与 `MultipartFormMaxMemory` 默认 32 MB），禁止字面量构造；handler 签名固定为 `func(ctx context.Context, req Req) (Res, error)`，注册时校验不通过即 panic。
 - **zcquit**：`Shutdown()` 先于 `Listen()` 调用时，`Listen()` 必须立即返回。
 - **zcmodel**：`ColumnTagName` 为空时不生成对应标签；生成文件落盘前经 go/format 语法自校验 + 临时文件原子写入，非法产物不落盘。`Input.NullableAsPointer` 默认 false（可空列值类型）、`Input.TimeAsValue` 默认 false（时间列恒 `*time.Time`）；`[]byte` 不加指针，显式 `StructFieldInfo.Type` 不受开关影响；`ToDO` 对指针列解引用赋值、nil 时把 DO 字段置 nil（zcdb 单条 Insert/Update 跳过该列；批量 Insert 的列集合是各行非 nil 字段的并集、nil 行写 SQL NULL），不得把 `*T` 直接放进 `any`。既有文件里 Entity/DO 上的用户方法与待生成字段同名时必须报错且原文件不变（go/format 只校验语法）。
-- **zcconfig**：`.env` 装载只做文本处理（去 BOM / `export` 前缀 / 配对引号 / 首尾空白），值按原文 `string` 存储，**不在装载侧推断类型**，`Env[T]` 在读取时解析；`Config` 通道的数值转换只允许**静态无损子集**（同族加宽、无符号→更宽有符号、整型→浮点按尾数位），窄化、有符号↔无符号非加宽、浮点→整数、数值→`time.Duration` 一律 panic，不得静默截断/回绕；数值→bool 仍为 C 风格；`.env` 解析首行需剥离 UTF-8 BOM；key 不存在（含完整路径缺失）返回默认值；key 存在但值为 nil 时，可空目标返回 nil、不可空目标 panic `*TypeMismatchError`；其他无法转换（含 Config 路径中途非 map）同样 panic（携带 key、期望类型、实际类型），不得静默回退为默认值。
+- **zcconfig**：`.env` 装载支持常用 dotenv 语法（BOM / 小写 `export` / `=` 与 `:` 分隔 / 行尾注释 / 单双引号与多行值 / 双引号转义 / `$VAR` 变量展开），非法行、空 key、非法 key 字符 fail-fast 且错误不携带原始行/value，解析后的文本按 `string` 存储，**不在装载侧推断类型**，`Env[T]` 在读取时解析；`Config` 通道的数值转换只允许**静态无损子集**（同族加宽、无符号→更宽有符号、整型→浮点按尾数位），窄化、有符号↔无符号非加宽、浮点→整数、数值→`time.Duration` 一律 panic，不得静默截断/回绕；数值→bool 仍为 C 风格；`.env` 解析首行需剥离 UTF-8 BOM（含 BOM 前有空白）；不写 OS 环境变量、多次加载后加载覆盖；key 不存在（含完整路径缺失）返回默认值；key 存在但值为 nil 时，可空目标返回 nil、不可空目标 panic `*TypeMismatchError`；其他无法转换（含 Config 路径中途非 map）同样 panic（携带 key、期望类型、实际类型），不得静默回退为默认值。
 - **zcdb**：无 WHERE 的 Update/Delete 默认拒绝（需 `Force()`）；`Primary()` 标记的查询强制走主库；三方言的标识符包裹与占位符差异由 Grammar 隔离，勿在 Builder 层写死方言细节。
 - **zcdb（时间文本扫描）**：`ScanStruct`/`ScanStructClose` 的 `loc` 参数是「无时区时间文本」的解释时区（nil 按 UTC），必须与连接 DSN 的 `loc` 一致，否则文本路径与 `parseTime=true` 的驱动路径得到不同时刻；Builder 终端方法由连接池按**主库** DSN 自动推导（MySQL 取 `loc` 参数、其余驱动 UTC），推导结果不对外暴露。
 - **zcdb（ctx 约定）**：连接池建连与路由入口一律接收并透传 ctx——`NewPool(ctx, cfg)`、`AddSlave(ctx, dsn)`、`PickReadDB(ctx)`、`SlaveStrategy.Pick(ctx, slaves)`，内部**禁止** `context.Background()`；`ConnectTimeout` 只是单次 Ping 的上限、与调用方 ctx 取交集，且仅在驱动遵守 `PingContext` 的 ctx 时有效。`PickWriteDB()` 刻意不带 ctx（固定返回主库、不经过策略，无可传播环节）。`Pool.Close()` / `DBDao.Close()` 无 ctx（`sql.DB.Close` 无 ctx 版本），但**网络 I/O 必须在锁外**：`Close` 锁内只摘除 `slaves`、锁外逐个 Close；`Ping` 锁内只快照 `slaves`、锁外逐个 Ping；`AddSlave` 锁内只 append、`sql.Open` + `Ping` 在锁外。回退到锁内 I/O 会让已取消 ctx 的查询卡在读路由上。

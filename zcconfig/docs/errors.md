@@ -12,7 +12,7 @@ zcconfig 把「配置缺失」与「配置错误」严格二分：缺失是正�
 | key 存在、值可转换 | 返回转换结果 | 正常返回 |
 | key 存在、值无法转换为 `T` | **panic** `*TypeMismatchError` | `Env[T]` / `Config[T]` |
 | Config 路径中间层存在但不是 `map[string]any` | **panic** `*TypeMismatchError`，`Expected=map[string]any` | `Config[T]` |
-| `.env` 文件打不开 / 读失败 / 单行超限 | 返回 `error`（消息含文件路径） | `LoadEnv` |
+| `.env` 文件打不开 / 读失败 / 语法错误 / 非法 key | 返回 `error`（消息含文件路径，解析错误不携带原始行/value） | `LoadEnv` |
 
 - `Register` 自身不返回 error、不主动 panic；`fn` 返回 nil 时静默忽略，`fn` 内的 panic 会原样向上传播（zcconfig 不 recover）。
 - panic 策略的目的：配置错误应在进程启动阶段立刻暴露，而不是运行期某次读取才返回错误。
@@ -73,7 +73,7 @@ func example() {
 | `Config[DBConfig]` panic | 注册值是 string/map，不是 `DBConfig` | 注册 `DBConfig{}` 值 |
 | Config 路径中途 panic（期望 `map[string]interface {}`） | 路径中某层是标量，注册结构不对 | 修正注册路径或读取 key |
 | 读不到值却返回了默认值 | key 拼写/点分隔（字面含 `.` 的 key 不可读）/Config 中间层 nil | 核对 key 与注册结构 |
-| `LoadEnv` 返回 error | 文件不存在、目录、单行 ≥1MB（`bufio.ErrTooLong`） | 检查路径/文件；超长行拆行或用外部文件 |
+| `LoadEnv` 返回 error | 文件不存在、目录、语法错误（无分隔符、未闭合引号、引号后非法内容等）、非法 key（空 key、含空白/连字符等） | 检查路径与 `.env` 语法；错误已脱敏，按原因修文件 |
 
 ## 实现路径
 
@@ -82,6 +82,7 @@ func example() {
 | nil → def、未命中 → panic、三字段填充 | `cast.go:castOrPanic` |
 | Config 中间层非 map panic | `config.go:Config` |
 | `LoadEnv` 错误包装（含路径） | `env.go:LoadEnv` |
+| `.env` 语法解析与 key 校验 | `env.go:parseEnv`、`env.go:validateEnvKeys` |
 | 消息格式 | `cast.go:TypeMismatchError.Error` |
 
 ## 代码与测试锚点
@@ -93,6 +94,6 @@ func example() {
 | Config 中间层非 map | `TestConfig_IntermediateNonMapPanics` |
 | Config 类型不符 | `TestConfig_TypeMismatchPanics` |
 | Env 类型不符 | `TestEnv_TypeConversion` |
-| 加载错误含路径、超长行 | `TestLoadEnv_FileNotFound`、`TestLoadEnv_LineTooLong` |
+| 加载错误含路径、非法输入 fail-fast、错误脱敏 | `TestLoadEnv_FileNotFound`、`TestLoadEnv_InvalidInputs`、`TestLoadEnv_ErrorDoesNotLeakSensitiveValue` |
 
 相关章节：[cast.md](cast.md)（在哪一步失败）、[env.md](env.md)、[config.md](config.md)。

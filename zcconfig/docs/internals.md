@@ -34,7 +34,7 @@ sequenceDiagram
 
 ## 装载/注册的原子性
 
-- `LoadEnv`：先 `os.Open`，逐行写入**局部** `map[string]string`；只有 `scanner.Err() == nil` 时才加写锁合并。失败（打不开、读错误、单行超限）不修改 `envData`。
+- `LoadEnv`：先 `os.ReadFile`，剥离首行 BOM 后解析到**局部** `map[string]string` 并校验全部 key；只有解析与校验都成功才加写锁合并。失败（打不开、读错误、语法错误、非法 key）不修改 `envData`。
 - `Register`：先调用 `fn()`（**不持锁**，避免用户代码阻塞读者），拿到 map 后再加写锁做 `ensureMapAt` + `mergeMap`。
 - `mergeMap` 递归合并是原地修改：`configData` 的根 map 与已存在的子 map 引用保持不变（零拷贝约定的基础）。
 
@@ -51,7 +51,7 @@ sequenceDiagram
 配置错误用 panic 而不是 error：
 
 - 配置在启动阶段加载，错误应立即终止启动；返回 error 会迫使每个调用点写错误处理，而绝大多数调用点没有有意义的恢复动作。
-- `LoadEnv` 的 I/O 错误仍返回 error（可恢复/可重试），与类型错误（配置写错，不可恢复）区分。
+- `LoadEnv` 的文件读取、语法与 key 校验错误在装载阶段以 error 返回（启动期调用方应立即中止启动），与读取时的类型错误（配置写错，不可恢复，panic）区分。
 - `TypeMismatchError` 提供 `Key/Expected/Actual`，调用方可在最外层 recover 并打印后重新 panic。
 
 详见 [errors.md](errors.md)。
@@ -72,7 +72,7 @@ sequenceDiagram
 
 | 操作 | 复杂度 / 开销 |
 |---|---|
-| `LoadEnv` | 每行 `TrimSpace` + 首个 `=` 查找 + 可选去引号；无正则、无类型解析 |
+| `LoadEnv` | 一次读取整文件 + 解析状态机（注释/引号/转义/变量展开）+ key 校验；无类型解析 |
 | `Env[T]` | 一次 map 查找 + `cast` 判定；未命中再来一次 `os.LookupEnv` |
 | `Config[T]` | 按段数 d 做 d 次 map 查找 + `cast` |
 | 零拷贝访问 | `ConfigAll`/`EnvAll` 仅取锁后返回引用，无分配 |
@@ -82,6 +82,7 @@ sequenceDiagram
 | 行为 | 实现 |
 |---|---|
 | Env 存储、锁、原子合并 | `env.go:LoadEnv`、`env.go:Env`、`env.go:EnvAll` |
+| `.env` 语法解析与 key 校验 | `env.go:parseEnv`、`env.go:envLocateKeyName`、`env.go:envExtractVarValue`、`env.go:validateEnvKeys` |
 | Config 存储、锁、合并、路径读取 | `config.go:Register`、`config.go:ensureMapAt`、`config.go:mergeMap`、`config.go:Config`、`config.go:ConfigAll` |
 | 转换与 panic | `cast.go:cast`、`cast.go:castOrPanic` |
 | 测试状态重置 | `config.go:reset` |

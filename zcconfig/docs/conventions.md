@@ -4,13 +4,13 @@
 
 ## 不变量（改代码前必须确认）
 
-1. **`.env` 只存原文**：`LoadEnv` 只做文本处理（BOM / `export` / 配对引号 / 首尾空白），值按 `string` 存储；不在装载侧推断类型，`Env[T]` 在读取时解析。
+1. **`.env` 只存解析后文本**：`LoadEnv` 支持常用 dotenv 语法（注释 / 引号 / 多行 / 转义 / 变量展开 / BOM / 小写 `export`），解析并校验后按 `string` 存储；不在装载侧推断类型，`Env[T]` 在读取时解析。
 2. **键缺失与类型不符二分**：只有 key 不存在（含完整路径缺失）才返回默认值；key 存在但值为 nil 时，可空目标返回 nil、不可空目标 panic，类型不符（含中间层非 map）panic `*TypeMismatchError`，不得静默回退。
 3. **数值转换只允许静态无损子集**：同族加宽、无符号→更宽有符号、整型→浮点按尾数位；窄化、有符号→无符号（非加宽）、浮点→整数、数值→`time.Duration` 一律 panic。数值→bool 保持 C 风格。
 4. **零拷贝 + 调用方只读**：`EnvAll` / `ConfigAll` 返回内部 map 引用；写操作会污染全局并与并发读取冲突。
 5. **装载/注册全有或全无**：`LoadEnv` 整文件成功才合并；`Register` 的 `fn` 执行完才合并。
-6. **启动期 fail-fast**：类型错误 panic；`LoadEnv` 的 I/O 错误返回 error。
-7. **首行 BOM 剥离**：`.env` 首行（含 BOM 前有空白的情况）必须兼容。
+6. **启动期 fail-fast**：读取时的类型错误 panic；`LoadEnv` 的文件读取、语法与 key 校验错误返回 error（且不修改已有 `envData`）。
+7. **首行 BOM 剥离**：`.env` 首行首个非空白位置（含 BOM 前有空白的情况）的 BOM 必须兼容。
 8. **点分隔不可转义**：`Config` 的 `.` 是唯一层级分隔符；空路径段按空字符串键查找。
 9. **驱动名大小写敏感**：DSN 格式只匹配 `mysql`/`postgres`/`postgresql`/`pgsql`/`sqlite`/`sqlite3` 小写字面量；未知或大小写不符返回空串。
 
@@ -28,14 +28,14 @@
 
 ## 破坏性变更与迁移
 
-> 状态：以下两项为当前工作区已实施、尚未发版的变更。按仓库 v1.x 约定，破坏性变更可走 MINOR，Release 说明必须置顶「⚠️ 破坏性变更」。
+> 状态：以下三项为当前工作区已实施、尚未发版的变更。按仓库 v1.x 约定，破坏性变更可走 MINOR，Release 说明必须置顶「⚠️ 破坏性变更」。
 
-### 1. `.env` 值改为原文存储（取消装载侧类型推断）
+### 1. `.env` 值改为解析后文本存储（取消装载侧类型推断）
 
 | 旧写法 / 旧行为 | 新行为 | 迁移 |
 |---|---|---|
 | `Env[int]("PORT")` 读 `.env` `8080` | 仍为 `8080`（读取时解析） | 无需改 |
-| `Env[string]("PORT")` 对 `8080` panic | 返回 `"8080"`（原文） | 无需改，或按需读取 |
+| `Env[string]("PORT")` 对 `8080` panic | 返回 `"8080"`（文本） | 无需改，或按需读取 |
 | `Env[time.Duration]("TIMEOUT")` 对 `30` 得 `30ns` | panic（缺单位） | 写 `TIMEOUT=30s` |
 | `Env[int8]("X")` 对 `200` 静默变 `-56` | panic（解析超范围） | 读更宽类型或修正配置 |
 | `Env[int]("PRICE")` 对 `99.99` 静默变 `99` | panic（解析失败） | 读 `float64` 或修正配置 |
@@ -53,6 +53,23 @@
 | 注册 `int(3306)`，读 `time.Duration` → `3.306µs` | panic | 注册 `time.Duration` 或 `"30s"` 文本 |
 | 注册 `int32(42)`，读 `float64` | 仍为 `42`（32 ≤ 53 尾数位） | 无需改 |
 | 注册 `int`，读 `int64` | 仍允许（同族加宽/等宽） | 无需改 |
+
+### 3. `.env` 解析升级为常用 dotenv 语法
+
+`LoadEnv(path string) error` 签名不变，但解析语义变化：行尾注释、双引号转义、多行引号值、`$VAR`/`${VAR}` 展开、`KEY: value` 分隔符、CRLF/单独 CR 均开始生效；非法行、空 key、非法 key 字符不再静默跳过而是返回错误（整个文件不合并）；取消单行 1MB 限制。存储位置（内部 `envData`、不写 OS 环境变量）、`Env[T]` 优先级与多次 `LoadEnv` 后加载覆盖的语义保持不变。
+
+| 旧写法 / 旧行为 | 新行为 | 迁移 |
+|---|---|---|
+| `KEY=value # comment` | `# comment` 被移除，值为 `value` | 通常正是期望行为 |
+| `KEY=value#literal` | `#` 保留，值为 `value#literal` | 无需处理 |
+| `PASSWORD=pa$WORD` | `$WORD` 被展开（未定义时为空串） | 改单引号 `'pa$WORD'` 或 `pa\$WORD` |
+| `KEY="a\nb"` | `\n` 变成真实换行 | 需要字面量时改单引号 |
+| `KEY='a\nb'` | 保持字面量 | 无需处理 |
+| `INVALID LINE`、`=value` | 从静默跳过改为返回错误 | 删除或修正该行 |
+| `BAD KEY=value` | 从接受改为返回错误 | 改成合法 key（仅 Unicode 字母/数字/`_`/`.`） |
+| `EXPORT KEY=value` | key 含空白，校验报错 | 改成小写 `export` 或直接 `KEY=value` |
+| `KEY="unterminated` | 从原样保留改为返回错误 | 补齐引号 |
+| 单行超过 1MB | 从 `bufio.ErrTooLong` 改为可正常加载 | 无需处理 |
 
 ## 版本与发版
 
