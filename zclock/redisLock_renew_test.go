@@ -18,23 +18,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// blockingErrorLogHandler 在记录 ERROR 日志时通知 entered 并阻塞到 release 关闭，
-// 用来确定性地观察“失锁日志写入”与“看门狗退出 close(done)”的先后顺序。
-type blockingErrorLogHandler struct {
-	slog.Handler
-	entered chan struct{}
-	release <-chan struct{}
-	once    sync.Once
-}
-
-func (h *blockingErrorLogHandler) Handle(ctx context.Context, record slog.Record) error {
-	if record.Level >= slog.LevelError {
-		h.once.Do(func() { close(h.entered) })
-		<-h.release
-	}
-	return h.Handler.Handle(ctx, record)
-}
-
 // TestWatchdogRenewal 验证看门狗持续续期：持锁超过 3 个 TTL 后 key 仍归本实例，
 // 释放后 key 被删除。
 func TestWatchdogRenewal(t *testing.T) {

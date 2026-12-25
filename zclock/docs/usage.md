@@ -152,6 +152,7 @@ Release(ctx context.Context) bool
 - 租约到期后由清理定时器自动移除注册表条目，不会因忘记释放或失锁而残留。
 - `PTTL` 返回注册表中该 key 的剩余租约时间；key 不存在或已过期返回 `(0, nil)`，已取消的 ctx 直接返回 ctx 错误。
 - `Release` 已取消的 ctx 同样返回 `false` 并保留 token，换新的 ctx 可重试。
+- `Release` 等待看门狗退出没有超时上限：看门狗退出只包含进程内操作，失锁日志在发出退出信号之后写入，即使 slog handler 阻塞也不会拖住 `Release`。
 - `key == ""` 时 panic `zclock.NewLocalLock: key must not be empty`；`ttl < MinTTL` 时 panic `zclock.NewLocalLock: ttl %v is less than MinTTL %v`。
 
 ### 导出常量与错误
@@ -241,7 +242,7 @@ Release(ctx context.Context) bool
 | ERROR | `Acquire` 遇到 Redis 故障（`Error on acquiring lock`） |
 | ERROR | 看门狗判定失锁（最长时限 / 安全截止 / 连续失败 / 锁已不属于本实例） |
 | ERROR | 重复取锁刷新发现锁已不属于本实例 |
-| ERROR | `Release` 等看门狗退出超时、删除失败（`Error on releasing lock`） |
+| ERROR | `RedisLock.Release` 等看门狗退出超时、`Release` 删除失败（`Error on releasing lock`） |
 | WARN | 单次续期失败（未达阈值）、未持锁调用 `Context`、未确认取锁写入的清理失败 |
 
 ## 8. FAQ

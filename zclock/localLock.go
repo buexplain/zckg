@@ -231,6 +231,8 @@ func (rl *LocalLock) PTTL(ctx context.Context) (time.Duration, error) {
 
 // Release 与 RedisLock 的语义一致：未持锁（无 token）时幂等返回 true；停止看门狗并按 token 删除；
 // 已取消的 ctx 不会删除租约、返回 false 并保留 token，可用新的 ctx 重试。
+// 等待看门狗退出不需要超时上限：看门狗退出路径只含进程内操作，失锁日志在关闭 done 之后写入，
+// 即使 slog handler 阻塞也不会拖住释放。
 func (rl *LocalLock) Release(ctx context.Context) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -365,8 +367,16 @@ func (rl *LocalLock) deleteLocal(id string) {
 
 // watchdog 在一个持锁周期内按 TTL/3 续期，直到 ctx 被取消（释放）或判定失锁。
 // 失锁来源：持锁超过 maxHold，或续期发现租约已过期/已被他人持有。
+// 退出时先关闭 done 再写失锁日志：slog handler 可能阻塞，而 Release 等待看门狗退出只应覆盖
+// 停止续期的进程内路径，不能被日志写入拖成无界等待。
 func (rl *LocalLock) watchdog(ctx context.Context, id string, started time.Time, done chan struct{}, markLost func() bool) {
-	defer close(done)
+	var logLost func()
+	defer func() {
+		close(done)
+		if logLost != nil {
+			logLost()
+		}
+	}()
 	interval := rl.ttl / 3
 	nextRenew := started.Add(interval)
 	holdUntil := started.Add(rl.maxHold)
@@ -389,14 +399,19 @@ func (rl *LocalLock) watchdog(ctx context.Context, id string, started time.Time,
 		now := time.Now()
 		if rl.maxHold > 0 && !now.Before(holdUntil) {
 			if markLost() {
-				slog.Default().Error("Watchdog: 持锁已超过最长时限，停止续期，锁将在 TTL 后自然过期",
-					"zckg", "zclock", "key", rl.key, "held", now.Sub(started).Round(time.Millisecond), "maxHold", rl.maxHold)
+				held := now.Sub(started).Round(time.Millisecond)
+				logLost = func() {
+					slog.Default().Error("Watchdog: 持锁已超过最长时限，停止续期，锁将在 TTL 后自然过期",
+						"zckg", "zclock", "key", rl.key, "held", held, "maxHold", rl.maxHold)
+				}
 			}
 			return
 		}
 		if rl.renewLocal(id) == 0 {
 			if markLost() {
-				slog.Default().Error("Watchdog: 锁已不属于本实例，正在中止任务", "zckg", "zclock", "key", rl.key)
+				logLost = func() {
+					slog.Default().Error("Watchdog: 锁已不属于本实例，正在中止任务", "zckg", "zclock", "key", rl.key)
+				}
 			}
 			return
 		}

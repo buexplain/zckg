@@ -703,6 +703,7 @@ func TestLocalLockBusinessLockObservability(t *testing.T) {
 		defer cancel()
 		deleteLocalLeaseForTest(key)
 		requireLockLost(t, task)
+		waitForLogContains(t, logs, 2*time.Second, watchdogLossLogNotOwner, key)
 		select {
 		case <-holder.watchdogDone:
 		case <-time.After(time.Second):

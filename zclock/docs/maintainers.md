@@ -41,6 +41,9 @@
 续期/删除/查询都在本地分片锁内完成，看门狗只有 maxHold 到期与续期返回 0 两种失锁来源。
 竞争同一 key 的阻塞取锁等待条目的 `notify` 通道（释放或自然过期时关闭并立即重试），不再按随机间隔轮询；
 清理定时器在 TTL 到期时移除无人访问的过期条目，避免注册表残留。
+`LocalLock` 的看门狗退出时先关闭 `watchdogDone` 再写失锁日志（与 `RedisLock` 相反：后者先写日志再关闭、
+且 `Release` 有 `stopTimeout` 上限）；`Release` 等待看门狗退出只覆盖进程内停止续期路径，不需要超时上限，
+也不会被阻塞的 slog handler 拖住。
 
 周期状态字段：
 
@@ -180,7 +183,7 @@ ZCLOCK_ENGINE_FUZZ=1 go test ./zclock -run '^$' -fuzz '^FuzzLockScriptsAgainstMo
 | 公开 API、常量、panic 条件 | `redisLock.go` / `localLock.go` / `locker.go` 注释、`docs/usage.md`、`redisLock_test.go` / `localLock_test.go`（`TestNewRedisLockPanics` / `TestNewRedisLockAcceptsMinTTL` / `TestLocalLockNewValidation` 等）、仓库 `README.md` |
 | 预算常量或派生公式 | `redisLock.go` 注释、`docs/usage.md` 预算表、`docs/maintainers.md` 第 3 节、`redisLock_test.go` 预算用例、`redisLock_fuzz_test.go` 不变量 |
 | Lua 脚本 | 脚本注释、`docs/maintainers.md` 第 5 节、对应脚本用例与 `FuzzLockScriptsAgainstModel` |
-| 失锁判定或日志 | `redisLock.go` 包注释、`docs/usage.md` 4.3 与第 7 节、`requireWatchdogLossLogOnly` 与相关用例 |
+| 失锁判定或日志 | `redisLock.go` 包注释与 `localLock.go` 看门狗注释、`docs/usage.md` 4.3 与第 7 节、`requireWatchdogLossLogOnly` 与相关用例，`LocalLock` 保持「先关闭 `watchdogDone` 再写失锁日志」的退出顺序 |
 | 测试门控或命名 | `docs/maintainers.md` 第 6 节、仓库 `agents.md` 测试约定、仓库 `README.md` 测试章节 |
 | 覆盖率变化 | 仓库 `README.md` 覆盖率表与实测日期 |
 
@@ -190,6 +193,7 @@ ZCLOCK_ENGINE_FUZZ=1 go test ./zclock -run '^$' -fuzz '^FuzzLockScriptsAgainstMo
 - `LocalLock` 同样按 token 校验续期与删除，共享注册表按 key 分片并以 key 隔离；阻塞取锁等待条目通知（释放或自然过期时立即重试）；失锁不主动删锁，租约按 TTL 自然过期并由清理定时器移除条目。
 - 续期与刷新脚本**绝不创建 key**；同 token 重发取锁**不重置 TTL**。
 - 失锁只关闭 `lost`、**不主动删锁**；正常释放**不取消**任务 ctx。
+- `LocalLock` 看门狗先关闭 `watchdogDone` 再写失锁日志，`Release` 等待看门狗退出不得依赖日志写入，也不需要额外超时上限。
 - 已取消的 ctx **不向 Redis 发出任何命令**；迟到的回包**不采信**，已发出未确认的取锁写入按 token 清理。
 - `MinTTL` 边界：`ttl == MinTTL` 必须被接受，`ttl < MinTTL` 必须 panic。
 - 框架日志统一 `slog.Default()` 并携带 `"zckg", "zclock"`。

@@ -180,6 +180,23 @@ func (w *lockedWriter) String() string {
 	return w.buf.String()
 }
 
+// blockingErrorLogHandler 在记录 ERROR 日志时通知 entered 并阻塞到 release 关闭，
+// 用来确定性地观察失锁日志写入与其它步骤（如 watchdogDone 关闭）的先后顺序。
+type blockingErrorLogHandler struct {
+	slog.Handler
+	entered chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (h *blockingErrorLogHandler) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level >= slog.LevelError {
+		h.once.Do(func() { close(h.entered) })
+		<-h.release
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
 // initClockTestLogger 在进入合成时钟（synctest）气泡前先写一条默认日志，
 // 让默认 logger 的首次写入发生在气泡之外；各合成时钟用例在 synctest.Test 之前调用。
 var initClockTestLogger = sync.OnceFunc(func() {

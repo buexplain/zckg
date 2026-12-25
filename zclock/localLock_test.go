@@ -3,6 +3,7 @@ package zclock
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -412,6 +413,58 @@ func TestLocalLockRelease(t *testing.T) {
 		t.Fatalf("deleteLocal 不应误删他人租约，实际 token=%q", token)
 	}
 	deleteLocalLeaseForTest(key)
+}
+
+// TestLocalLockReleaseNotBlockedByWatchdogLog 验证看门狗阻塞在失锁日志写入时，Release 仍能立即
+// 停止看门狗并释放租约：看门狗先关闭 watchdogDone 再写日志，Release 等待退出只覆盖停止续期的
+// 进程内路径，不会因 slog handler 阻塞而无界等待。
+func TestLocalLockReleaseNotBlockedByWatchdogLog(t *testing.T) {
+	ctx := t.Context()
+	key := localTestKey(t)
+	logs := &lockedWriter{}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	previous := slog.Default()
+	slog.SetDefault(slog.New(&blockingErrorLogHandler{
+		Handler: slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
+		entered: entered,
+		release: release,
+	}))
+	// 用例收尾先放行阻塞的日志并等它写完，避免残留日志串入后续用例或写到恢复后的 logger。
+	logBlocking := false
+	t.Cleanup(func() {
+		releaseOnce()
+		if logBlocking {
+			waitForLogContains(t, logs, 2*time.Second, watchdogLossLogNotOwner, key)
+		}
+		slog.SetDefault(previous)
+	})
+
+	lock := NewLocalLock(key, MinTTL)
+	if !lock.Acquire(ctx, 0) {
+		t.Fatal("取锁失败")
+	}
+	logBlocking = true
+	deleteLocalLeaseForTest(key)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("看门狗未在租约丢失后写入失锁日志")
+	}
+	result := make(chan bool, 1)
+	go func() { result <- lock.Release(ctx) }()
+	select {
+	case ok := <-result:
+		if !ok {
+			t.Fatal("看门狗阻塞在失锁日志时 Release 应成功")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("看门狗阻塞在失锁日志时 Release 不应被阻塞")
+	}
+	requireLocalStoreMissing(t, key)
+	releaseOnce()
+	waitForLogContains(t, logs, 2*time.Second, watchdogLossLogNotOwner, key)
 }
 
 // TestLocalLockContext 验证任务 ctx 随失锁取消、正常释放不取消、未持锁原样返回与失锁后派生立即取消。
