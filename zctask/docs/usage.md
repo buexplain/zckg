@@ -2,7 +2,7 @@
 
 `zctask` 是基于 Redis 的异步任务队列：生产者用 `Pattern` + `Encode` 投递任务，消费者实现 `TaskHandler`（`Pattern` + `Decode` + `Handle`）并调用 `Run(ctx)` 消费。投递语义为 **at-least-once**，handler 必须自带幂等。
 
-> 当前 `zctask.go` 为 API 骨架，Redis/Lua 与运行期逻辑以 TODO 占位；下方示例已纳入编译级校验（见 `docs_examples_compile_test.go`），实现完成后补齐完整 API 参考。
+> 实现已按 [设计稿](README.md) 落地（Redis + Lua 原子状态迁移、租约看门狗、优雅停机、死信管理），公开签名与原 API 骨架一致；文件职责与维护说明见 [maintainers.md](maintainers.md)。下方示例已纳入编译级校验（见 `docs_examples_compile_test.go`）。
 
 ## 快速开始：生产者 + 消费者 + zcquit 优雅退出
 

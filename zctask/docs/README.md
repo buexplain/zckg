@@ -1,6 +1,6 @@
 # zctask 设计稿（v0.5）
 
-> 状态：**设计已定稿，尚未实现**。当前 `zctask.go` 是 API 骨架，完整可编译示例见 [usage.md](usage.md)；第 11 节记录了全部已拍板决策。本文件为设计稿与模块总览，按仓库文档约定片段统一用 `text` 块；实现完成后补齐 `maintainers.md`（维护者）。
+> 状态：**设计已冻结，已按稿实现**。完整可编译示例见 [usage.md](usage.md)，维护者文档见 [maintainers.md](maintainers.md)；第 11 节记录了全部已拍板决策。本文件为设计稿与模块总览，按仓库文档约定片段统一用 `text` 块。
 
 `zctask` 是**基于 Redis 的异步任务队列**模块：生产者把任务投递到由 `keyPrefix` 隔离的队列，消费者（单进程或多进程多实例）并发拉取执行。支持延迟任务、失败重试（指数退避）、死信队列、租约续期与失联取消、优雅停机。投递语义为 **at-least-once**，任务处理必须幂等。
 
@@ -25,7 +25,7 @@
 
 ## 2. API 总览
 
-当前 `zctask.go` 提供的公开 API（所有符号均已有骨架签名，Redis/Lua 与运行期逻辑以 TODO 占位）：
+公开 API（签名与原骨架一致，实现按第 10 节拆分到各落地文件）：
 
 ```text
 // 构造：keyPrefix 必填，派生该队列的全部 Redis key；client 为 nil 或 keyPrefix 为空返回 error
@@ -538,7 +538,7 @@ type DeadTask struct {
 
 - 包内单测与 Redis 集成用例按 10 节落地文件一一对应：`queue_test.go`、`lifecycle_test.go`、`task_test.go`、`config_test.go`、`keys_test.go`、`scripts_test.go`、`enqueue_test.go`、`handler_test.go`、`scheduler_test.go`、`executor_test.go`、`shutdown_test.go`、`lease_test.go`、`finalize_test.go`、`textutil_test.go`、`dead_test.go`、`errors_test.go`（顺序与 10 节落地文件一致；`doc.go` 仅包注释，不设测试文件）；其中 `lifecycle_test.go`（纯状态机，无 Redis）、`scripts_test.go`（契约表 ↔ wrapper 签名）、`textutil_test.go`（rune 边界）与 `errors_test.go`（`classify` 分类表）是主要无 Redis 单测落点。同一被测模块的扩展/边界用例用 `{模块}_extra_test.go` / `{模块}_extra_unit_test.go`，回归锁死用 `*_regression_test.go`。
 - 共享 Redis 门控、收尾释放与**测试 seam 替身**放 `testhelpers_test.go`：替身替换的是 9.1「测试 seam 约定」里的包内 `clock` / 脚本执行器 / `logger` 字段，而非直接 mock 庞大的 `redis.UniversalClient`；日志捕获基于可注入 `*slog.Logger`，不使用全局 `slog.SetDefault`，避免与 `t.Parallel()` 冲突（见 8 节、9.2 场景 12）。Lua 差分 fuzz 按脚本拆为 `*_fuzz_test.go`，种子、不变量与探索命令写在同文件注释，失败语料落 `testdata/fuzz`。
-- 文档编译校验固定 `docs_examples_compile_test.go`（已落地）；**实现期必须落地 `docs_deviation_review_test.go`**（对齐 zcdb/zchttp 做法），用 AST 比对 `docs/README.md` 的 `text` 块签名与骨架/实现符号、结构校验 6.2「ARGV 契约」表与 `scripts.go` 的 embed 文件名及 wrapper 入参，防止 610 行设计稿的 `text` 块在骨架改动后静默漂移。
+- 文档编译校验固定 `docs_examples_compile_test.go`（已落地）；**文档-代码偏离审查已落地 `docs_deviation_review_test.go`**（对齐 zcdb/zchttp 做法），用 AST 比对 `docs/README.md` 的 `text` 块签名与骨架/实现符号、结构校验 6.2「ARGV 契约」表与 `scripts.go` 的 embed 文件名及 wrapper 入参，防止 610 行设计稿的 `text` 块在骨架改动后静默漂移。
 - `zctask/integration/` 是独立测试包（不是 `zctask` 包内文件），承载 `zcquit.GetCtx()` 端到端退出验证与跨实例场景；默认 `127.0.0.1:6379`、`ZCTASK_TEST_REDIS_ADDR` 可覆盖，不可达 `t.Skip`。该包对 `zcquit` 的引用属于**测试依赖**，不改变 1 节「`zctask` 包不依赖其他 `zckg` 模块」的边界。包内按主题拆 `harness_test.go`（真 Redis 守卫、`zcquit` 接线与退出脚手架）、`faultproxy_test.go`（按命令类型注入挂起/延迟）与场景文件；命令计数或 `MONITOR` 替换用于场景 9「返回后无后台 Redis 调用」的断言。
 
 **测试 seam 约定**（仅包内实现细节，不新增公开 Option、不改变 2 节 API）：
@@ -575,16 +575,16 @@ type DeadTask struct {
 
 ## 10. 落地文件规划
 
-当前代码：
+设计阶段的代码：
 
 | 文件 | 内容 |
 |---|---|
-| `zctask.go` | API 骨架：`Queue` 与队列级 `Option`、`Task`/`TaskHandler`、`TaskInfo`、`DeadTask`、`Permanent`、`EncodeJSON`/`DecodeJSON`、`EnqueueOption` 与 TODO |
+| `zctask.go` | 原 API 骨架；实现时已按职责拆分到下列文件，公开签名不变 |
 | `docs/README.md` | 本设计稿与模块总览（片段统一用 `text` 块） |
 | `docs/usage.md` | 使用者文档：完整可编译示例（`SendEmail` + `Permanent` + 死信巡检 + `zcquit` 接线）与接入要点 |
 | `docs_examples_compile_test.go` | `usage.md` 示例编译级校验与 `text` 块约定锁死 |
 
-实现阶段预计拆分为（具体以实现为准，模块文档结构对齐 `zclock`/`zccorn`）：
+已落地的文件（模块文档结构对齐 `zclock`/`zccorn`）：
 
 | 文件 | 职责 |
 |---|---|
@@ -606,7 +606,7 @@ type DeadTask struct {
 | `dead.go` | `DeadTasks`、`ReplayDead`、`DeleteDead` 与 `DeadTask` 类型 |
 | `errors.go` | `ErrLeaseLost`、`ErrShutdownTimeout`、`MinLease` 等，以及**错误分类纯函数 `classify(stage, err) -> (permanent, level, text)`**：把 3.4、6.4、7 节第 3 点、8 节散落的 `permanent` 判定、日志级别与 `last_error` 来源收敛到单一判定点，天然可单测 |
 | `*Script.lua` | 每个 Lua 脚本独立文件，由 `scripts.go` `//go:embed`；按 6.2 命名映射由脚本名拼 `Script.lua`（如 `reserveScript.lua`、`reclaimScript.lua`、`replayDeadScript.lua`），与 `zclock` 一致 |
-| `docs/maintainers.md` | 实现完成后补齐（`usage.md` 已建立，随实现完善 API 参考）；含推荐巡检命令：`LLEN <prefix>:tq:ready`、`ZCARD <prefix>:tq:delayed` / `:processing` / `LLEN :dead` 观察积压与滞后，配合 `DeadTasks` 查死信原因。初版不提供 metrics 接口，队列深度与执行耗时由此类命令与 `slog` 日志覆盖（见 1 节可观测性边界） |
+| `docs/maintainers.md` | 已补齐（文件职责索引、契约改动检查清单、测试运行方式与推荐巡检命令）；含推荐巡检命令：`LLEN <prefix>:tq:ready`、`ZCARD <prefix>:tq:delayed` / `:processing` / `LLEN :dead` 观察积压与滞后，配合 `DeadTasks` 查死信原因。初版不提供 metrics 接口，队列深度与执行耗时由此类命令与 `slog` 日志覆盖（见 1 节可观测性边界） |
 | `integration/`（独立测试包） | `zcquit.GetCtx()` 端到端退出接线、跨实例场景与真 Redis 守卫/共享脚手架（见 9.1） |
 
 实现落地时还需同步：根 `README.md` 的模块总览表、`AGENTS.md` 中的模块清单/构建测试说明/关键行为不变量，以及按 9.1「文件命名映射」落地的全套测试文件。

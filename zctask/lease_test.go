@@ -1,0 +1,126 @@
+package zctask
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"testing"
+	"time"
+)
+
+func TestRenewTimeoutForAndLeaseBudget(t *testing.T) {
+	if got := renewTimeoutFor(30 * time.Second); got != 5*time.Second {
+		t.Fatalf("min(5s, lease/6) 应为 5s，实际 %v", got)
+	}
+	if got := renewTimeoutFor(MinLease); got != 50*time.Millisecond {
+		t.Fatalf("300ms/6=50ms，实际 %v", got)
+	}
+	if got := leaseBudget(30 * time.Second); got != 25*time.Second {
+		t.Fatalf("leaseBudget(30s) 应为 25s，实际 %v", got)
+	}
+	if got := leaseBudget(MinLease); got != 250*time.Millisecond {
+		t.Fatalf("leaseBudget(300ms) 应为 250ms，实际 %v", got)
+	}
+}
+
+func TestWatchdogFirstSafeUntilUsesReserveTime(t *testing.T) {
+	q, fs, fc, _ := newTestQueueWithSeams(t, WithLease(MinLease))
+	fs.renewFn = func() (bool, error) { return true, nil }
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	wd := q.newWatchdog("id-1", "tok-1", cancel)
+	if !wd.start.Equal(fc.now()) {
+		t.Fatal("首次 safeUntil 应以 reserve 发令时刻为起点")
+	}
+	e := newExecutor(q)
+	e.leases.start(wd)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3) // 100ms < safeUntil(250ms)：应正常续期而非立刻判失租约
+	waitUntil(t, func() bool { return fs.count("renew") == 1 })
+	if ctx.Err() != nil {
+		t.Fatal("首次节拍不应误判失租约")
+	}
+	wd.stop()
+	e.leases.wait()
+}
+
+func TestWatchdogLostOnRenewZero(t *testing.T) {
+	q, fs, fc, cl := newTestQueueWithSeams(t, WithLease(MinLease))
+	fs.renewFn = func() (bool, error) { return false, nil }
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	wd := q.newWatchdog("id-1", "tok-1", cancel)
+	e := newExecutor(q)
+	e.leases.start(wd)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	select {
+	case <-ctx.Done():
+		if !errors.Is(context.Cause(ctx), ErrLeaseLost) {
+			t.Fatalf("取消原因应为 ErrLeaseLost，实际 %v", context.Cause(ctx))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("renew 返回 0 应立即判失租约")
+	}
+	e.leases.wait()
+	if cl.Count(slog.LevelError) == 0 {
+		t.Fatal("失租约判定应记一条 ERROR")
+	}
+}
+
+func TestWatchdogEndedSilencesRenewZero(t *testing.T) {
+	q, fs, fc, _ := newTestQueueWithSeams(t, WithLease(MinLease))
+	var wd *watchdog
+	fs.renewFn = func() (bool, error) {
+		wd.stop() // 模拟 renew 在飞时 handler 返回并置「任务已结束」
+		return false, nil
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	wd = q.newWatchdog("id-1", "tok-1", cancel)
+	e := newExecutor(q)
+	e.leases.start(wd)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	e.leases.wait()
+	if ctx.Err() != nil {
+		t.Fatalf("任务已结束后的 renew=0 应静默退出，实际取消原因 %v", context.Cause(ctx))
+	}
+}
+
+func TestWatchdogConsecutiveFailures(t *testing.T) {
+	q, fs, fc, _ := newTestQueueWithSeams(t, WithLease(MinLease))
+	fs.renewFn = func() (bool, error) { return false, errors.New("redis timeout") }
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	wd := q.newWatchdog("id-1", "tok-1", cancel)
+	e := newExecutor(q)
+	e.leases.start(wd)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	waitUntil(t, func() bool { return fs.count("renew") == 1 })
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	select {
+	case <-ctx.Done():
+		if !errors.Is(context.Cause(ctx), ErrLeaseLost) {
+			t.Fatalf("取消原因应为 ErrLeaseLost，实际 %v", context.Cause(ctx))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("连续 renewMaxFailures 次错误应判失租约")
+	}
+	e.leases.wait()
+}
+
+// waitUntil 给 fakeClock 驱动的 goroutine 留出执行时间，带硬超时避免挂住套件。
+func waitUntil(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("等待条件超时")
+}
