@@ -257,12 +257,15 @@ go func() { _ = q.Run(zcquit.GetCtx()) }() // 每个 *Queue 只能成功调用�
 # 构建全部包
 go build ./...
 
-# 运行全部测试（数据库、Redis 与操作系统信号集成测试的环境条件见下文）
-go test ./...
+# 运行全部测试（-p 1 串行，避免共享 Redis 干扰；数据库、Redis 与操作系统信号集成测试的环境条件见下文）
+go test -p 1 ./...
+
+# 发布前竞态检查
+go test -race -p 1 ./...
 
 # 静态检查
 go vet ./...
-gofmt -l .   # 输出应为空
+gofmt -l .   # 输出应为空；Windows CRLF 工作区需逐文件剥 \r 复判，避免行尾假告警
 ```
 
 - `*_unit_test.go`：纯单元测试，无外部依赖。
