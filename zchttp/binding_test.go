@@ -1535,17 +1535,11 @@ func TestSetScalar_SelfReferentialPtr(t *testing.T) {
 	var sp selfPtr
 	v := reflect.ValueOf(&sp).Elem()
 
-	done := make(chan error, 1)
-	go func() {
-		done <- setScalar(v, "1", "", nil)
-	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("expected error for self-referential pointer type, got nil")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("setScalar did not terminate on self-referential pointer type")
+	err := assertTerminatesWith(t, "setScalar(selfPtr)", func() error {
+		return setScalar(v, "1", "", nil)
+	})
+	if err == nil {
+		t.Fatal("expected error for self-referential pointer type, got nil")
 	}
 }
 
@@ -3998,6 +3992,44 @@ func TestBind_DashCommaAndFormDashTags(t *testing.T) {
 	rec = serveJSONOn(t, e, http.MethodPost, "/dash", `{"-":"","v":""}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("显式零值应触发 nonzero 400: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestResolveFormName_EmptyTagValues 锁死 tagName("") 的回退语义：form:"" 视为无 form 名
+// 而继续尝试 json 名；json:"" 视为无 json 名而回退字段名；两者皆空时以字段名参与 Form 链。
+func TestResolveFormName_EmptyTagValues(t *testing.T) {
+	type emptyTagReq struct {
+		FormEmpty string `form:"" json:"from_json"`
+		JSONEmpty string `json:""`
+		BothEmpty string `form:"" json:""`
+	}
+	meta := buildStructMeta(reflect.TypeOf(emptyTagReq{}))
+	wantNames := map[string]string{
+		"FormEmpty": "from_json",
+		"JSONEmpty": "JSONEmpty",
+		"BothEmpty": "BothEmpty",
+	}
+	gotNames := make(map[string]string, len(meta.fields))
+	for _, fm := range meta.fields {
+		gotNames[fm.field.Name] = fm.name
+	}
+	if !reflect.DeepEqual(gotNames, wantNames) {
+		t.Fatalf("empty tag binding names = %+v, want %+v", gotNames, wantNames)
+	}
+
+	e := NewEngine()
+	e.Router.GET("/empty-tag", func(_ context.Context, req emptyTagReq) (emptyTagReq, error) {
+		return req, nil
+	})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/empty-tag?from_json=a&JSONEmpty=b&BothEmpty=c", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /empty-tag = %d, want 200, body=%s", rec.Code, rec.Body.String())
+	}
+	var out emptyTagReq
+	decodeData(t, rec, &out)
+	if out.FormEmpty != "a" || out.JSONEmpty != "b" || out.BothEmpty != "c" {
+		t.Fatalf("bound = %+v, want {a b c}", out)
 	}
 }
 

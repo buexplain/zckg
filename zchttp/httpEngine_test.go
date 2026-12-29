@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 // TestDefaultResponseJSON 验证默认响应回调输出 JSON
@@ -558,12 +560,70 @@ func TestDefaultNotFoundHandler_EncodeFail(t *testing.T) {
 	}
 }
 
-// TestHttpEngine_Run_InvalidAddr 验证 Run 将监听错误透传返回（无效端口立即失败）
+// TestHttpEngine_Run_InvalidAddr 验证 Run 将监听错误透传返回（无效端口立即失败），
+// 且无论监听成功与否都已把 engine 装配为 server.Handler。
 func TestHttpEngine_Run_InvalidAddr(t *testing.T) {
 	engine := NewEngine()
-	err := engine.Run(&http.Server{Addr: "127.0.0.1:-1"})
+	server := &http.Server{Addr: "127.0.0.1:-1"}
+	err := engine.Run(server)
 	if err == nil {
 		t.Fatal("expected listen error for invalid addr, got nil")
+	}
+	if server.Handler != engine {
+		t.Fatal("Run should assign engine as server.Handler")
+	}
+}
+
+// TestHttpEngine_Run_ServesRequests 端到端锁死 Run 启动监听并通过装配的 Handler 服务真实请求。
+func TestHttpEngine_Run_ServesRequests(t *testing.T) {
+	engine := NewEngine()
+	engine.Router.GET("/run-wired", hello)
+
+	// 先探测临时空闲端口再交给 ListenAndServe 绑定，避免固定端口冲突
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve local port: %v", err)
+	}
+	addr := probe.Addr().String()
+	if err := probe.Close(); err != nil {
+		t.Fatalf("release local port: %v", err)
+	}
+
+	server := &http.Server{Addr: addr}
+	runErr := make(chan error, 1)
+	go func() { runErr <- engine.Run(server) }()
+	t.Cleanup(func() {
+		if err := server.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("close server: %v", err)
+		}
+		if err := <-runErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("Run returned unexpected error: %v", err)
+		}
+	})
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + addr + "/run-wired?name=run")
+	if err != nil {
+		t.Fatalf("GET /run-wired: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close response body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", resp.StatusCode, body)
+	}
+	var out struct {
+		Data engineRes `json:"data"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("unmarshal response: %v, body=%s", err, body)
+	}
+	if out.Data.Message != "Hello, run" {
+		t.Fatalf("message = %q, want 'Hello, run'", out.Data.Message)
 	}
 }
 
@@ -855,7 +915,10 @@ func TestNewEngineDefaultMaxBodyBytes(t *testing.T) {
 // 超过阈值（1MB）时不入池（交 GC 回收），避免大缓冲长期驻留固化内存峰值。
 // 采用单元测试的原因：这是纯对象池内部行为（归还决策），无法经 HTTP 集成层观察。
 func TestEncodeJSON_LargeBufferNotPooled(t *testing.T) {
-	// 重置编码器池为全新且 New 逻辑一致的实例，确保归还行为可确定性观察
+	// 重置编码器池为全新且 New 逻辑一致的实例，确保归还行为可确定性观察；
+	// 用 t.Cleanup 恢复原池，避免污染同包其他用例（满足测试独立性）
+	origNew := jsonEncoderPool.New
+	t.Cleanup(func() { jsonEncoderPool = sync.Pool{New: origNew} })
 	jsonEncoderPool = sync.Pool{
 		New: func() any {
 			jb := &jsonBufEncoder{}
@@ -1466,8 +1529,12 @@ func TestServeHTTP_ConcurrentStress(t *testing.T) {
 				}
 				w3 := httptest.NewRecorder()
 				e.ServeHTTP(w3, httptest.NewRequest(http.MethodGet, "/api/user/42/profile", nil))
-				if w3.Code != http.StatusOK || !strings.Contains(w3.Body.String(), "42") {
-					t.Errorf("param: expected 200 with userId 42, got %d %s", w3.Code, w3.Body.String())
+				var paramOut struct {
+					Data benchPathParamRes `json:"data"`
+					Code int               `json:"code"`
+				}
+				if w3.Code != http.StatusOK || json.Unmarshal(w3.Body.Bytes(), &paramOut) != nil || paramOut.Data.UserID != "42" {
+					t.Errorf("param: expected 200 with userId=42, got %d %q", w3.Code, w3.Body.String())
 					return
 				}
 			}

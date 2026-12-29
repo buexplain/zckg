@@ -354,8 +354,8 @@ func TestDocExamples_CatchAllStatic(t *testing.T) {
 	t.Run("穿越被拒绝", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/%2e%2e/secret.txt", nil))
-		if rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "top-secret") {
-			t.Fatalf("穿越请求应被拒绝且不泄漏内容，实际 %d %q", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "top-secret") {
+			t.Fatalf("穿越请求应返回 400 且不泄漏内容，实际 %d %q", rec.Code, rec.Body.String())
 		}
 	})
 }

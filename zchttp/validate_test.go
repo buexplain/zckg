@@ -2,6 +2,7 @@ package zchttp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,7 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // ========== 类型与 handler 定义 ==========
@@ -466,17 +466,11 @@ func TestValidateNonzero_PointerCycleTerminates(t *testing.T) {
 	value := req{Loop: loop}
 	meta := buildStructMeta(reflect.TypeOf(value))
 
-	done := make(chan error, 1)
-	go func() {
-		done <- validateNonzero(reflect.ValueOf(&value), meta)
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("self-referential pointer chain should be skipped, got %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("validateNonzero did not terminate on self-referential pointer chain")
+	err := assertTerminatesWith(t, "validateNonzero(selfPtr)", func() error {
+		return validateNonzero(reflect.ValueOf(&value), meta)
+	})
+	if err != nil {
+		t.Fatalf("self-referential pointer chain should be skipped, got %v", err)
 	}
 }
 
@@ -1253,8 +1247,15 @@ func TestValidateFirstFieldNestedStruct(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("first-field embedded struct ID should be validated, got %d, body: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "id") {
-		t.Fatalf("error should mention 'id', got: %s", rec.Body.String())
+	var errEnv struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errEnv); err != nil {
+		t.Fatalf("unmarshal validation error: %v, body=%s", err, rec.Body.String())
+	}
+	if errEnv.Code != http.StatusBadRequest || errEnv.Message != `field "id" is required` {
+		t.Fatalf("validation error = %+v, want code=400 message='field \"id\" is required'", errEnv)
 	}
 
 	// Name 缺失 → 应报 400
@@ -1306,25 +1307,13 @@ func TestValidateNonzeroWalk_MapCycle(t *testing.T) {
 	meta := buildStructMeta(reflect.TypeOf(wrapReq{}))
 	reqVal := reflect.ValueOf(&wrapReq{Root: nodeA})
 
-	// 如果循环检测无效，此处会无限递归导致栈溢出
-	// 设置 timeout 通过 goroutine + recover 捕获
-	done := make(chan error, 1)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				done <- fmt.Errorf("panic: %v", r)
-			}
-		}()
-		err := validateNonzero(reqVal, meta)
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		// 正常返回（无论是 nil 还是校验错误）表示没有无限递归
-		_ = err
-	case <-time.After(3 * time.Second):
-		t.Fatal("BUG1 confirmed: validateNonzeroWalk infinite recursion on map cycle (timed out)")
+	// 所有节点 Name 均非空，环检测有效时应正常终止且无校验错误；
+	// 若退化为死循环或 panic，assertTerminatesWith 会直接判定失败。
+	err := assertTerminatesWith(t, "validateNonzero(map cycle)", func() error {
+		return validateNonzero(reqVal, meta)
+	})
+	if err != nil {
+		t.Fatalf("nonzero validation on valid cyclic map should pass, got %v", err)
 	}
 }
 
@@ -1343,22 +1332,12 @@ func TestValidateNonzeroWalk_MapValueCycle(t *testing.T) {
 	meta := buildStructMeta(reflect.TypeOf(wrapValReq{}))
 	reqVal := reflect.ValueOf(&wrapValReq{Root: a})
 
-	done := make(chan error, 1)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				done <- fmt.Errorf("panic: %v", r)
-			}
-		}()
-		err := validateNonzero(reqVal, meta)
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		_ = err
-	case <-time.After(3 * time.Second):
-		t.Fatal("confirmed: validateNonzeroWalk infinite recursion on non-pointer map value cycle (timed out)")
+	// 所有节点 Name 均非空，正常终止且无校验错误
+	err := assertTerminatesWith(t, "validateNonzero(map value cycle)", func() error {
+		return validateNonzero(reqVal, meta)
+	})
+	if err != nil {
+		t.Fatalf("nonzero validation on valid cyclic map value should pass, got %v", err)
 	}
 }
 

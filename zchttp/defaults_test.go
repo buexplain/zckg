@@ -355,6 +355,11 @@ func TestParseDefaultValue(t *testing.T) {
 		{"bool invalid", reflect.TypeOf(false), "yes", nil, false},
 		{"float NaN", reflect.TypeOf(float64(0)), "NaN", nil, false},
 		{"float +Inf", reflect.TypeOf(float64(0)), "+Inf", nil, false},
+		{"ptr float NaN", reflect.TypeOf((*float64)(nil)), "NaN", nil, false},
+		{"float slice ok", reflect.TypeOf([]float64{}), "1,2.5", []float64{1, 2.5}, true},
+		{"float slice NaN", reflect.TypeOf([]float64{}), "1,NaN", nil, false},
+		{"float slice +Inf", reflect.TypeOf([]float64{}), "1,+Inf", nil, false},
+		{"ptr time empty keeps nil", reflect.TypeOf((*time.Time)(nil)), "", (*time.Time)(nil), true},
 		{"string trim", reflect.TypeOf(""), "  x  ", "x", true},
 		{"string empty", reflect.TypeOf(""), "   ", "", true},
 		{"slice trim and split", reflect.TypeOf([]string{}), " a, b ", []string{"a", "b"}, true},
@@ -632,18 +637,23 @@ func TestIsDefaultSupported_SelfReferentialTypes(t *testing.T) {
 		{"selfPtr", reflect.TypeOf((selfPtr)(nil))},
 	}
 	for _, c := range cases {
-		done := make(chan bool, 1)
-		go func() {
-			done <- isDefaultSupported(c.typ)
-		}()
-		select {
-		case got := <-done:
-			if got {
-				t.Errorf("isDefaultSupported(%s) = true, want false", c.name)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatalf("isDefaultSupported(%s) did not terminate", c.name)
+		got := assertTerminatesWith(t, "isDefaultSupported("+c.name+")", func() bool {
+			return isDefaultSupported(c.typ)
+		})
+		if got {
+			t.Errorf("isDefaultSupported(%s) = true, want false", c.name)
 		}
+	}
+}
+
+// TestIsDefaultSupportedDepth_Limit 锁死深度上限守卫：超过 maxPtrDerefDepth 直接判定不支持，
+// 等于上限时仍按标量规则判定，防止自引用类型遍历退化时无界递归。
+func TestIsDefaultSupportedDepth_Limit(t *testing.T) {
+	if isDefaultSupportedDepth(reflect.TypeOf(0), maxPtrDerefDepth+1) {
+		t.Fatal("isDefaultSupportedDepth should return false when depth exceeds maxPtrDerefDepth")
+	}
+	if !isDefaultSupportedDepth(reflect.TypeOf(0), maxPtrDerefDepth) {
+		t.Fatal("isDefaultSupportedDepth should accept depth at maxPtrDerefDepth")
 	}
 }
 
@@ -899,18 +909,12 @@ type hasPhaseSelfRef struct {
 
 // TestHasRequestPhaseDefaults_SelfRef 验证自引用结构体不会导致无限递归
 func TestHasRequestPhaseDefaults_SelfRef(t *testing.T) {
-	done := make(chan bool, 1)
-	go func() {
-		done <- hasRequestPhaseDefaults(reflect.TypeOf(hasPhaseSelfRef{}), nil)
-	}()
-	select {
-	case got := <-done:
-		// 自引用含指针 default → 应返回 true
-		if !got {
-			t.Fatal("hasRequestPhaseDefaults should return true for self-ref struct with ptr default")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("hasRequestPhaseDefaults did not terminate on self-referential type")
+	got := assertTerminatesWith(t, "hasRequestPhaseDefaults(selfRef)", func() bool {
+		return hasRequestPhaseDefaults(reflect.TypeOf(hasPhaseSelfRef{}), nil)
+	})
+	// 自引用含指针 default → 应返回 true
+	if !got {
+		t.Fatal("hasRequestPhaseDefaults should return true for self-ref struct with ptr default")
 	}
 }
 
@@ -924,17 +928,11 @@ type hasPhaseNoDefaultSelfRef struct {
 
 // TestHasRequestPhaseDefaults_SelfRefNoDefault 验证无 default 的自引用结构体正常终止并返回 false
 func TestHasRequestPhaseDefaults_SelfRefNoDefault(t *testing.T) {
-	done := make(chan bool, 1)
-	go func() {
-		done <- hasRequestPhaseDefaults(reflect.TypeOf(hasPhaseNoDefaultSelfRef{}), nil)
-	}()
-	select {
-	case got := <-done:
-		if got {
-			t.Fatal("hasRequestPhaseDefaults should return false for self-ref struct without default")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("hasRequestPhaseDefaults did not terminate on self-referential type without default")
+	got := assertTerminatesWith(t, "hasRequestPhaseDefaults(selfRefNoDefault)", func() bool {
+		return hasRequestPhaseDefaults(reflect.TypeOf(hasPhaseNoDefaultSelfRef{}), nil)
+	})
+	if got {
+		t.Fatal("hasRequestPhaseDefaults should return false for self-ref struct without default")
 	}
 }
 
@@ -1214,29 +1212,14 @@ func TestApplyDefaults_SelfRef_NoInfiniteRecursion(t *testing.T) {
 	reqPtr := reflect.ValueOf(node)
 	meta := buildStructMeta(reflect.TypeOf(applySelfRef{}))
 
-	// 如果递归没有终止条件，此处会栈溢出
-	done := make(chan error, 1)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				done <- fmt.Errorf("panic: %v", r)
-			}
-		}()
+	// 如果递归没有终止条件，此处会栈溢出或死循环
+	assertTerminatesWith(t, "applyDefaults(selfRef)", func() struct{} {
 		applyDefaults(reqPtr, meta, true)
-		done <- nil
-	}()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("applyDefaults panicked or errored on self-ref: %v", err)
-		}
-		// Status 应该被填充
-		if node.Status == nil || *node.Status != "ok" {
-			t.Fatalf("Status should be filled with 'ok', got %v", node.Status)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("applyDefaults did not terminate on self-referential struct (infinite recursion)")
+		return struct{}{}
+	})
+	// Status 应该被填充
+	if node.Status == nil || *node.Status != "ok" {
+		t.Fatalf("Status should be filled with 'ok', got %v", node.Status)
 	}
 }
 
@@ -1257,28 +1240,13 @@ func TestApplyDefaults_SelfRefMap_NoInfiniteRecursion(t *testing.T) {
 	reqPtr := reflect.ValueOf(a)
 	meta := buildStructMeta(reflect.TypeOf(mapSelfRef{}))
 
-	done := make(chan error, 1)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				done <- fmt.Errorf("panic: %v", r)
-			}
-		}()
+	assertTerminatesWith(t, "applyDefaults(mapSelfRef)", func() struct{} {
 		applyDefaults(reqPtr, meta, true)
-		done <- nil
-	}()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("applyDefaults panicked or errored on map self-ref: %v", err)
-		}
-		// Tag 应该被填充
-		if a.Tag == nil || *a.Tag != "leaf" {
-			t.Fatalf("Tag should be filled with 'leaf', got %v", a.Tag)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("applyDefaults did not terminate on map self-referential struct (infinite recursion)")
+		return struct{}{}
+	})
+	// Tag 应该被填充
+	if a.Tag == nil || *a.Tag != "leaf" {
+		t.Fatalf("Tag should be filled with 'leaf', got %v", a.Tag)
 	}
 }
 
@@ -1404,16 +1372,10 @@ func TestApplyDefaults_PointerCycleTerminates(t *testing.T) {
 	value := req{Loop: loop}
 	meta := buildStructMeta(reflect.TypeOf(value))
 
-	done := make(chan struct{}, 1)
-	go func() {
+	assertTerminatesWith(t, "applyDefaults(selfPtrChain)", func() struct{} {
 		applyDefaults(reflect.ValueOf(&value), meta, true)
-		done <- struct{}{}
-	}()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("applyDefaults did not terminate on self-referential pointer chain")
-	}
+		return struct{}{}
+	})
 }
 
 // ========== 默认值端到端绑定测试（经 HTTP 引擎完整链路验证） ==========

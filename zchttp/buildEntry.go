@@ -203,6 +203,7 @@ func buildOperationMeta(reqType reflect.Type) operationMeta {
 // hasKeepRawBody 判断 Req 结构体是否在顶层值嵌入了 KeepRawBody；
 // *KeepRawBody 与更深层结构体中的嵌入均不识别。
 func hasKeepRawBody(reqType reflect.Type) bool {
+	// 防御性守卫：buildEntry 已保证传入的是 reqElemType（Struct），此分支仅防内部误用
 	if reqType.Kind() != reflect.Struct {
 		return false
 	}
@@ -221,6 +222,7 @@ func hasKeepRawBody(reqType reflect.Type) bool {
 // 与未导出嵌入指针的处理风格一致：告警但不阻断注册。
 func warnInertEmbeddedInRes(resType reflect.Type) {
 	t := derefType(resType)
+	// 防御性守卫：buildEntry 已保证 Res 为 Struct 或 Struct 指针，此分支仅防内部误用
 	if t.Kind() != reflect.Struct {
 		return
 	}

@@ -181,7 +181,8 @@ func (g *openAPIGenerator) buildPaths(r *Router) map[string]any {
 		// OpenAPI 3.0 要求 path 参数必须 required:true，运行时通配语义写入 description。
 		segments, perr := parseRoutePath(rec.path)
 		if perr != nil {
-			continue // 注册阶段已校验，防御性跳过
+			// 防御性跳过：Router 注册阶段已校验路径合法性，公开 API 无法构造非法 rec.path
+			continue
 		}
 		paramNames := make(map[string]bool)
 		pathParamNotes := make(map[string]string)

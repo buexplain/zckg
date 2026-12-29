@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type engineReq struct {
@@ -202,4 +203,39 @@ func expectPanicContains(t *testing.T, want []string, fn func()) {
 		}
 	}()
 	fn()
+}
+
+// assertTerminatesWith 在独立 goroutine 中执行 fn 并返回其结果，用于锁死自引用/环类型
+// 在深度上限与防环机制下不会死循环；panic 被显式转为失败而非吞掉，断言统一在主测试
+// goroutine 完成（避免子 goroutine 调用 t.Fatal 导致 Goexit 后永远等不到结果）。
+// 超时取 10s 以免 CI 高负载假阳性；Go 无法强杀 goroutine，真实死循环时残留协程
+// 仅发生在用例已判定失败的分支。
+func assertTerminatesWith[T any](t *testing.T, name string, fn func() T) T {
+	t.Helper()
+	type outcome struct {
+		val      T
+		panicVal any
+	}
+	ch := make(chan outcome, 1)
+	go func() {
+		var o outcome
+		defer func() {
+			if p := recover(); p != nil {
+				o.panicVal = p
+			}
+			ch <- o
+		}()
+		o.val = fn()
+	}()
+	select {
+	case got := <-ch:
+		if got.panicVal != nil {
+			t.Fatalf("%s panicked: %v", name, got.panicVal)
+		}
+		return got.val
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not terminate within 10s (possible infinite recursion/loop)", name)
+	}
+	var zero T
+	return zero
 }

@@ -161,7 +161,9 @@ func TestDocReview_ContainerMatrixAndOpenAPIDisplay(t *testing.T) {
 		t.Fatalf("单层容器 nonzero 应生效: got %d body=%s", rec.Code, rec.Body.String())
 	}
 	var errBody map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &errBody)
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatalf("解析校验错误响应失败: %v, body=%s", err, rec.Body.String())
+	}
 	if msg, _ := errBody["message"].(string); !strings.Contains(msg, "items.name") || !strings.Contains(msg, "is required") {
 		t.Errorf("错误文案应含 items.name 与 is required: got %q", msg)
 	}

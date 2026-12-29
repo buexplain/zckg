@@ -2115,6 +2115,83 @@ func TestGenerateOpenAPI_RequiredMatchesRuntimeContainerDepth(t *testing.T) {
 	}
 }
 
+// TestGenerateOpenAPI_HasRuntimeNonzeroCyclesAndNestedContainers 锁死 hasRuntimeNonzero
+// 的防环、嵌套 struct 递归与容器深度截断：自引用且自身无运行时可达 nonzero 的类型
+// 与普通变体等价而复用基础名；嵌套 struct / 多层容器元素内存在 nonzero 时生成
+// Unvalidated 变体（不输出 required），与单层容器路径的普通变体并存。
+// 用 kin-openapi 校验生成文档，避免只断言名称而忽略结构合法性。
+func TestGenerateOpenAPI_HasRuntimeNonzeroCyclesAndNestedContainers(t *testing.T) {
+	type oaRuntimeNestedInner struct {
+		Deep map[string][]string `json:"deep"` // 触发 containerDepth>=1 截断
+		Name string              `json:"name" nonzero:"true"`
+	}
+	type oaRuntimeNestedHolder struct {
+		Inner oaRuntimeNestedInner `json:"inner"` // 触发嵌套 struct 递归
+	}
+	type oaRuntimeNonzeroLeaf struct {
+		Name string `json:"name" nonzero:"true"`
+	}
+	type oaRuntimeDeepOnly struct {
+		Deep map[string][]oaRuntimeNonzeroLeaf `json:"deep"` // 两层容器后才出现 nonzero
+	}
+	type oaRuntimeCyclic struct {
+		Self *oaRuntimeCyclic  `json:"self"`
+		Kids []oaRuntimeCyclic `json:"kids"`
+		Tag  string            `json:"tag"`
+	}
+	type oaRuntimeReq struct {
+		Single   []oaRuntimeNestedInner             `json:"single"`
+		Hold     map[string][]oaRuntimeNestedHolder `json:"hold"`
+		Deep     [][]oaRuntimeNestedInner           `json:"deep"`
+		DeepOnly [][]oaRuntimeDeepOnly              `json:"deepOnly"`
+		Cycle    [][]oaRuntimeCyclic                `json:"cycle"`
+	}
+	type oaRuntimeRes struct {
+		OK bool `json:"ok"`
+	}
+
+	router := NewRouter()
+	router.POST("/runtime-nonzero", func(_ context.Context, _ oaRuntimeReq) (oaRuntimeRes, error) {
+		return oaRuntimeRes{OK: true}, nil
+	})
+	doc := GenerateOpenAPI(router, OpenAPIInfo{Title: "Runtime Nonzero", Version: "1.0.0"})
+	loadGeneratedOpenAPI(t, doc)
+	schemas := oaMapAt(t, doc, "components", "schemas")
+
+	// hasRuntimeNonzero 返回 false（自引用防环截断后无 nonzero）→ 与普通变体等价，复用基础名
+	cyclic := oaMapAt(t, schemas, "oaRuntimeCyclic")
+	if _, has := cyclic["required"]; has {
+		t.Fatalf("oaRuntimeCyclic 不应输出 required，实际 %v", cyclic["required"])
+	}
+	if _, has := schemas["oaRuntimeCyclicUnvalidated"]; has {
+		t.Fatal("无运行时可达 nonzero 的自引用类型不应生成 Unvalidated 变体")
+	}
+
+	// hasRuntimeNonzero 返回 true（穿透容器深度截断后遇到 nonzero）→ 生成 Unvalidated 变体且不输出 required
+	innerUnvalidated := oaMapAt(t, schemas, "oaRuntimeNestedInnerUnvalidated")
+	if _, has := innerUnvalidated["required"]; has {
+		t.Fatalf("oaRuntimeNestedInnerUnvalidated 不应输出 required，实际 %v", innerUnvalidated["required"])
+	}
+	// 单层容器路径仍生成带 required 的普通变体，作为对照锁死两份 schema 差异
+	innerValidated := oaMapAt(t, schemas, "oaRuntimeNestedInner")
+	if req, ok := innerValidated["required"].([]any); !ok || len(req) != 1 || req[0] != "name" {
+		t.Fatalf("oaRuntimeNestedInner.required = %v, want [name]", innerValidated["required"])
+	}
+	// 嵌套 struct 递归命中 nonzero → 生成 Unvalidated 变体
+	holderUnvalidated := oaMapAt(t, schemas, "oaRuntimeNestedHolderUnvalidated")
+	if _, has := holderUnvalidated["required"]; has {
+		t.Fatalf("oaRuntimeNestedHolderUnvalidated 不应输出 required，实际 %v", holderUnvalidated["required"])
+	}
+	// 两层容器之后的 nonzero 不可达，锁死 containerDepth>=1 的截断阈值：
+	// 若阈值放宽为 >=2，本类型会错误生成 Unvalidated 变体
+	if _, has := schemas["oaRuntimeDeepOnly"]; !has {
+		t.Fatal("多层容器后仅有不可达 nonzero 的类型应复用基础名 oaRuntimeDeepOnly")
+	}
+	if _, has := schemas["oaRuntimeDeepOnlyUnvalidated"]; has {
+		t.Fatal("oaRuntimeDeepOnly 不应生成 Unvalidated 变体")
+	}
+}
+
 // ========== 指针包裹容器 OpenAPI schema 测试 ==========
 
 // oaPtrContainerItem 作为指针包裹容器的元素类型

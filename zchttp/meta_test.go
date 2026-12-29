@@ -541,18 +541,12 @@ func TestFieldByIndex_MultiLevel(t *testing.T) {
 
 // TestDerefType_SelfReferentialPtr 验证自引用指针类型不会使 derefType 死循环
 func TestDerefType_SelfReferentialPtr(t *testing.T) {
-	done := make(chan reflect.Type, 1)
-	go func() {
-		done <- derefType(reflect.TypeOf((selfPtr)(nil)))
-	}()
-	select {
-	case got := <-done:
-		// 达到深度上限后应原样返回（仍为指针类型），而非死循环
-		if got.Kind() != reflect.Ptr {
-			t.Errorf("derefType(selfPtr) kind = %v, want Ptr", got.Kind())
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("confirmed: derefType infinite loop on self-referential pointer type (timed out)")
+	got := assertTerminatesWith(t, "derefType(selfPtr)", func() reflect.Type {
+		return derefType(reflect.TypeOf((selfPtr)(nil)))
+	})
+	// 达到深度上限后应原样返回（仍为指针类型），而非死循环
+	if got.Kind() != reflect.Ptr {
+		t.Errorf("derefType(selfPtr) kind = %v, want Ptr", got.Kind())
 	}
 }
 
