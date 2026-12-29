@@ -12,7 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// TestZcquitEndToEndExit 是 9.2 场景 9 的 zcquit 接线端到端验证：
+// TestZcquitEndToEndExit 是 zcquit 接线端到端验证：
 // level 0 等 Run 返回，level 1 才关资源；Shutdown 全局只触发一次，故本包只此一处使用。
 func TestZcquitEndToEndExit(t *testing.T) {
 	client := testRedis(t)

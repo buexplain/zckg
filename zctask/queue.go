@@ -18,7 +18,7 @@ type Queue struct {
 
 	life     *lifecycle
 	handlers *handlerRegistry
-	scripts  scriptRunner // 包内可注入（9.1 测试 seam 约定）
+	scripts  scriptRunner // 包内可注入 seam
 	clock    clockFace    // 包内可注入
 	logger   *slog.Logger // 包内可注入，默认 slog.Default()
 
@@ -67,7 +67,7 @@ func (q *Queue) Run(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("zctask: Run 的 ctx 为空")
 	}
-	// 空消费者属配置错误：先于 beginRun 判定，避免失败调用消耗「只能成功调用一次」的生命周期（4.4）。
+	// 空消费者属配置错误：先于 beginRun 判定，避免失败调用消耗「只能成功调用一次」的生命周期（见 docs/usage.md「API 参考」）。
 	if q.handlers.empty() {
 		return errors.New("zctask: 未注册任何任务处理器")
 	}

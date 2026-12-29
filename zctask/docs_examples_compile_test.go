@@ -19,7 +19,7 @@ import (
 
 // docExample 表示文档中的一个完整 Go 示例程序。
 // 文档约定：usage.md 的 go 块必须是自带 package/import/func main 的完整程序；
-// 索引与维护者文档里的代码片段使用 text 块，避免被误当成可编译示例。
+// 维护者文档里的代码片段使用 text 块，避免被误当成可编译示例。
 type docExample struct {
 	name   string // 「文档名 第 N 段」，供失败信息定位
 	source string
@@ -121,10 +121,10 @@ func TestDocExamples_Compile(t *testing.T) {
 	}
 }
 
-// TestDocExamples_FragmentsUseTextFence 锁死片段约定：索引与维护者文档不得出现 go 块，
-// 否则会被误当成可编译的完整程序。maintainers.md 尚未落地时跳过。
+// TestDocExamples_FragmentsUseTextFence 锁死片段约定：维护者文档不得出现 go 块，
+// 否则会被误当成可编译的完整程序。
 func TestDocExamples_FragmentsUseTextFence(t *testing.T) {
-	for _, doc := range []string{"README.md", "maintainers.md"} {
+	for _, doc := range []string{"maintainers.md"} {
 		if _, err := os.Stat(filepath.Join("docs", doc)); errors.Is(err, os.ErrNotExist) {
 			continue
 		}

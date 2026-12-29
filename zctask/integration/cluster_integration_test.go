@@ -12,7 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// TestRedisServerVersionSupported 记录并校验真实 Redis 版本满足设计稿的 >=5.0 要求。
+// TestRedisServerVersionSupported 记录并校验真实 Redis 版本满足 >=5.0 要求。
 // 兼容性矩阵仍需在 CI 分别以 Redis 5.x 与 7.x 运行本套件。
 func TestRedisServerVersionSupported(t *testing.T) {
 	client := testRedis(t)

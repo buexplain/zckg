@@ -6,7 +6,7 @@ import (
 	"uuid"
 )
 
-// 固定内部常量用包内 var（9.1 测试 seam 约定），不可通过 Option 调整。
+// 固定内部常量用包内 var（包内可注入 seam），不可通过 Option 调整。
 var (
 	batch             = 100
 	maxBatchesPerTick = 10
@@ -26,7 +26,7 @@ type realClock struct{}
 func (realClock) now() time.Time                         { return time.Now() }
 func (realClock) after(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// schedule 是单轮询 goroutine（7 节第 1 点）：每轮先检查节拍是否到期，
+// schedule 是单轮询 goroutine：每轮先检查节拍是否到期，
 // 到期依次执行 promote / reclaim 的连续调用（各受 maxBatchesPerTick 上限），
 // 上限到达后仍继续执行另一类脚本与 reserve；节拍检查不因 ready 非空而跳过。
 func (q *Queue) schedule(ctx context.Context, e *executor) {
@@ -51,7 +51,7 @@ func (q *Queue) schedule(ctx context.Context, e *executor) {
 				return
 			}
 			token := uuid.NewV7().String()
-			issued := q.clock.now() // reserve 发令时刻：看门狗首次 safeUntil 的起点（6.3）
+			issued := q.clock.now() // reserve 发令时刻：看门狗首次 safeUntil 的起点
 			res, err := q.scripts.reserve(ctx, token, durationMs(q.cfg.lease))
 			if err != nil {
 				e.releaseSlot(false)

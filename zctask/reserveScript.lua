@@ -7,7 +7,7 @@ local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local batch = 100
 local leaseMs = tonumber(ARGV[2])
 
--- 5.1 固定的 9 个字段后缀；HDEL 一次传入，禁止 HKEYS/HSCAN 全表过滤。
+-- 固定的 9 个字段后缀；HDEL 一次传入，禁止 HKEYS/HSCAN 全表过滤。
 local FIELDS = {"type", "payload", "attempts", "max_attempts", "created_at",
                 "run_at", "token", "last_error", "failed_at"}
 local function delFields(id)

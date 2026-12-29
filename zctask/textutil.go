@@ -2,7 +2,7 @@ package zctask
 
 import "unicode/utf8"
 
-// 固定内部常量用包内 var（9.1「测试 seam 约定」）：对调用方不可通过 Option 调整，
+// 固定内部常量用包内 var（包内可注入 seam）：对调用方不可通过 Option 调整，
 // 对同包测试可替换，也支持 go test -overlay 注入单点变异。
 var (
 	maxLastErrorBytes = 1024

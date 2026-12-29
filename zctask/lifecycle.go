@@ -15,13 +15,13 @@ const (
 )
 
 // confirmTicket 是在飞确认的登记凭据：停机窗口 C 到点时由 cancelPendingConfirms 统一取消其预算 ctx，
-// 保证 Run 返回后不再有库自有的后台 Redis 调用（7 节第 4 点核心不变量）。
+// 保证 Run 返回后不再有库自有的后台 Redis 调用（停机核心不变量）。
 type confirmTicket struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-// lifecycle 是 3.5、7 节第 4 点生命周期状态机的唯一 owner，不依赖 Redis。
+// lifecycle 是生命周期状态机的唯一 owner，不依赖 Redis。
 // queue.go 调 beginRun 置 running、finish 置 stopped；shutdown.go 调 markStoppedForConfirm；
 // handler.go / executor.go / finalize.go 只查询准入，不自行写状态。
 type lifecycle struct {

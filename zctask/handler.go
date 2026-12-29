@@ -18,7 +18,7 @@ func newHandlerRegistry() *handlerRegistry {
 
 // Handle 注册处理器：必须在 Run 之前调用；重复注册、空 Pattern、nil 返回 error。
 // 注册期 Pattern() 的 panic 属调用方代码错误，不捕获、直接暴露；接口 nil 显式拒绝，
-// typed nil 不反射判空（见 3.2、3.4）。
+// typed nil 不反射判空（见 docs/usage.md「任务契约」）。
 func (q *Queue) Handle(task TaskHandler) error {
 	if task == nil {
 		return errors.New("zctask: 任务处理器为 nil")

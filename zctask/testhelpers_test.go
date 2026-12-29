@@ -84,7 +84,7 @@ func assertNoFieldResidue(t *testing.T, client redis.UniversalClient, q *Queue, 
 	}
 }
 
-// ---------------- 6.1 状态机不变量表（与差分 fuzz 的权威不变量共用） ----------------
+// ---------------- 状态机不变量表（与差分 fuzz 的权威不变量共用） ----------------
 
 type invariant struct {
 	name  string

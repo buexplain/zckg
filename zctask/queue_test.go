@@ -64,7 +64,7 @@ func TestRunLifecycleGuards(t *testing.T) {
 	if err := q.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "未注册任何任务处理器") {
 		t.Fatalf("空消费者应尽早报错，实际 %v", err)
 	}
-	// 4.4：只有「成功调用」才消耗一次性生命周期，空消费者的失败调用不得把队列置为 stopped。
+	// 只有「成功调用」才消耗一次性生命周期，空消费者的失败调用不得把队列置为 stopped。
 	if q.life.state.Load() != stateNew {
 		t.Fatal("未注册 handler 的 Run 失败不应消耗一次性生命周期")
 	}

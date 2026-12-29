@@ -4,7 +4,7 @@
 
 ## 项目概述
 
-`zckg`（模块路径 `github.com/buexplain/zckg`）是一个 Go 工具库集合，采用**模块化架构**，六个模块相互独立、无循环依赖：
+`zckg`（模块路径 `github.com/buexplain/zckg`）是一个 Go 工具库集合，采用**模块化架构**，八个模块相互独立、无循环依赖：
 
 | 模块 | 职责 | 核心文件 |
 |---|---|---|
@@ -14,6 +14,8 @@
 | `zcmodel` | 数据库模型代码生成：输入表结构，输出 Entity/DO 结构体与互转方法的 Go 源码，支持 AST 增量再生成 | `generate.go`、`build.go`、`columnTypeToGoType.go` |
 | `zcquit` | 优雅退出：全局可取消上下文 + 信号监听 + 分级清理 handler | `quit.go` |
 | `zclock` | 租约锁：`RedisLock` 基于 Redis 的 Lua 脚本原子校验 token，另有单机单进程实现 `LocalLock`；看门狗按 TTL/3 续期，失锁以 `ErrLockLost` 取消任务 ctx | `redisLock.go`、`localLock.go`、`locker.go`、`lockScript.lua`、`renewScript.lua`、`delScript.lua` |
+| `zccorn` | 定时任务调度：基于 `robfig/cron` 表达式的多实例周期幂等调度，任务级单飞任务锁（`zclock`）与周期幂等标记（Redis `SETNX` / 进程内 map）两道闸门，失锁以 `ErrLockLost` 取消任务 ctx，支持运行期注册/移除与两段式停止 | `scheduler.go`、`register.go`、`expression.go`、`run.go`、`ttl.go`、`period.go`、`config.go` |
+| `zctask` | 异步任务队列：固定 5 个 key + 单 HASH，9 个 Lua 脚本原子完成状态迁移，延迟/重试/死信/租约看门狗/优雅停机 | `queue.go`、`lifecycle.go`、`scripts.go`、`scheduler.go`、`executor.go`、`shutdown.go`、`lease.go`、`finalize.go`、`dead.go`、`*Script.lua` |
 
 - Go 版本：**1.27.0**（见 `go.mod`）
 - 依赖管理：Go Modules，添加依赖后运行 `go mod tidy`
@@ -48,6 +50,8 @@ docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 p
 ```
 
 - zclock 集成测试默认连接 `127.0.0.1:6379`（`REDIS_LOCK_TEST_ADDR` 可覆盖），TCP 不可达时 `t.Skip`，端口可达后的建连/Ping 失败一律 `Fatal`；`TestBusinessRedisEvictionAndRestart/restart` 额外依赖本地 docker 与本地已有的 Redis 镜像（`REDIS_LOCK_RESTART_IMAGE` 指定，未设置时依次探测 `redis:latest`、`redis:7-alpine`，不自动拉取），缺失时 `Skip`；`CLIENT PAUSE` 用例要求独占的测试 Redis 实例。
+- zccorn 包内单测（`zccorn/`）中依赖真实 Redis 的用例不可达时 `t.Skip`，统一用 `ZCCORN_TEST_REDIS_ADDR`（默认 `127.0.0.1:6379`）；`zccorn/integration` 集成测试**必须 Redis 可达，不可达直接 `Fatal` 不跳过**，跨进程用例用测试二进制自身作 helper 子进程（`ZCCORN_IT_WORKER` / `ZCCORN_IT_RESULT`），并用本地 TCP 故障代理按命令类型注入挂起。
+- zctask 包内 Redis 集成用例与 `zctask/integration` 均用 `ZCTASK_TEST_REDIS_ADDR`（默认 `127.0.0.1:6379`），TCP 不可达 `t.Skip`、连通后的错误一律视为真实失败；要求 **Redis 5.0+（推荐 7.x）**，因 Lua 脚本在 `TIME` 后继续写命令依赖 effects replication。Lua 差分 fuzz 的 Redis 差分执行由 `ZCTASK_ENGINE_FUZZ=1` 开启，普通 `go test` 只跑种子；`zctask/integration/faultproxy_test.go` 按命令类型注入延迟，故障注入用例禁 `t.Parallel()` 且用独立 `keyPrefix`，不对共用实例执行全局 `CLIENT PAUSE`。
 
 ```shell
 docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
@@ -65,7 +69,7 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 | `{模块}_extra_test.go` / `{模块}_extra_unit_test.go` | 同一被测模块内的扩展/边界用例（允许；不得跨模块聚合） |
 | `*_regression_test.go` | 回归锁死测试（如 zchttp `recursion_regression_test.go`） |
 | `{源码模块}_fuzz_test.go` / `{功能}_fuzz_test.go` | 模糊测试：zcdb 按被测源码/功能独立成文件（如 `builder_compile_fuzz_test.go`）；zclock 按源码拆分为 `redisLock_fuzz_test.go`（RedisLock 与共享预算函数）与 `localLock_fuzz_test.go`（LocalLock）；zchttp、zcmodel 的 `Fuzz*` 就近放入对应模块测试文件。种子、不变量与探索命令写在同文件注释中 |
-| `docs_examples_compile_test.go` | 文档示例代码的编译级校验（六个模块均有） |
+| `docs_examples_compile_test.go` | 文档示例代码的编译级校验（各模块均有） |
 | `docs_deviation_review_test.go` | 文档-代码偏离审查的回归锁死测试（zcdb、zchttp） |
 
 **各模块布局**：
@@ -75,6 +79,8 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 - **zcdb（fuzz）**：fuzz 目标按被测源码/功能命名 `*_fuzz_test.go`；种子、不变量与探索命令写在同文件注释中。
 - **zchttp / zcconfig / zcmodel / zcquit**：按被测源码文件一一对应命名（如 `binding_test.go`、`validate_test.go`、`openapi_test.go`、`httpEngine_test.go`、`cast_test.go`、`quit_test.go`），新用例就近加入对应文件。跨测试文件共享的请求执行/建连等 helper 放 `testhelpers_test.go`。
 - **zclock**：被测源码为 `redisLock.go`、`localLock.go` 与 `locker.go`，按功能拆分为 `redisLock_test.go`（取锁主流程与重复取锁）、`redisLock_{eval,hold,renew,release,deadlock,pttl}_test.go`、`redisLock_business_test.go`（跨进程业务语义）、`localLock_test.go`（单机单进程实现）、`localLock_business_test.go`（单机进程内业务语义，不依赖 Redis 与子进程）与 `locker_test.go`（`Locker` 接口），fuzz 目标按源码拆分集中放 `redisLock_fuzz_test.go` 与 `localLock_fuzz_test.go`；建连门控、脚本替身、日志捕获与收尾释放等共享基础设施放 `testhelpers_test.go`。文档示例的编译级校验放 `docs_examples_compile_test.go`（`usage.md` 的 go 块必须是完整程序，索引与维护者文档的片段用 text 块）。
+- **zctask**：按 10 节落地文件一一对应命名（`queue_test.go`、`lifecycle_test.go`、`task_test.go`、`config_test.go`、`keys_test.go`、`scripts_test.go`、`enqueue_test.go`、`handler_test.go`、`scheduler_test.go`、`executor_test.go`、`shutdown_test.go`、`lease_test.go`、`finalize_test.go`、`textutil_test.go`、`dead_test.go`、`errors_test.go`），`scripts_fuzz_test.go` 放 Lua 差分 fuzz 与进程内参考状态机，共享门控/seam 替身放 `testhelpers_test.go`，`scripts_test.go` 的 `scriptContracts` 做脚本契约静态校验；集成测试是独立包 `integration/`，`harness_test.go` 放真 Redis 守卫与命令计数、`faultproxy_test.go` 按命令类型注入延迟，其余按主题拆分（`zcquit` 引用属测试依赖）。
+- **zccorn**：按被测源码一一对应命名（`config_test.go`、`expression_test.go`、`failure_test.go`、`lock_test.go`、`new_test.go`、`period_test.go`、`register_test.go`、`run_test.go`、`scheduler_test.go`、`scheduler_stop_test.go`、`skip_test.go`、`store_local_test.go`、`ttl_test.go`），共享脚手架放 `testhelpers_test.go`；集成测试是独立包 `integration/`，`harness_test.go` 放真 Redis 守卫、子进程与四种场景脚手架，`faultproxy_test.go` 按命令类型制造挂起现场，其余按主题拆分；文档示例的编译级校验放 `docs_examples_compile_test.go`（`usage.md` 的 go 块必须是完整程序，索引/维护者文档片段用 text/shell 块）。
 
 ## 测试用例质量要求
 
@@ -132,6 +138,8 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
   - `zcquit/docs/zcquit.md`
   - `zchttp/docs/README.md`（入口 + 心智模型 + 文档/代码地图；分主题：`architecture.md`、`routing.md`、`request.md`、`parameter-binding.md`、`parameter-validate.md`、`middleware.md`、`http-engine-callback.md`、`openapi.md`、`reference.md`、`internals.md`、`recipes.md`）
   - `zclock/docs/README.md`（索引 + 能力边界 + 文档地图；分主题：`usage.md` 使用者视角、`maintainers.md` 维护者视角）
+  - `zccorn/docs/README.md`（索引 + 能力边界 + 文档地图；分主题：`usage.md` 使用者视角、`maintainers.md` 维护者视角）
+  - `zctask/docs/usage.md`（使用者视角：能力边界、快速开始、API 参考与语义；维护者视角见 `maintainers.md`，不设 README.md 索引）
 
 **四者一致性原则（必须遵守）**：任何修复或功能变更涉及代码、注释、文档、测试的，必须同步修改对应部分，禁止只改代码不改文档（或反之）。实现逻辑、函数注释、用户文档、回归测试用例必须保持严格一致。
 
@@ -161,3 +169,5 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 - **zcdb（时间文本扫描）**：`ScanStruct`/`ScanStructClose` 的 `loc` 参数是「无时区时间文本」的解释时区（nil 按 UTC），必须与连接 DSN 的 `loc` 一致，否则文本路径与 `parseTime=true` 的驱动路径得到不同时刻；Builder 终端方法由连接池按**主库** DSN 自动推导（MySQL 取 `loc` 参数、其余驱动 UTC），推导结果不对外暴露。
 - **zcdb（ctx 约定）**：连接池建连与路由入口一律接收并透传 ctx——`NewPool(ctx, cfg)`、`AddSlave(ctx, dsn)`、`PickReadDB(ctx)`、`SlaveStrategy.Pick(ctx, slaves)`，内部**禁止** `context.Background()`；`ConnectTimeout` 只是单次 Ping 的上限、与调用方 ctx 取交集，且仅在驱动遵守 `PingContext` 的 ctx 时有效。`PickWriteDB()` 刻意不带 ctx（固定返回主库、不经过策略，无可传播环节）。`Pool.Close()` / `DBDao.Close()` 无 ctx（`sql.DB.Close` 无 ctx 版本），但**网络 I/O 必须在锁外**：`Close` 锁内只摘除 `slaves`、锁外逐个 Close；`Ping` 锁内只快照 `slaves`、锁外逐个 Ping；`AddSlave` 锁内只 append、`sql.Open` + `Ping` 在锁外。回退到锁内 I/O 会让已取消 ctx 的查询卡在读路由上。
 - **zclock**：锁值是本周期唯一的 token，续期与删除必须在 Redis 端（Lua 脚本内）先校验 token 再动手，**不得**改成先读后写；续期与刷新脚本**绝不创建 key**，同 token 重发取锁**不重置 TTL**。失锁只关闭 `lost`、**不主动删锁**；正常释放**不取消**任务 ctx。已取消的 ctx 不向 Redis 发出任何命令；迟到的回包不采信，已发出但未确认的取锁写入按 token 清理。`NewRedisLock` 对 nil 客户端、空 key、`ttl < MinTTL` 必须 panic，`ttl == MinTTL` 必须接受。取锁与释放整段持有实例互斥锁（含其中的 Redis I/O），看门狗续期不持锁，`Context` 只在读快照时持锁。`LocalLock` 同样按 token 校验续期与删除，共享注册表按 key 分片并以 key 隔离；阻塞取锁等待条目通知（释放或自然过期时立即重试）；失锁不主动删锁，租约按 TTL 自然过期并由清理定时器移除条目；看门狗先关闭 `watchdogDone` 再写失锁日志，`Release` 等待看门狗退出不依赖日志写入。框架日志统一 `slog.Default()` 并携带 `"zckg", "zclock"`。
+- **zccorn**：一次触发必须**先取任务锁（zclock）再认领周期幂等标记**，锁未拿到/取锁失败不得写标记，标记未认领不得执行任务体；已认领周期的任务体 ctx 只随失锁或持锁超限以 `ErrLockLost` 取消，`StopScheduling` / `Stop` / 闸门预算到期 / 调用方取消不得打断在跑任务。`StartScheduling` 只能成功一次，状态单向 `idle → started → stopped`，停止后拒绝 `Register` 与 `StartScheduling`；`Unregister` 只阻止后续触发、不取消/不等待在飞任务。`New` 必须拒绝 `@every`（仅 `NewLocal` 允许），`New`/`NewLocal` 构造参数非法或 `Register` 校验失败时不得返回可用调度器、不得注册任何条目；判重以 `JobID` 为唯一条件。同名任务共享任务锁并取最短推导 TTL，`Job.LockTTL` 整名钉死、同名不同固定值必须报错且一条不注册；周期标记 key 必须由归一 `schedKey` 与 tick 桶号组成，等价表达式落到同一标记。锁 TTL 推导必须与启动时刻和主机本地时区无关（固定 UTC 参考时刻 + 前后窗口覆盖触发簇），且不得把 zclock 的 `MinTTL` panic 推迟到运行期。`NewLocal` 的进程内锁与标记按 keyPrefix/jobName 进程级共享。框架日志统一 `slog.Default()` 并携带 `"zckg", "zccorn"`。
+- **zctask**：9 个 Lua 脚本的 `KEYS` 恒为固定 5 个 key；`HDEL` 只能按 `keys.go` 固定 9 个字段后缀拼 `<id>:<field>` 一次传入，禁止 `HKEYS`/`HSCAN` 全表过滤。`reserve` 是唯一写 `token` 的路径，离开 processing 的三条路径（`ack`/`fail`/`reclaim`）必须同时 `ZREM processing` 与清空 `token`；`replayDead` 从 dead 重入队只重置残留字段。`now` 由脚本开头 `TIME` 取一次复用、时间值只传时长；`attempts` 只在 `reserve` 加 1，`reclaim` 不增加。租约 token 由 Go 侧生成并作 ARGV 传入，续期/确认在 Lua 内先校验 token 与 processing 成员身份（不匹配返回 0、不修改）。`reserve` 必须回传 `id` 作为后续确认链路的输入，并用 `ZSCORE` 防御索引重复副本。`Decode` 阶段任一 error 一律 `permanent=1`，`Handle` 阶段当且仅当 `errors.Is(err, ErrPermanent)`；recover 覆盖「原型 `Decode` 分发 + 新实例 `Handle`」整段。停机窗口 `W = 1s`、`C = 5s` 为固定内部常量，`Run` 返回 ⇒ 库自有后台 goroutine 全退出、此后无后台 Redis 调用（同步 API 不受限）；`Run` 每个 `*Queue` 只能成功调用一次，状态 `new → running → stopped` 由 `lifecycle.go` 单一持有。固定内部常量用包内 `var`，`clock`/脚本执行器/`logger` 为包内可注入 seam；框架日志统一 `slog.Default()` 并携带 `"zckg", "zctask"`。

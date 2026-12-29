@@ -1,6 +1,6 @@
 package zctask
 
-// taskFieldSuffixes 是 5.1 固定的 9 个 HASH 字段后缀，顺序与 Lua 脚本内的 FIELDS 一致。
+// taskFieldSuffixes 是固定的 9 个 HASH 字段后缀（见 docs/maintainers.md「Redis 数据模型」），顺序与 Lua 脚本内的 FIELDS 一致。
 // 所有脚本的 HDEL 都按这 9 项拼 <id>:<field> 一次传入，禁止 HKEYS/HSCAN 全表过滤。
 var taskFieldSuffixes = []string{
 	"type",

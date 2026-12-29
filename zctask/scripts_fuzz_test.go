@@ -10,8 +10,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Lua 脚本差分 fuzz（9.1）：
-//   - 权威断言：Redis 命令语义与 6.1 状态机不变量（stateInvariants，与 6.1 表驱动共用一表）；
+// Lua 脚本差分 fuzz：
+//   - 权威断言：Redis 命令语义与状态机不变量（stateInvariants，与 testhelpers_test.go 共用一表）；
 //   - 第二 oracle：下方进程内参考状态机 refModel，只做差分，报错先分流「实现错」还是「oracle 错」；
 //   - ZCTASK_ENGINE_FUZZ=1 才开启 fuzz 目标内的 Redis 差分执行，未设置时按 Redis 门控跳过，
 //     普通 go test 只跑种子与已存语料、不主动探索。
@@ -107,7 +107,7 @@ func (m *refModel) apply(op uint8, id string) {
 	}
 }
 
-// check 是 6.1 不变量在模型侧的等价断言（第二 oracle 自身也需自洽）。
+// check 是状态机不变量在模型侧的等价断言（第二 oracle 自身也需自洽）。
 func (m *refModel) check() error {
 	seen := make(map[string]bool)
 	for id, st := range m.state {

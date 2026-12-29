@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// scriptContract 是 6.2「ARGV 契约」「返回值契约」两表的可执行副本，
+// scriptContract 是 docs/maintainers.md「ARGV 契约」「返回值契约」两表的可执行副本，
 // 与 scripts.go 的 typed wrapper 签名及 *Script.lua 的注释锁死在一起。
 type scriptContract struct {
 	name    string
@@ -22,7 +23,7 @@ type scriptContract struct {
 	params  int // wrapper 参数个数（含 ctx，不含 receiver）
 }
 
-// scriptContracts 供 scripts_test.go 与 docs_deviation_review_test.go 共用。
+// scriptContracts 是 9 个 Lua 脚本契约的单一可执行清单。
 var scriptContracts = []scriptContract{
 	{"enqueue", []string{"id", "type", "payload", "delayMs", "maxAttempts"}, "nil", 6},
 	{"promote", nil, "0 ~ batch 条数", 1},
@@ -147,12 +148,33 @@ func TestScriptFieldsMatchLua(t *testing.T) {
 			fields = append(fields, g[1])
 		}
 		if strings.Join(fields, ",") != strings.Join(taskFieldSuffixes, ",") {
-			t.Fatalf("%s 的 FIELDS 与 5.1 固定 9 个后缀不一致: %v", name, fields)
+			t.Fatalf("%s 的 FIELDS 与 keys.go 固定 9 个后缀不一致: %v", name, fields)
 		}
 		checked++
 	}
 	if checked < 5 {
 		t.Fatalf("应至少 5 个脚本声明固定 FIELDS，实际 %d", checked)
+	}
+}
+
+func TestScriptEmbedFilesMatchContract(t *testing.T) {
+	body, err := os.ReadFile("scripts.go")
+	if err != nil {
+		t.Fatalf("读取 scripts.go: %v", err)
+	}
+	re := regexp.MustCompile(`//go:embed (\w+Script\.lua)`)
+	matches := re.FindAllStringSubmatch(string(body), -1)
+	if len(matches) != len(scriptContracts) {
+		t.Fatalf("embed 文件数应为 %d，实际 %d", len(scriptContracts), len(matches))
+	}
+	got := make(map[string]bool, len(matches))
+	for _, m := range matches {
+		got[m[1]] = true
+	}
+	for _, c := range scriptContracts {
+		if !got[c.name+"Script.lua"] {
+			t.Fatalf("缺少 %sScript.lua 的 go:embed 声明", c.name)
+		}
 	}
 }
 
@@ -169,6 +191,16 @@ func TestScriptWrappersMatchContract(t *testing.T) {
 			}
 			if got[0] != "ctx" {
 				t.Fatalf("%s wrapper 首参应为 ctx，实际 %v", c.name, got)
+			}
+			joined := strings.Join(got, ",")
+			for _, a := range c.argv {
+				arg := strings.SplitN(a, "（", 2)[0]
+				if arg == "type" {
+					arg = "pattern" // type 是 Go 关键字，wrapper 用 pattern
+				}
+				if arg != "" && !strings.Contains(joined, arg) {
+					t.Fatalf("%s wrapper 入参 %v 未覆盖 ARGV %s", c.name, got, arg)
+				}
 			}
 		})
 	}

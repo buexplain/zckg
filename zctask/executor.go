@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// executor 是单任务执行编排与并发槽位（7 节第 2、3 点）。
+// executor 是单任务执行编排与并发槽位。
 // 槽位在 handler 返回并置「任务已结束」后即释放，确认 goroutine 不占槽位，
 // 由 lifecycle 的确认计数与停机窗口 C 统一收口。
 type executor struct {
@@ -88,7 +88,7 @@ func (e *executor) closeIfIdleLocked() {
 }
 
 // start 已持有槽位；起一个执行 goroutine，返回时释放槽位。
-// issuedAt 是本次 reserve 的发令时刻，作为看门狗首次 safeUntil 的起点（见 6.3）。
+// issuedAt 是本次 reserve 的发令时刻，作为看门狗首次 safeUntil 的起点（见 docs/maintainers.md「消费者运行模型与停机时序」）。
 func (e *executor) start(t *reservedTask, token string, issuedAt time.Time) {
 	e.mu.Lock()
 	e.active++

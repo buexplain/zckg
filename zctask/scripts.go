@@ -10,7 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Lua 执行层：6.2「返回值契约」「ARGV 契约」两表即下方 9 个 typed wrapper 的签名，
+// Lua 执行层：docs/maintainers.md「返回值契约」「ARGV 契约」两表即下方 9 个 typed wrapper 的签名，
 // 是脚本契约的单一事实来源；调用方只调 wrapper，不重复拼 KEYS/ARGV 或解释返回值。
 //
 //go:embed enqueueScript.lua
@@ -40,7 +40,7 @@ var replayDeadScriptSource string
 //go:embed deleteDeadScript.lua
 var deleteDeadScriptSource string
 
-// scriptSources 供 docs_deviation_review_test.go 做 embed 文件名 ↔ 契约表的结构校验。
+// scriptSources 供 scripts_test.go 做 embed 文件名 ↔ 契约表的结构校验。
 func scriptSources() map[string]string {
 	return map[string]string{
 		"enqueue":    enqueueScriptSource,
@@ -55,7 +55,7 @@ func scriptSources() map[string]string {
 	}
 }
 
-// reservedTask 是 reserve 脚本的固定 7 项返回值（顺序与 6.2 返回值契约一致）。
+// reservedTask 是 reserve 脚本的固定 7 项返回值（顺序与 docs/maintainers.md「返回值契约」一致）。
 type reservedTask struct {
 	id          TaskID
 	pattern     string
@@ -66,7 +66,7 @@ type reservedTask struct {
 	runAt       int64 // Unix 毫秒
 }
 
-// scriptRunner 是 Queue 的包内可注入脚本执行器（9.1「测试 seam 约定」）。
+// scriptRunner 是 Queue 的包内可注入脚本执行器（包内可注入 seam）。
 type scriptRunner interface {
 	enqueue(ctx context.Context, id TaskID, pattern string, payload []byte, delayMs int64, maxAttempts int) error
 	promote(ctx context.Context) (int, error)

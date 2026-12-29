@@ -16,7 +16,7 @@ end
 
 if redis.call("HGET", KEYS[5], p .. "token") == ARGV[2] and redis.call("ZSCORE", KEYS[3], id) then
     redis.call("ZREM", KEYS[3], id)
-    -- HDEL 全部 9 个固定字段即同时清空 token，与 6.1 三条离开 processing 路径的不变量一致。
+    -- HDEL 全部 9 个固定字段即同时清空 token，与三条离开 processing 路径的不变量一致。
     delFields(id)
     return 1
 end

@@ -1,6 +1,6 @@
 package integration
 
-// 真 Redis 守卫、zcquit 接线脚手架与命令计数（9.1 独立 integration 包）。
+// 真 Redis 守卫、zcquit 接线脚手架与命令计数（独立 integration 包）。
 // 该包对 zcquit 的引用属测试依赖，不改变 zctask 包的模块边界。
 
 import (

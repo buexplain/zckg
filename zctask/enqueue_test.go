@@ -108,9 +108,9 @@ func TestEnqueueRedisIntegration(t *testing.T) {
 	fields := hfields(t, client, q, string(id))
 	if fields[0] != "send:email" || fields[1] != "raw\x00bytes" || fields[2] != "0" ||
 		fields[3] != "3" || fields[5] == nil {
-		t.Fatalf("入队字段不符合 5.1: %v", fields)
+		t.Fatalf("入队字段不符合固定 9 字段契约: %v", fields)
 	}
-	// 6.2 返回值契约：reserve 的首项 id 必须等于 Enqueue 的 TaskID。
+	// reserve 的首项 id 必须等于 Enqueue 的 TaskID。
 	task, err := q.scripts.reserve(ctx, "tok-enqueue", 30000)
 	if err != nil || task == nil || task.id != id {
 		t.Fatalf("reserve 应回传同一 id: %+v %v", task, err)

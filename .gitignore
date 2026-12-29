@@ -1,6 +1,7 @@
 .idea
 .qoder
 .dsh
+.workbuddy/
 /review/
 
 # Go 覆盖率产物

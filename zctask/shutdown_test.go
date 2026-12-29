@@ -117,7 +117,7 @@ func TestShutdownWindowCCancelsAdmittedConfirmBeforeStart(t *testing.T) {
 	}
 }
 
-// TestShutdownWindowCCancelsInFlightConfirm 锁死 7 节第 4 点核心不变量：
+// TestShutdownWindowCCancelsInFlightConfirm 锁死停机确认收口核心不变量：
 // 窗口 C 到点仍有在飞确认时，取消其预算 ctx 并等其退出，Run 返回后不得残留确认 goroutine。
 func TestShutdownWindowCCancelsInFlightConfirm(t *testing.T) {
 	q, fs, fc, _ := newTestQueueWithSeams(t, WithLease(MinLease))

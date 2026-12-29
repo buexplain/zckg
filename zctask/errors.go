@@ -26,7 +26,7 @@ const (
 	stageUnregistered
 )
 
-// classify 是 3.4、6.4、7 节第 3 点与 8 节的单一判定点：
+// classify 是错误分类、日志级别与 last_error 文本的单一判定点：
 // 返回 permanent（是否 fail(permanent=1)）、日志级别与 last_error 文本（截断由 textutil.go 负责）。
 //
 // 分阶段口径：Decode 阶段任一 error（含 (nil, nil)）一律 permanent；Handle 阶段

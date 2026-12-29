@@ -168,7 +168,7 @@ func TestDeadLetterEvictionBounded(t *testing.T) {
 	if n, err := client.LLen(ctx, k.dead).Result(); err != nil || n != 2 {
 		t.Fatalf("有界循环应收敛到 deadMaxLen=2，实际 %d %v", n, err)
 	}
-	// 被淘汰的 4 条记录必须逐项清理干净（5.1 固定 9 个后缀）。
+	// 被淘汰的 4 条记录必须逐项清理干净（固定 9 个字段后缀）。
 	remaining, err := client.LRange(ctx, k.dead, 0, -1).Result()
 	if err != nil {
 		t.Fatal(err)

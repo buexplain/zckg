@@ -13,7 +13,7 @@ var confirmBudget = 5 * time.Second
 // last_error 文本由 textutil.go 在 Go 侧按 rune 边界截断后作 ARGV 传入。
 //
 // 「是否进死信」除 classify 裁决的 permanent 外还取决于尝试次数是否耗尽
-// （fail 脚本按 attempts >= max_attempts 判定），因此日志级别在耗尽时提升为 ERROR（见 8 节）。
+// （fail 脚本按 attempts >= max_attempts 判定），因此日志级别在耗尽时提升为 ERROR（见 docs/maintainers.md「日志分级」）。
 func (q *Queue) finalize(ctx context.Context, t *reservedTask, token string, err error, stage failureStage) {
 	// ctx 是 lifecycle 在确认准入时原子登记过的独立预算 ctx；窗口 C 到点可统一取消。
 	attrs := append(q.taskAttrs(t.id, t.pattern), "attempt", t.attempt)
@@ -45,7 +45,7 @@ func (q *Queue) finalize(ctx context.Context, t *reservedTask, token string, err
 		return
 	}
 
-	// 尝试次数耗尽同样进死信：8 节要求「任务进入死信（含原因：重试耗尽）」记 ERROR。
+	// 尝试次数耗尽同样进死信：任务进入死信（含原因：重试耗尽）记 ERROR。
 	deadLetter := permanent || t.attempt >= t.maxAttempts
 	msg := "zctask: handler 返回错误但将重试"
 	switch {

@@ -10,7 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// DeadTask 是死信队列中的任务记录（字段与 Redis 任务记录的映射见设计稿 5.2）。
+// DeadTask 是死信队列中的任务记录（字段与 Redis 任务记录的映射见 docs/maintainers.md「Redis 数据模型」）。
 type DeadTask struct {
 	ID          TaskID
 	Pattern     string

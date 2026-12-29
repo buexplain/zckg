@@ -1,7 +1,7 @@
 -- renew：看门狗续期，只续期、绝不创建。KEYS = ready/delayed/processing/dead/tasks
 -- ARGV: id, token, leaseMs
 -- 返回值：1 续期成功 / 0 token 不匹配或 processing 成员缺失（Go 侧判失租约；
--- 任务已结束时静默退出，见 6.3 竞态说明）。
+-- 任务已结束时静默退出，避免确认与续期竞态）。
 local t = redis.call("TIME")
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 

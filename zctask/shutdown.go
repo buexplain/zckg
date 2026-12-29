@@ -8,7 +8,7 @@ var (
 	windowC = 5 * time.Second
 )
 
-// shutdown 实现 7 节第 4 点：阶段 ① 排空（至 ShutdownTimeout）、阶段 ② 强制取消与 W/C 两段收尾。
+// shutdown 实现两阶段优雅停机：阶段 ① 排空（至 ShutdownTimeout）、阶段 ② 强制取消与 W/C 两段收尾。
 // 两条路径共用确认收口窗口 C，返回前库自有后台 goroutine 已全部退出。
 func (q *Queue) shutdown(e *executor, schedDone <-chan struct{}) error {
 	<-schedDone // 轮询 goroutine 已退出：不再 reserve / promote / reclaim / 启动新 handler

@@ -11,7 +11,7 @@ func TestQueueConfigDefaults(t *testing.T) {
 	if c.concurrency != 10 || c.pollInterval != time.Second || c.lease != 30*time.Second ||
 		c.shutdownTimeout != 10*time.Second || c.maxAttempts != 3 ||
 		c.backoffBase != 5*time.Second || c.backoffCap != 5*time.Minute || c.deadMaxLen != 1000 {
-		t.Fatalf("默认值偏离 11 节决策 1: %+v", c)
+		t.Fatalf("默认值偏离文档约定: %+v", c)
 	}
 	if err := c.validate(); err != nil {
 		t.Fatalf("默认配置应合法: %v", err)
@@ -101,17 +101,17 @@ func TestDurationMs(t *testing.T) {
 	if got := durationMs(1500 * time.Millisecond); got != 1500 {
 		t.Fatalf("durationMs 应换算毫秒，实际 %d", got)
 	}
-	// 5.2：配置时长换算为 Lua ARGV 的毫秒数值，不传绝对时间戳。
+	// 配置时长换算为 Lua ARGV 的毫秒数值，不传绝对时间戳。
 	if got := durationMs(5 * time.Minute); got != 300000 {
 		t.Fatalf("durationMs(5m)=%d", got)
 	}
-	// lease/backoff 按毫秒截断（与 6.3 leaseBudget 的截断口径一致）。
+	// lease/backoff 按毫秒截断（与看门狗 leaseBudget 的截断口径一致）。
 	if got := durationMs(1500 * time.Microsecond); got != 1 {
 		t.Fatalf("durationMs 应截断，实际 %d", got)
 	}
 }
 
-// TestDelayMsRoundsUp 锁死 6.5「不早于 runAt」：正延迟向上取整，0 仍等价立即执行。
+// TestDelayMsRoundsUp 锁死「不早于 runAt」：正延迟向上取整，0 仍等价立即执行。
 func TestDelayMsRoundsUp(t *testing.T) {
 	cases := []struct {
 		in   time.Duration

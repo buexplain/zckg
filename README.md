@@ -1,6 +1,6 @@
 # zckg
 
-`zckg` 是一个 Go 语言应用开发工具库，提供配置管理、数据库访问、HTTP 服务、模型代码生成、优雅退出与 Redis 租约锁六个相互独立的模块，可按需组合使用，构建完整的
+`zckg` 是一个 Go 语言应用开发工具库，提供配置管理、数据库访问、HTTP 服务、模型代码生成、优雅退出、Redis 租约锁、定时任务调度与异步任务队列八个相互独立的模块，可按需组合使用，构建完整的
 Web 应用开发链路。
 
 - 模块路径：`github.com/buexplain/zckg`
@@ -17,6 +17,8 @@ Web 应用开发链路。
 | [zcmodel](zcmodel)   | 数据库模型代码生成：输入表结构，输出 Entity/DO 结构体与 `ToDO` 转换方法的 Go 源码，支持 AST 增量再生成（保留用户自定义代码）                                   | [zcmodel/docs](zcmodel/docs/README.md)    |
 | [zcquit](zcquit)     | 优雅退出：全局可取消上下文 + 信号监听（SIGTERM/SIGINT/SIGQUIT）+ 分级清理 handler，支持 `Shutdown()` 主动触发                        | [zcquit.md](zcquit/docs/zcquit.md)       |
 | [zclock](zclock)     | 租约锁：`RedisLock` 基于 Redis（Lua 脚本在服务端原子校验 token），另有单机单进程实现 `LocalLock`；看门狗按 TTL/3 续期，失锁以 `ErrLockLost` 取消任务 ctx，支持重复取锁刷新租约 | [zclock/docs](zclock/docs/README.md)   |
+| [zccorn](zccorn) | 定时任务调度：基于 `robfig/cron` 表达式的多实例周期幂等调度，任务级单飞任务锁（`zclock`）与周期幂等标记双重闸门，失锁以 `ErrLockLost` 取消任务 ctx，支持运行期注册/移除与两段式停止 | [zccorn/docs](zccorn/docs/README.md) |
+| [zctask](zctask) | 基于 Redis 的异步任务队列：固定 5 个 key + 单 HASH、Lua 原子状态迁移，延迟任务、指数退避重试、死信管理、租约续期与优雅停机，投递语义 at-least-once | [zctask/docs](zctask/docs/usage.md) |
 
 ## 安装
 
@@ -183,6 +185,30 @@ if err := runJob(taskCtx); err != nil {
 }
 ```
 
+- **zccorn**：定时任务调度（`New` / `NewLocal` / `Register` / `Unregister` / `NewJobID` / `StartScheduling` / `StopScheduling` / `Stop` / `HasJobs`，以及 `Job`、`Option`、`ErrDuplicateJob`、`ErrLockLost` 详见 [zccorn/docs/usage.md](zccorn/docs/usage.md)）：
+
+```go
+scheduler, err := zccorn.New(redisClient, "myapp") // keyPrefix 派生任务锁与周期标记 key
+if err != nil {
+    return err
+}
+_, err = scheduler.Register(zccorn.Job{
+    Name:       "daily-report", // 同名任务共用一把任务级锁
+    Expression: "0 30 9 * * *", // 6 字段（秒起步）；5 字段与 @daily 等描述符同样支持
+    Run: func(ctx context.Context) error {
+        return runJob(ctx) // 只有失锁/持锁超限才以 zccorn.ErrLockLost 取消
+    },
+})
+if err != nil {
+    return err // 表达式非法、重复 JobID、锁 TTL 冲突等：失败时一条都不注册
+}
+if err := scheduler.StartScheduling(); err != nil {
+    return err
+}
+defer scheduler.Stop()           // 等待在跑任务退出，最多 stopTimeout（默认 10s）
+defer scheduler.StopScheduling() // 立即停止后续触发，不等待在跑任务
+```
+
 ## 测试
 
 ```bash
@@ -194,7 +220,9 @@ go test ./...
 - 数据库集成测试（`*_integration_test.go`）：MySQL / PostgreSQL 连接 `127.0.0.1:3306` / `127.0.0.1:5432`，不可达时 `t.Skip`；SQLite 使用纯 Go 驱动，无需外部数据库，执行失败不因“环境不可达”跳过。
 - zcquit 信号/子进程集成测试（`quit_signal*_test.go`）：向隔离子进程投递真实 OS 信号，不依赖数据库。Windows 控制事件与 Unix 信号用例按平台构建条件选择；环境无法投递信号时明确跳过。helper 的普通父进程入口 Skip 不代表真实信号用例跳过，应结合 `go test -v` 输出判断。
 - zclock 集成测试（`zclock/` 中经 `redisForTest` 建连的用例）：默认连接 `127.0.0.1:6379`，可用 `REDIS_LOCK_TEST_ADDR` 覆盖，TCP 不可达时 `t.Skip`，建连后的失败一律视为真实错误；`TestBusinessRedisEvictionAndRestart/restart` 额外依赖本地 docker 与 `redis:7-alpine` 镜像，缺失时 Skip；`CLIENT PAUSE` 用例要求独占的测试 Redis 实例。
-- zclock 模糊测试（`redisLock_fuzz_test.go`）：普通 `go test` 运行纯函数目标的种子与 `testdata/fuzz` 已存语料；`FuzzLockScriptsAgainstModel` 需设置 `ZCLOCK_ENGINE_FUZZ=1` 才运行。探索任一目标需额外加 `-fuzz`（各目标的种子、不变量与探索命令见文件头注释）。
+- zclock 模糊测试（`redisLock_fuzz_test.go`、`localLock_fuzz_test.go`）：普通 `go test` 运行纯函数与进程内目标的种子及 `testdata/fuzz` 已存语料；`FuzzLockScriptsAgainstModel` 需设置 `ZCLOCK_ENGINE_FUZZ=1` 才运行。探索任一目标需额外加 `-fuzz`（各目标的种子、不变量与探索命令见文件头注释与 [zclock/docs/maintainers.md](zclock/docs/maintainers.md#7-fuzz-目标)）。
+- zccorn 包内单测（`go test ./zccorn`）：本地后端（`NewLocal`）用例不碰 Redis；使用真实 Redis 的用例经 `testRedis` 建连，不可达时 `t.Skip`，可用 `ZCCORN_TEST_REDIS_ADDR` 覆盖（默认 `127.0.0.1:6379`）。
+- zccorn 集成测试（`zccorn/integration`）：**必须 Redis 可达，不可达直接失败不跳过**；默认 `127.0.0.1:6379`，可用 `ZCCORN_TEST_REDIS_ADDR` 覆盖。跨进程用例用测试二进制自身作为 helper 子进程（`ZCCORN_IT_WORKER` / `ZCCORN_IT_RESULT`）模拟多实例，并用本地 TCP 故障代理按命令类型注入挂起；全量约需数分钟。
 
 ### 测试覆盖率
 
@@ -206,8 +234,9 @@ go test ./...
 | zcmodel  | 99.1% |
 | zcquit   | 98.4% |
 | zclock   | 100.0% |
+| zccorn   | 94.7% |
 
-> 语句覆盖率：zclock 与 zchttp 为 2026-12-16 实测，zcconfig 为 2026-12-21 实测，其余模块为 2026-12-12 实测；运行 `go test ./... -cover` 复现（zcdb 集成测试在数据库可达时计入，zclock 集成测试在 Redis 可达时计入）。zcconfig 未覆盖语句仅剩 `config.go` 中 1 条不可达的 `return def`（`Config` 循环之后）；数值转换安全子集与 `.env` 解析（dotenv 常用语法、fail-fast、脱敏错误）均已由测试锁死。
+> 语句覆盖率：zclock 为 2026-12-29 实测，zchttp 为 2026-12-16 实测，zcconfig 为 2026-12-21 实测，zccorn 为 2026-12-29 实测（`go test ./zccorn -cover`，包内单测口径；`zccorn/integration` 为独立包未计入），其余模块为 2026-12-12 实测；运行 `go test ./... -cover` 复现（zcdb 集成测试在数据库可达时计入，zclock 集成测试在 Redis 可达时计入）。zcconfig 未覆盖语句仅剩 `config.go` 中 1 条不可达的 `return def`（`Config` 循环之后）；数值转换安全子集与 `.env` 解析（dotenv 常用语法、fail-fast、脱敏错误）均已由测试锁死。
 
 本地准备 MySQL / PostgreSQL / Redis 测试环境：
 
@@ -227,6 +256,7 @@ zckg/
 ├── zcmodel/    # 模型代码生成模块（含 docs/ 文档）
 ├── zcquit/     # 优雅退出模块（含 docs/ 文档）
 ├── zclock/     # 租约锁模块（RedisLock / LocalLock，含 docs/ 文档）
+├── zccorn/     # 定时任务调度模块（多实例周期幂等调度，含 docs/ 文档）
 ├── AGENTS.md   # 面向 AI 编码代理的仓库工作指南
 ├── LICENSE     # Apache-2.0
 └── go.mod

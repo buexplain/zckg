@@ -133,13 +133,13 @@ func WithDeadLetterMaxLen(n int) Option {
 	return func(c *queueConfig) { c.deadMaxLen = n }
 }
 
-// durationMs 按 5.2 时间口径把配置时长换算为 Lua ARGV 的毫秒数值（截断，与 6.3 的毫秒截断口径一致）。
+// durationMs 按 Redis 服务端时间口径把配置时长换算为 Lua ARGV 的毫秒数值（截断，与看门狗 leaseBudget 的毫秒截断口径一致）。
 func durationMs(d time.Duration) int64 {
 	return int64(d / time.Millisecond)
 }
 
-// delayMs 把入队/重放延迟换算为毫秒：正延迟向上取整，保证 6.5「不早于 runAt」；
-// 0 仍等价立即执行（4.2），负值已在选项校验阶段被拒绝。
+// delayMs 把入队/重放延迟换算为毫秒：正延迟向上取整，保证不早于 runAt；
+// 0 仍等价立即执行，负值已在选项校验阶段被拒绝。
 func delayMs(d time.Duration) int64 {
 	if d <= 0 {
 		return 0

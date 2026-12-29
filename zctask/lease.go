@@ -36,13 +36,13 @@ type watchdog struct {
 	attempt int
 	token   string
 	cancel  context.CancelCauseFunc
-	start   time.Time // 首次 safeUntil 起点：本次 reserve 的发令时刻（6.3）
+	start   time.Time // 首次 safeUntil 起点：本次 reserve 的发令时刻
 	ended   atomic.Bool
 	stopCh  chan struct{}
 	once    sync.Once
 }
 
-// newWatchdog 以 reservedTask 携带日志字段（8 节要求任务相关日志带 task_id/pattern/attempt）；
+// newWatchdog 以 reservedTask 携带日志字段（task_id/pattern/attempt）；
 // issuedAt 为 reserve 发令时刻，用作首次 safeUntil 的起点。
 func (q *Queue) newWatchdog(t *reservedTask, token string, cancel context.CancelCauseFunc, issuedAt time.Time) *watchdog {
 	return &watchdog{
@@ -90,7 +90,7 @@ func (w *watchdog) run() {
 		}
 
 		renewCtx, cancel := context.WithTimeout(context.Background(), renewTimeoutFor(lease))
-		issued := w.q.clock.now() // 上次续期发令时刻：safeUntil 以它为起点（6.3）
+		issued := w.q.clock.now() // 上次续期发令时刻：safeUntil 以它为起点
 		ok, err := w.q.scripts.renew(renewCtx, w.id, w.token, durationMs(lease))
 		cancel()
 		if w.ended.Load() {
@@ -115,7 +115,7 @@ func (w *watchdog) run() {
 	}
 }
 
-// attrs 返回任务相关日志字段（8 节：task_id / pattern / attempt）。
+// attrs 返回任务相关日志字段（task_id / pattern / attempt）。
 func (w *watchdog) attrs() []any {
 	return []any{"task_id", string(w.id), "pattern", w.pattern, "attempt", w.attempt}
 }

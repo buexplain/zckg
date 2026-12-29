@@ -82,7 +82,7 @@ type TaskHandler interface {
 	Handle(ctx context.Context, info TaskInfo) error
 }
 
-// msTime 把 Redis 服务端毫秒时间戳换算为 UTC time.Time（5.2 字段映射）。
+// msTime 把 Redis 服务端毫秒时间戳换算为 UTC time.Time（见 docs/maintainers.md「Redis 数据模型」）。
 func msTime(ms int64) time.Time {
 	return time.UnixMilli(ms).UTC()
 }

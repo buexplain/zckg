@@ -87,7 +87,7 @@ func TestFinalizePermanentAndDecodeStage(t *testing.T) {
 	}
 }
 
-// TestFinalizeExhaustedIsDeadLetterError 锁死 8 节分级：重试耗尽同样进死信，必须记 ERROR
+// TestFinalizeExhaustedIsDeadLetterError 锁死死信分级：重试耗尽同样进死信，必须记 ERROR
 // 且带 task_id/pattern/attempt；未耗尽的可重试错误才是 WARN。
 func TestFinalizeExhaustedIsDeadLetterError(t *testing.T) {
 	q, _, _, cl := newTestQueueWithSeams(t)
@@ -108,7 +108,7 @@ func TestFinalizeExhaustedIsDeadLetterError(t *testing.T) {
 	}
 }
 
-// TestFinalizeUnregisteredExhaustedIsError 锁死 9.2 场景 13：始终无实例注册时耗尽后进死信（ERROR）。
+// TestFinalizeUnregisteredExhaustedIsError 锁死未注册 Pattern 耗尽语义：始终无实例注册时耗尽后进死信（ERROR）。
 func TestFinalizeUnregisteredExhaustedIsError(t *testing.T) {
 	q, fs, _, cl := newTestQueueWithSeams(t)
 	finalizeForTest(t, q, task("id-9", "send:new", 3, 3), "tok-9", fmt.Errorf("send:new"), stageUnregistered)

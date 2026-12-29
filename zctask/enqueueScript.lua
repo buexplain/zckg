@@ -1,7 +1,7 @@
 -- enqueue：投递。KEYS = ready/delayed/processing/dead/tasks
 -- ARGV: id, type, payload, delayMs, maxAttempts
 -- 返回值：无 return（nil）；任务 ID 由 Go 侧生成后作 ARGV 传入。
--- 时间值只传时长，now 由脚本开头 redis.call("TIME") 取一次后全脚本复用（见设计稿 5.2）。
+-- 时间值只传时长，now 由脚本开头 redis.call("TIME") 取一次后全脚本复用（见 docs/maintainers.md「Redis 数据模型」）。
 local t = redis.call("TIME")
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 
@@ -22,7 +22,7 @@ redis.call("HSET", KEYS[5],
     p .. "run_at", runAt)
 
 -- token / last_error / failed_at 不写入：reserve 是唯一写 token 的路径，
--- 「清空」统一用 HDEL（见 5.1 与 6.2 reclaim 脚本规格）。
+-- 「清空」统一用 HDEL（见 docs/maintainers.md「Redis 数据模型」与「状态机与 Lua 脚本契约」）。
 if delayMs > 0 then
     redis.call("ZADD", KEYS[2], runAt, id)
 else

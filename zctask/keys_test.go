@@ -49,7 +49,7 @@ func TestTaskFieldSuffixes(t *testing.T) {
 	want := []string{"type", "payload", "attempts", "max_attempts", "created_at",
 		"run_at", "token", "last_error", "failed_at"}
 	if len(taskFieldSuffixes) != 9 {
-		t.Fatalf("5.1 固定字段后缀应为 9 项，实际 %d", len(taskFieldSuffixes))
+		t.Fatalf("固定字段后缀应为 9 项，实际 %d", len(taskFieldSuffixes))
 	}
 	for i := range want {
 		if taskFieldSuffixes[i] != want[i] {
