@@ -139,7 +139,7 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
   - `zchttp/docs/README.md`（入口 + 心智模型 + 文档/代码地图；分主题：`architecture.md`、`routing.md`、`request.md`、`parameter-binding.md`、`parameter-validate.md`、`middleware.md`、`http-engine-callback.md`、`openapi.md`、`reference.md`、`internals.md`、`recipes.md`）
   - `zclock/docs/README.md`（索引 + 能力边界 + 文档地图；分主题：`usage.md` 使用者视角、`maintainers.md` 维护者视角）
   - `zccorn/docs/README.md`（索引 + 能力边界 + 文档地图；分主题：`usage.md` 使用者视角、`maintainers.md` 维护者视角）
-  - `zctask/docs/usage.md`（使用者视角：能力边界、快速开始、API 参考与语义；维护者视角见 `maintainers.md`，不设 README.md 索引）
+  - `zctask/docs/README.md`（索引 + 能力边界 + 文档地图；分主题：`usage.md` 使用者视角、`maintainers.md` 维护者视角）
 
 **四者一致性原则（必须遵守）**：任何修复或功能变更涉及代码、注释、文档、测试的，必须同步修改对应部分，禁止只改代码不改文档（或反之）。实现逻辑、函数注释、用户文档、回归测试用例必须保持严格一致。
 
