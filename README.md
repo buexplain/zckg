@@ -72,10 +72,10 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	// 第四参数为列映射标签名（空串使用 db），第五参数为 SQL 注释（空串禁用）
-	db, err := zcdb.NewDBDao(pool, "sqlite", func(ctx context.Context, grammar zcdb.Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	// TagName 为列映射标签名（空串使用 db），Comment 为 SQL 注释（空串禁用）
+	db, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: func(ctx context.Context, grammar zcdb.Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		slog.Default().Info(sqlStr, "args", args)
-	}, "", "")
+	}, TagName: "", Comment: ""})
 	if err != nil {
 		panic(err)
 	}
@@ -158,7 +158,7 @@ CREATE TABLE users (
 }
 ```
 
-> 示例中的 `zcdb.NewDBDao` 必须传五个参数：第四参数为列映射标签名（空串使用 `db`），第五参数为默认 SQL **短业务标识**（空串禁用）；旧调用末尾补 `""` 保留无注释基线。默认值由新 Builder 复制，`Comment` 可覆盖/清空，`Clone` 保留当前值；DAO 原始 SQL 与 Schema 不自动追加。控制字符（`unicode.IsControl`）、`*`、`/` 与 `\` 会替换为空格、去首尾空白并按 255 rune 截断，不得透传外部输入、请求体或秘密。
+> 示例中的 `zcdb.NewDBDao` 接收 `zcdb.DBDaoConfig`：`TagName` 为列映射标签名（空串使用 `db`），`Comment` 为默认 SQL **短业务标识**（空串禁用）。默认值由新 Builder 复制，`Comment` 可覆盖/清空，`Clone` 保留当前值；DAO 原始 SQL 与 Schema 不自动追加。控制字符（`unicode.IsControl`）、`*`、`/` 与 `\` 会替换为空格、去首尾空白并按 255 rune 截断，不得透传外部输入、请求体或秘密。
 >
 > handler 的签名固定为 `func(ctx context.Context, req Req) (Res, error)`，其中 Req/Res 必须是**结构体或结构体指针**
 > ，注册时校验不通过会 panic（见 [routing.md](zchttp/docs/routing.md)）；生产代码中建议使用 [zcmodel](zcmodel/docs/README.md)
@@ -309,6 +309,7 @@ zckg/
 ├── zclock/     # 租约锁模块（RedisLock / LocalLock，含 docs/ 文档）
 ├── zccorn/     # 定时任务调度模块（多实例周期幂等调度，含 docs/ 文档）
 ├── zctask/     # 异步任务队列模块（Redis + Lua 原子状态迁移，含 docs/ 文档）
+├── internal/   # 模块间内部共享实现（boundedcache 有界缓存，外部不可导入）
 ├── AGENTS.md   # 面向 AI 编码代理的仓库工作指南
 ├── LICENSE     # Apache-2.0
 ├── NOTICE      # Apache-2.0 归属声明
