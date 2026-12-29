@@ -9,7 +9,7 @@ ctx + PoolConfig{DriverName, DSN, SlaveDSNs, 池参数, ConnectTimeout, SlaveStr
         │ NewPool：sql.Open → SetMaxOpenConns/SetMaxIdleConns/SetConnMaxLifetime → Ping（ctx ∩ ConnectTimeout）
         ▼
       Pool（master *sql.DB + slaves []*sql.DB + SlaveStrategy）
-        │ NewDBDao(pool, dialect, onSQL, tagName, comment)
+        │ NewDBDao(DBDaoConfig{Pool, Dialect, OnSQL, TagName, Comment})
         ▼
      DBDao（pool + grammar + tagName + comment + onSQL）
 ```

@@ -984,7 +984,7 @@ func TestMySQLInteg_TextTimeMatchesDriverLocation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("建池失败: %v", err)
 			}
-			dao, err := NewDBDao(pool, "mysql", nil, "", "")
+			dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: ""})
 			if err != nil {
 				t.Fatalf("建 DAO 失败: %v", err)
 			}

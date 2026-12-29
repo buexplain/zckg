@@ -8,8 +8,9 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/buexplain/zckg/internal/boundedcache"
 )
 
 // scanFieldInfo 缓存的扫描字段信息，用于列名到结构体字段的映射。
@@ -18,8 +19,9 @@ type scanFieldInfo struct {
 	columnIndex map[string][]int
 }
 
-// scanCache 扫描结果的字段映射缓存，按（类型, 标签名）复合键缓存。
-var scanCache sync.Map // map[structCacheKey]*scanFieldInfo
+// scanCache 扫描结果的字段映射缓存，按（类型, 标签名）复合键有界缓存，
+// 上限与淘汰策略同 structCache（见 reflect.go）。
+var scanCache = boundedcache.New[structCacheKey, *scanFieldInfo](maxStructCacheEntries)
 
 // timeType 是 time.Time 的反射类型，用于识别「文本 → 时间字段」的解析路径。
 var timeType = reflect.TypeOf(time.Time{})
@@ -135,17 +137,13 @@ func getScanFieldInfo(t reflect.Type, tagName string) *scanFieldInfo {
 		tagName = defaultTagName
 	}
 	key := structCacheKey{typ: t, tag: tagName}
-	if cached, ok := scanCache.Load(key); ok {
-		return cached.(*scanFieldInfo)
-	}
-
-	info := &scanFieldInfo{
-		columnIndex: make(map[string][]int),
-	}
-	buildScanFields(t, info, tagName)
-
-	scanCache.Store(key, info)
-	return info
+	return scanCache.GetOrBuild(key, func() *scanFieldInfo {
+		info := &scanFieldInfo{
+			columnIndex: make(map[string][]int),
+		}
+		buildScanFields(t, info, tagName)
+		return info
+	})
 }
 
 // buildScanFields 构建扫描字段映射，复用 collectStructFields 的外层优先展开结果。

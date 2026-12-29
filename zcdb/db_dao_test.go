@@ -28,7 +28,7 @@ func TestDBDao_Grammar(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.dialect, func(t *testing.T) {
-			dao, err := NewDBDao(pool, c.dialect, nil, "", "")
+			dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: c.dialect, OnSQL: nil, TagName: "", Comment: ""})
 			if err != nil {
 				t.Fatalf("NewDBDao(%q) 返回错误: %v", c.dialect, err)
 			}
@@ -71,7 +71,7 @@ func TestDBDao_Grammar(t *testing.T) {
 // 且 DAO 内部实例的计数器始终保持初始值（编译只在克隆副本上累加，不留残状态）。
 func TestDBDao_Grammar_PostgresCounterUntouched(t *testing.T) {
 	pool := openSQLiteTestDB(t).Pool()
-	dao, err := NewDBDao(pool, "postgresql", nil, "", "")
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "postgresql", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("NewDBDao(postgresql) 返回错误: %v", err)
 	}
@@ -103,9 +103,7 @@ func TestDBDao_Grammar_PostgresCounterUntouched(t *testing.T) {
 func TestDBDao_SlowSQLCallbackReceivesGrammar(t *testing.T) {
 	pool := openSQLiteTestDB(t).Pool()
 	var got Grammar
-	dao, err := NewDBDao(pool, "sqlite",
-		func(_ context.Context, grammar Grammar, _ time.Duration, _ string, _ []any) { got = grammar },
-		"", "")
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: func(_ context.Context, grammar Grammar, _ time.Duration, _ string, _ []any) { got = grammar }, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("NewDBDao 返回错误: %v", err)
 	}

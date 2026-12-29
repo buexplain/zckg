@@ -20,7 +20,7 @@ type SchemaInspector interface {
 - `DBDao.Schema()` 等价于 `NewSchemaInspector(dao)`；后者按 DAO 持有的 Grammar **具体类型**分派到 `MySQLSchemaInspector`、`PostgresSchemaInspector`、`SQLiteSchemaInspector`。
 - Grammar 不是这三个内置类型（包括 nil）时返回 `ErrSchemaGrammarNotSupported`，错误消息用 `%T` 带出实际类型，不返回半成品 inspector。
 - 元数据查询走 `dao.Query`：`ctx` 未携带事务时按读路由选连接（见 [execution-routing](../concepts/execution-routing.md)），携带本 Pool 的事务时走事务连接；`ctx` 属于其它 Pool 时返回 `ErrTxOwnerMismatch`。
-- **不追加 DAO 默认注释**：即使 `NewDBDao` 第五参数配置了短业务标识，Schema 查询也不会追加；慢 SQL 回调仍能观察到实际执行的原始 SQL。
+- **不追加 DAO 默认注释**：即使 `DBDaoConfig.Comment`配置了短业务标识，Schema 查询也不会追加；慢 SQL 回调仍能观察到实际执行的原始 SQL。
 - 参数绑定按方言：MySQL 用 `?`、PostgreSQL 用 `$1`、SQLite 的 `PRAGMA` 没有占位符（表名经 `Grammar.WrapTable` 包裹后拼接，见 [dialect-matrix](dialect-matrix.md)）。
 
 ```go

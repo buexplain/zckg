@@ -33,7 +33,7 @@ Truncate(ctx context.Context) error
 
 ### 注释
 
-设置 DAO 默认注释（`NewDBDao` 第五参数）或 `Builder.Comment` 后，写入方法执行各自 `ToXxx` 的带注释产物，**不在执行层二次追加**；绑定参数、返回值与路由不变。注释只拼接在完整语句末尾，规范化规则与生命周期见 [safety](../concepts/safety.md) 和 [builder-state](../concepts/builder-state.md)。
+设置 DAO 默认注释（`DBDaoConfig.Comment`）或 `Builder.Comment` 后，写入方法执行各自 `ToXxx` 的带注释产物，**不在执行层二次追加**；绑定参数、返回值与路由不变。注释只拼接在完整语句末尾，规范化规则与生命周期见 [safety](../concepts/safety.md) 和 [builder-state](../concepts/builder-state.md)。
 
 注释不是有效 WHERE/JOIN 条件，不能替代 `Force()` 授权。DAO 原始 `Exec` 仍原文透传，不追加注释。SQLite `Truncate` 只有主 `DELETE FROM` 携带注释，`sqlite_master` 预查询与 `sqlite_sequence` 清理语句不追加（即使 DAO 有默认注释）；慢 SQL 回调会分别收到这些实际执行的语句。
 
@@ -65,7 +65,7 @@ Truncate(ctx context.Context) error
 
 插入族与 `Update` 共用同一套结构体展开规则（`extractInsertData`/`extractUpdateData`）：
 
-- 列名通过结构体标签映射；默认标签是 `db`，可由 `NewDBDao` 第四参数改成其它标签名。无标签的字段名转 snake_case，标签值为 `-` 的字段跳过（匿名嵌入字段为 `-` 时跳过整棵嵌入子树）。
+- 列名通过结构体标签映射；默认标签是 `db`，可由 `DBDaoConfig.TagName`改成其它标签名。无标签的字段名转 snake_case，标签值为 `-` 的字段跳过（匿名嵌入字段为 `-` 时跳过整棵嵌入子树）。
 - **`any`（`interface{}`）类型字段**：值为 nil 时该列跳过；非 nil 时取实际值。
 - **指针类型字段**（`*string`、`*int` 等）：nil 时该列跳过；非 nil 时自动解引用为具体值。
 - **其它类型字段**：即使值是零值也参与写入（`Id: 0` 也会进列），不会因为零值被跳过。需要「不写」时改用指针或 `any` 并置 nil。

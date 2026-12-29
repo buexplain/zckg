@@ -53,7 +53,7 @@ func openSQLiteDAO(t *testing.T) *zcdb.DBDao {
 	}
 	// 连接池创建成功即注册清理，避免后续 NewDBDao 失败时泄漏；Pool.Close 幂等，可与 dao.Close 共存
 	t.Cleanup(func() { _ = pool.Close() })
-	dao, err := zcdb.NewDBDao(pool, "sqlite", nil, "", "")
+	dao, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("failed to create dao: %v", err)
 	}
@@ -76,7 +76,7 @@ func openMySQLDAO(t *testing.T) *zcdb.DBDao {
 	}
 	// 连接池创建成功即注册清理，避免后续 NewDBDao 失败时泄漏；Pool.Close 幂等，可与 dao.Close 共存
 	t.Cleanup(func() { _ = pool.Close() })
-	dao, err := zcdb.NewDBDao(pool, "mysql", nil, "", "")
+	dao, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("failed to create mysql dao: %v", err)
 	}
@@ -106,7 +106,7 @@ func openPgDAO(t *testing.T) *zcdb.DBDao {
 	}
 	// 连接池创建成功即注册清理，避免后续 NewDBDao 失败时泄漏；Pool.Close 幂等，可与 dao.Close 共存
 	t.Cleanup(func() { _ = adminPool.Close() })
-	adminDao, err := zcdb.NewDBDao(adminPool, "postgres", nil, "", "")
+	adminDao, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: adminPool, Dialect: "postgres", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("failed to create postgres dao: %v", err)
 	}
@@ -136,7 +136,7 @@ func openPgDAO(t *testing.T) *zcdb.DBDao {
 		t.Fatalf("failed to open postgres: %v", err)
 	}
 	t.Cleanup(func() { _ = testPool.Close() })
-	dao, err := zcdb.NewDBDao(testPool, "postgres", nil, "", "")
+	dao, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: testPool, Dialect: "postgres", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("failed to create postgres dao: %v", err)
 	}

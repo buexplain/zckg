@@ -122,9 +122,9 @@ func TestSQLiteInteg_ExistsUsesLimit1(t *testing.T) {
 	}
 
 	var captured []string
-	dao, err := NewDBDao(pool, "sqlite", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		captured = append(captured, sqlStr)
-	}, "", "")
+	}, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("failed to create dao: %v", err)
 	}

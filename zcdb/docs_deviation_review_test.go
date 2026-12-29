@@ -678,7 +678,7 @@ func TestDocReview_ConnectionMd_Lifecycle(t *testing.T) {
 	}
 
 	// NewDBDao 参数校验
-	if _, err := NewDBDao(nil, "mysql", nil, "", ""); !errors.Is(err, ErrPoolRequired) {
+	if _, err := NewDBDao(DBDaoConfig{Pool: nil, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: ""}); !errors.Is(err, ErrPoolRequired) {
 		t.Errorf("pool 为 nil 应报 ErrPoolRequired: %v", err)
 	}
 }
@@ -691,7 +691,7 @@ func docReviewSQLiteDAO(t *testing.T, onSQL SlowSQLCallback) *DBDao {
 		t.Fatalf("open sqlite pool: %v", err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
-	dao, err := NewDBDao(pool, "sqlite", onSQL, "", "")
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: onSQL, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("new dao: %v", err)
 	}

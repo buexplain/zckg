@@ -289,7 +289,7 @@ func main() {
 		panic(err)
 	}
 	defer pool.Close()
-	db, err := zcdb.NewDBDao(pool, "sqlite", nil, "", "")
+	db, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		panic(err)
 	}

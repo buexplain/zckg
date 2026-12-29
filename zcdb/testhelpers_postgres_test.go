@@ -272,7 +272,7 @@ func openPgCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *D
 	if err := pool.AddSlave(context.Background(), dsn); err != nil {
 		t.Fatalf("add postgres read connection after successful probe: %v", err)
 	}
-	dao, err := NewDBDao(pool, "postgres", callback, "", comment)
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "postgres", OnSQL: callback, TagName: "", Comment: comment})
 	if err != nil {
 		t.Fatalf("create postgres comment DAO: %v", err)
 	}
@@ -293,9 +293,9 @@ func openPgTestDB(t *testing.T) *DBDao {
 		t.Fatalf("failed to open postgres test database after successful probe: %v", err)
 	}
 	cleanupTestResource(t, "postgres test pool", pool.Close)
-	dao, err := NewDBDao(pool, "postgres", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "postgres", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		slog.Default().Info("slow sql", "sql", sqlStr, "args", args)
-	}, "", testComment)
+	}, TagName: "", Comment: testComment})
 	if err != nil {
 		t.Fatalf("failed to open postgres: %v", err)
 	}

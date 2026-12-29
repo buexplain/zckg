@@ -78,40 +78,50 @@ func (d *DBDao) scanLocation() *time.Location {
 	return d.pool.scanLocation()
 }
 
+// DBDaoConfig 是 NewDBDao 的配置参数，字段含义见 NewDBDao。
+type DBDaoConfig struct {
+	Pool    *Pool           // 连接池，必填
+	Dialect string          // 方言名，必填："mysql" / "postgresql"/"postgres"/"pgsql" / "sqlite"/"sqlite3"
+	OnSQL   SlowSQLCallback // SQL 回调，可选；非 nil 时每条经 DAO 执行的 SQL 都会回调，为 nil 时不计时（零开销），回调内 panic 会被 recover 隔离
+	TagName string          // 不可变的列映射标签名，空串使用 db
+	Comment string          // 仅为 Builder 提供不可变的默认短业务标识，按 Comment 规则有损规范化（星号/斜杠/反斜杠/控制字符替换空格、上限 255 rune）；空值无注释，禁止透传外部输入、请求体或密钥，不负责脱敏
+}
+
 // NewDBDao 创建数据库访问对象。
-// dialect 用于推导 Grammar 编译器：
+// cfg.Dialect 用于推导 Grammar 编译器：
 //
 //	"mysql"                          → MySQLGrammar
 //	"postgresql"/"postgres"/"pgsql"  → PostgresGrammar
 //	"sqlite"/"sqlite3"               → SQLiteGrammar
 //
-// onSQL 为 SQL 回调（常用于慢 SQL 检测）：非 nil 时每条经 DAO 执行的 SQL 都会回调，
+// cfg.OnSQL 为 SQL 回调（常用于慢 SQL 检测）：非 nil 时每条经 DAO 执行的 SQL 都会回调，
 // 传入 DAO 的 SQL 编译器、执行耗时、SQL 文本与绑定参数，阈值判断由回调内部自行决定；
 // 为 nil 时不计时（零开销）。回调内 panic 会被 recover 隔离，不影响主流程。
 //
-// tagName（第四参数）指定不可变的列映射标签名，空串使用 db。
-// comment（第五参数）仅为 Builder 提供不可变的默认短业务标识，按 Comment 规则有损规范化（星号/斜杠/反斜杠/控制字符替换空格、上限 255 rune）；空值无注释，禁止透传外部输入、请求体或密钥，不负责脱敏。
-func NewDBDao(pool *Pool, dialect string, onSQL SlowSQLCallback, tagName string, comment string) (*DBDao, error) {
-	grammar, err := dialectGrammar(dialect)
+// cfg.TagName 指定不可变的列映射标签名，空串使用 db。
+// cfg.Comment 仅为 Builder 提供不可变的默认短业务标识，按 Comment 规则有损规范化；
+// 空值无注释，禁止透传外部输入、请求体或密钥，不负责脱敏。
+func NewDBDao(cfg DBDaoConfig) (*DBDao, error) {
+	grammar, err := dialectGrammar(cfg.Dialect)
 	if err != nil {
 		return nil, err
 	}
-	if pool == nil {
+	if cfg.Pool == nil {
 		return nil, ErrPoolRequired
 	}
-	if tagName == "" {
-		tagName = defaultTagName
+	if cfg.TagName == "" {
+		cfg.TagName = defaultTagName
 	}
 	return &DBDao{
-		pool:    pool,
+		pool:    cfg.Pool,
 		grammar: grammar,
-		onSQL:   onSQL,
-		tagName: tagName,
-		comment: normalizeSQLComment(comment),
+		onSQL:   cfg.OnSQL,
+		tagName: cfg.TagName,
+		comment: normalizeSQLComment(cfg.Comment),
 	}, nil
 }
 
-// Builder 创建独立构造器并复制 NewDBDao 第五参数的规范化短业务标识（星号/斜杠/反斜杠/控制字符替换空格、上限 255 rune，禁止透传外部输入/密钥）；可用 Comment 覆盖或清空。
+// Builder 创建独立构造器并复制 DBDaoConfig.Comment 的规范化短业务标识（星号/斜杠/反斜杠/控制字符替换空格、上限 255 rune，禁止透传外部输入/密钥）；可用 Comment 覆盖或清空。
 func (d *DBDao) Builder() *Builder {
 	return NewBuilder(d.grammar, d)
 }

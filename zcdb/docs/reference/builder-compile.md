@@ -64,7 +64,7 @@ ToDecrement(columns []string, amounts []any) (string, []any, error)
 - 不改变占位符、绑定参数顺序、编译后的临时状态恢复与原有错误；错误出口仍返回空 SQL/参数和原错误，不返回仅含注释的 SQL。
 - 重复编译不累积注释：每次编译都在新字符串末尾追加一次，`Builder.comment` 本身不变。
 - 直接调用 Grammar（实例可由 `db.Grammar()` 取得）、DAO 原始 SQL 及 Schema 查询不自动添加注释。本功能不解析、去重或清理 Raw/Expression 中的手工注释；把已带注释的 SQL 作为 Raw 子查询不属于结构化子查询保证。
-- DAO 第五参数与 `Comment` 仅用于短业务标识，不得透传外部输入、请求体或密钥。控制字符（`unicode.IsControl`）、`*`、`/` 与 `\` 替换为空格、去首尾空白、按 255 rune 截断，属于有损规范化。覆盖、清空与 Clone 生命周期见 [builder-state](../concepts/builder-state.md)，安全边界见 [safety](../concepts/safety.md)。
+- DBDaoConfig.Comment与 `Comment` 仅用于短业务标识，不得透传外部输入、请求体或密钥。控制字符（`unicode.IsControl`）、`*`、`/` 与 `\` 替换为空格、去首尾空白、按 255 rune 截断，属于有损规范化。覆盖、清空与 Clone 生命周期见 [builder-state](../concepts/builder-state.md)，安全边界见 [safety](../concepts/safety.md)。
 
 ## 查询类编译
 

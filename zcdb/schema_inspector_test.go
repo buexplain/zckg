@@ -100,7 +100,7 @@ func brokenQueryDAO(t *testing.T, dialect string) *DBDao {
 	if err != nil {
 		t.Fatalf("建连失败: %v", err)
 	}
-	dao, err := NewDBDao(pool, dialect, nil, "", "")
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: dialect, OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("创建 DAO 失败: %v", err)
 	}

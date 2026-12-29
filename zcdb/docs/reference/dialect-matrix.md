@@ -2,11 +2,11 @@
 
 zcdb 的 SQL 形态由 `Grammar` 决定（`MySQLGrammar` / `PostgresGrammar` / `SQLiteGrammar`）：标识符包裹、占位符、锁、UNION 括号、写语句能力、UPSERT 与冲突忽略形态都在 Grammar 层实现，Builder 不写死这些细节。但 Builder 层另有 6 处**按具体 Grammar 类型分支**的能力校验与执行特例：`validateWriteOrderLimit`、`ToSelect` 的锁检查、`ToUpsert` 的 `uniqueBy` 必填、`ToDeleteJoin` 的绑定顺序、`InsertGetId` 的 PG 拒绝、`Truncate` 的 SQLite 序列清理（对应下表「写语句 ORDER BY/LIMIT」「排他锁 / 共享锁 / UNION + 锁」「UPSERT 形态」「DeleteJoin 形态」「InsertGetId」「TRUNCATE」各行）。扩展 Grammar 时这 6 处必须逐一同步，完整说明见 [architecture](../concepts/architecture.md)。这份文档把三方言的行为差异汇到一张表，作为查表入口；每行的机制解释见对应的 reference 文档。
 
-表内 SQL 以 MySQL 形态为基线书写；PostgreSQL / SQLite 单元格只写形态差异。所有示例假定 DAO 第五参数为 `""`（无注释）。
+表内 SQL 以 MySQL 形态为基线书写；PostgreSQL / SQLite 单元格只写形态差异。所有示例假定 DBDaoConfig.Comment为 `""`（无注释）。
 
 ## 方言取值
 
-`NewDBDao(pool, dialect, ...)` 的 `dialect` 是字符串，按固定别名映射：
+`NewDBDao(DBDaoConfig{Dialect: ...})` 的 `Dialect` 是字符串，按固定别名映射：
 
 | dialect 取值 | Grammar |
 |---|---|
@@ -54,11 +54,11 @@ zcdb 的 SQL 形态由 `Grammar` 决定（`MySQLGrammar` / `PostgresGrammar` / `
 ```go
 func example() {
 	// 同一套链式调用，切换 dialect 即切换产物形态
-	mysqlDAO, err := zcdb.NewDBDao(pool, "mysql", nil, "", "")
+	mysqlDAO, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		panic(err)
 	}
-	pgDAO, err := zcdb.NewDBDao(pool, "postgresql", nil, "", "")
+	pgDAO, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "postgresql", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		panic(err)
 	}

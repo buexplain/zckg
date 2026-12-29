@@ -6,7 +6,7 @@ WHERE 是 Builder 的**追加状态**：每条条件以一个 `WhereClause` 追�
 
 本文覆盖全部 WHERE 家族方法。`Where` 的构造只写 `wheres`；`JOIN ON` 条件属于 [builder-join](../reference/builder-join.md)，`HAVING` 属于 [builder-order-group](../reference/builder-order-group.md)。
 
-示例统一为 MySQL 形态（反引号、`?` 占位符），假定 DAO 第五参数为 `""`（无注释）。`db` 是外部占位变量，示例只保证语法可解析。
+示例统一为 MySQL 形态（反引号、`?` 占位符），假定 DBDaoConfig.Comment为 `""`（无注释）。`db` 是外部占位变量，示例只保证语法可解析。
 
 ## 先读结论
 

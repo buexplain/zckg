@@ -184,7 +184,8 @@ func TestGrammar_CompileRaw_PlaceholderMismatch(t *testing.T) {
 
 // TestGrammar_CompileRaw_ValueNotInlinable 验证无法内联的值返回 ErrRawValueNotInlinable：
 // 类型不支持（struct/map/非字节切片/chan/complex）、NaN 与 Inf 无字面量表示、Valuer 自身报错；
-// 错误消息含参数位置（从 1 起）。Expression 之外的未知类型一律报错，不做 fmt 兜底。
+// 错误消息含参数位置（从 1 起），Valuer 失败时经 %w 保留底层错误链供 errors.Is 穿透。
+// Expression 之外的未知类型一律报错，不做 fmt 兜底。
 func TestGrammar_CompileRaw_ValueNotInlinable(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -216,6 +217,13 @@ func TestGrammar_CompileRaw_ValueNotInlinable(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Valuer 失败保留底层错误链", func(t *testing.T) {
+		_, err := NewMySQLGrammar().CompileRaw("SELECT ?", []any{rawErrValuer{}})
+		if !errors.Is(err, ErrRawValueNotInlinable) || !errors.Is(err, errRawValuerBoom) {
+			t.Fatalf("错误应同时匹配 ErrRawValueNotInlinable 与底层 Valuer 哨兵：%v", err)
+		}
+	})
 
 	t.Run("第二个参数报错时携带位置 2", func(t *testing.T) {
 		_, err := NewPostgresGrammar().CompileRaw("SELECT $1, $2", []any{"ok", []int{1}})
@@ -351,13 +359,16 @@ func TestGrammar_CompileRaw_NumberedOnlyPostgres(t *testing.T) {
 	}
 }
 
+// errRawValuerBoom 是 rawErrValuer.Value 返回的哨兵，用于断言 Valuer 失败时 %w 保留错误链。
+var errRawValuerBoom = errors.New("boom")
+
 // rawErrValuer 是 Value() 返回错误的 driver.Valuer 桩，用于覆盖 Valuer 失败分支。
 // 签名必须逐字匹配 driver.Valuer（driver.Value 是定义类型而非 any 别名）。
 type rawErrValuer struct{}
 
-// Value 固定返回错误，模拟驱动取值失败。
+// Value 固定返回 errRawValuerBoom，模拟驱动取值失败。
 func (rawErrValuer) Value() (driver.Value, error) {
-	return nil, errors.New("boom")
+	return nil, errRawValuerBoom
 }
 
 // TestGrammar_CompileRaw_ControlCharEscaping 验证 MySQL 默认转义模式下的控制字符字面量形态：

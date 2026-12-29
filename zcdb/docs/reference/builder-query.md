@@ -4,7 +4,7 @@ Builder 的终端查询方法负责「编译 SQL → 选连接 → 执行 → �
 
 本文覆盖 `Find`、`First`、`Value`、`Count`、`Exists`、`Max`/`Min`/`Sum`/`Avg`、`Pluck`/`PluckMap`/`KeyBy`、`Paginate`。流式迭代见 [builder-cursor](builder-cursor.md)，行扫描的列映射与类型转换见 [scanner](scanner.md)。
 
-以下示例统一给出 MySQL 形态 SQL（反引号、`?` 占位符），并假定 DAO 第五参数为 `""` 的无注释基线；PG/SQLite 仅标识符改双引号、PG 占位符为 `$1..$N`。示例统一包在 `func example()` 中，仅用于语法检查：`db`、`ctx`、`User` 等都是外部占位，不保证可独立运行。
+以下示例统一给出 MySQL 形态 SQL（反引号、`?` 占位符），并假定 DBDaoConfig.Comment为 `""` 的无注释基线；PG/SQLite 仅标识符改双引号、PG 占位符为 `$1..$N`。示例统一包在 `func example()` 中，仅用于语法检查：`db`、`ctx`、`User` 等都是外部占位，不保证可独立运行。
 
 ## 方法一览
 

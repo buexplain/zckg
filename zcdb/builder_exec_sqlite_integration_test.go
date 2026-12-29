@@ -1074,11 +1074,11 @@ func TestSQLiteInteg_Truncate_NoSequenceSkipsDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
-	dao, err := NewDBDao(pool, "sqlite", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		mu.Lock()
 		executed = append(executed, sqlStr)
 		mu.Unlock()
-	}, "", "")
+	}, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("failed to create dao: %v", err)
 	}
@@ -1128,7 +1128,7 @@ func TestSQLiteInteg_Truncate_ReadOnlyDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite failed: %v", err)
 	}
-	dao, err := NewDBDao(pool, "sqlite", nil, "", "")
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("create dao failed: %v", err)
 	}
@@ -1141,7 +1141,7 @@ func TestSQLiteInteg_Truncate_ReadOnlyDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open readonly sqlite failed: %v", err)
 	}
-	roDAO, err := NewDBDao(roPool, "sqlite", nil, "", "")
+	roDAO, err := NewDBDao(DBDaoConfig{Pool: roPool, Dialect: "sqlite", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("create readonly dao failed: %v", err)
 	}
@@ -1692,9 +1692,9 @@ func TestSQLiteInteg_Bug_OnSQLPanicRecovered(t *testing.T) {
 	db := openSQLiteTestDB(t)
 	setupSQLiteUsersTable(t, db)
 
-	panicDao, err := NewDBDao(db.Pool(), "sqlite", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	panicDao, err := NewDBDao(DBDaoConfig{Pool: db.Pool(), Dialect: "sqlite", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		panic("callback boom")
-	}, "", "")
+	}, TagName: "", Comment: ""})
 	assertNoError(t, err)
 	ctx := context.Background()
 
@@ -1768,7 +1768,7 @@ func TestSQLiteInteg_TransactionPoolOwnership(t *testing.T) {
 				t.Errorf("关闭 SQLite Pool 失败: %v", err)
 			}
 		})
-		dao, err := NewDBDao(pool, "sqlite", nil, "", "")
+		dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: nil, TagName: "", Comment: ""})
 		if err != nil {
 			t.Fatalf("创建 SQLite DAO 失败: %v", err)
 		}
@@ -1776,7 +1776,7 @@ func TestSQLiteInteg_TransactionPoolOwnership(t *testing.T) {
 	}
 	pool1, dao1 := open(filepath.Join(t.TempDir(), "owner.db"))
 	_, dao2 := open(filepath.Join(t.TempDir(), "other.db"))
-	dao1Peer, err := NewDBDao(pool1, "sqlite", nil, "", "")
+	dao1Peer, err := NewDBDao(DBDaoConfig{Pool: pool1, Dialect: "sqlite", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("创建同 Pool DAO 失败: %v", err)
 	}

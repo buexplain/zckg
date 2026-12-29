@@ -4,7 +4,7 @@ SELECT 的投影由两类状态组成：`columns`（普通列与 `SelectRaw` 表
 
 本文覆盖 `Select`、`AddSelect`、`SelectRaw`、`SelectSub`、`Distinct`，以及它们共用的列引用规则。列状态在 `Clone`、终端方法中的复制/覆盖行为见 [builder-state](../concepts/builder-state.md)；绑定参数整体顺序见 [compile-pipeline](../concepts/compile-pipeline.md)。
 
-示例统一为 MySQL 形态（反引号、`?` 占位符），假定 DAO 第五参数为 `""`（无注释）。`db` 是外部占位变量，示例只保证语法可解析。
+示例统一为 MySQL 形态（反引号、`?` 占位符），假定 DBDaoConfig.Comment为 `""`（无注释）。`db` 是外部占位变量，示例只保证语法可解析。
 
 ## 先读结论
 

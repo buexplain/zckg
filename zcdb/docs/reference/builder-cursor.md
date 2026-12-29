@@ -9,7 +9,7 @@
 
 行扫描的列映射、NULL 与类型转换规则与 `ScanStruct` 完全一致，见 [scanner](scanner.md)；终端查询方法见 [builder-query](builder-query.md)。
 
-示例统一为 MySQL 形态 SQL、DAO 第五参数为 `""` 的无注释基线；示例包在 `func example()` 中，仅用于语法检查（`db`、`ctx`、`User` 是外部占位）。
+示例统一为 MySQL 形态 SQL、DBDaoConfig.Comment为 `""` 的无注释基线；示例包在 `func example()` 中，仅用于语法检查（`db`、`ctx`、`User` 是外部占位）。
 
 ## 迭代协议
 

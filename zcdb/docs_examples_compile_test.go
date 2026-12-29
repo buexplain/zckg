@@ -43,8 +43,8 @@ func readmeQuickStart() {
 		panic(err)
 	}
 
-	// 2. 创建 DAO（dialect 决定 SQL 方言；第四参数为标签名，空串使用 db；第五参数为 SQL 注释，空串禁用）
-	db, err := zcdb.NewDBDao(pool, "mysql", nil, "", "")
+	// 2. 创建 DAO（Dialect 决定 SQL 方言；TagName 为标签名，空串使用 db；Comment 为 SQL 注释，空串禁用）
+	db, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		panic(err)
 	}
@@ -168,13 +168,13 @@ func connectionMdExamples(ctx context.Context) error {
 		return err
 	}
 
-	db, err := zcdb.NewDBDao(pool, "mysql", nil, "", "")
+	db, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 
-	dbZc, err := zcdb.NewDBDao(pool, "mysql", nil, "zc", "")
+	dbZc, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: nil, TagName: "zc", Comment: ""})
 	if err != nil {
 		return err
 	}
@@ -246,12 +246,11 @@ func connectionMdExamples(ctx context.Context) error {
 	}
 
 	// 慢 SQL 回调
-	dbSlow, err := zcdb.NewDBDao(pool, "mysql",
-		func(ctx context.Context, grammar zcdb.Grammar, elapsed time.Duration, sqlStr string, args []any) {
-			if elapsed > 200*time.Millisecond {
-				slog.Default().Info("slow sql", "elapsed", elapsed, "sql", sqlStr, "args", args)
-			}
-		}, "", "")
+	dbSlow, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: func(ctx context.Context, grammar zcdb.Grammar, elapsed time.Duration, sqlStr string, args []any) {
+		if elapsed > 200*time.Millisecond {
+			slog.Default().Info("slow sql", "elapsed", elapsed, "sql", sqlStr, "args", args)
+		}
+	}, TagName: "", Comment: ""})
 	if err != nil {
 		return err
 	}
@@ -758,7 +757,7 @@ type sqlCommentUser struct {
 }
 
 func sqlCommentDefault(pool *zcdb.Pool) error {
-	db, err := zcdb.NewDBDao(pool, "mysql", nil, "", "app:user-service")
+	db, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: "app:user-service"})
 	if err != nil {
 		return err
 	}

@@ -69,7 +69,7 @@ func main() {
 	}
 	defer pool.Close() // db.Close() 委托给同一个池；这里保留一个即可
 
-	db, err := zcdb.NewDBDao(pool, "sqlite", nil, "", "")
+	db, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		panic(err)
 	}
@@ -167,11 +167,10 @@ func main() {
 	fmt.Printf("rollback=%v count=%d\n", rollbackErr, count)
 
 	// 11. 慢 SQL 回调：换一个 DAO，回调里按 elapsed 自行判断阈值。
-	slowDB, err := zcdb.NewDBDao(pool, "sqlite",
-		func(ctx context.Context, grammar zcdb.Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	slowDB, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: func(ctx context.Context, grammar zcdb.Grammar, elapsed time.Duration, sqlStr string, args []any) {
 			// 真实项目用 elapsed 过滤慢 SQL；这里无条件打印，保证示例输出稳定。
 			fmt.Printf("[SQL] %s args=%v\n", sqlStr, args)
-		}, "", "")
+		}, TagName: "", Comment: ""})
 	if err != nil {
 		panic(err)
 	}
@@ -189,15 +188,15 @@ func main() {
 
 `zcdb.NewPool(ctx, zcdb.PoolConfig)` 接收 `ctx` 与 `zcdb.PoolConfig`，内部依次执行 `sql.Open → 设置池参数 → Ping`，主库 Ping 失败直接返回错误（`ErrPoolConnect`，底层驱动错误仍可用 `errors.Is` 匹配）。`DriverName` 与 `DSN` 必填，`ctx` 必须非 nil。`ConnectTimeout` 只是单次 Ping 的上限、与 `ctx` 取交集，**不是整个建池过程的总超时**——语义详见 [执行层：连接路由](concepts/execution-routing.md)。
 
-`zcdb.NewDBDao(pool, dialect, onSQL, tagName, comment)` 是五参数接口：
+`zcdb.NewDBDao(zcdb.DBDaoConfig{...})` 接收配置结构体：
 
-| 参数 | 本教程取值 | 作用 |
+| 字段 | 本教程取值 | 作用 |
 |---|---|---|
-| `pool` | 上一步的 `*zcdb.Pool` | 提供主从连接 |
-| `dialect` | `"sqlite"` | 决定 Grammar；`sqlite`/`sqlite3` 等价 |
-| `onSQL` | `nil` | 慢 SQL 回调，nil 表示不计时 |
-| `tagName` | `""` | 列映射标签名，空串使用 `db` |
-| `comment` | `""` | DAO 默认 SQL 注释，空串表示不追加 |
+| `Pool` | 上一步的 `*zcdb.Pool` | 提供主从连接，必填 |
+| `Dialect` | `"sqlite"` | 决定 Grammar；`sqlite`/`sqlite3` 等价，必填 |
+| `OnSQL` | `nil` | 慢 SQL 回调，nil 表示不计时 |
+| `TagName` | `""` | 列映射标签名，空串使用 `db` |
+| `Comment` | `""` | DAO 默认 SQL 注释，空串表示不追加 |
 
 **内存库陷阱**：`modernc.org/sqlite` 的 `:memory:` 每个连接各有一个独立数据库。`NewPool` 默认 `MaxOpenConns=50`，一旦并发或连接复用切换，就会出现「建表成功、查询却报 `no such table: users`」。本教程显式设为 1，所有语句串行走同一个连接。需要多连接并发时，改用文件 DSN 或 `file::memory:?cache=shared`（共享缓存模式），并自行评估 SQLite 的并发限制。
 

@@ -4,7 +4,8 @@
 
 ## 结论先行
 
-- `NewDBDao` 已从四参数变为五参数（新增 `comment`），旧调用在编译期直接失败。
+- `NewDBDao` 已从五位置参数改为接收 `DBDaoConfig` 配置结构体，旧调用在编译期直接失败。
+- `NewDBDao` 此前已从四参数变为五参数（新增 `comment`），旧调用在编译期直接失败。
 - `SlowSQLCallback` 签名的第二个参数新增 `grammar`，旧回调实现需要补参数。
 - `Pluck` 已拆分为 `Pluck`（切片）/ `PluckMap`（标量 map）/ `KeyBy`（结构体 map）；旧 `Pluck(map)` 的 **map 键值列顺序与现在相反**。
 - `ErrPluckColumns` 已移除，替换为 `ErrPluckDest` / `ErrPluckMapDest` / `ErrKeyByDest`。
@@ -24,8 +25,35 @@
 | 写语句 `ORDER BY` / `LIMIT` 编译期拒绝 | v1.6.1 及更早 | v1.7.0 |
 | `Pluck` 拆分与错误哨兵调整 | v1.7.0 及更早 | v1.8.0 |
 | `NewPool` / `AddSlave` / `PickReadDB` / `SlaveStrategy.Pick` 增加 `ctx` | v1.11.0 及更早 | 当前代码 |
+| `NewDBDao` 五位置参数 → `DBDaoConfig` | 当前代码之前 | 当前代码 |
 
 > 版本边界以仓库 tag 为准（`git tag --contains <commit>` 可确认某提交进入的最早 tag）；尚未发版的变更先写「当前代码」，发版后必须替换为对应版本号。示例统一包在 `func example()` 中，仅用于语法检查（`db`、`pool`、`ctx` 等是外部变量）。
+
+## NewDBDao：五位置参数 → DBDaoConfig
+
+`NewDBDao(pool, dialect, onSQL, tagName, comment)` 改为 `NewDBDao(DBDaoConfig{...})`，五个位置参数变为具名配置字段 `Pool` / `Dialect` / `OnSQL` / `TagName` / `Comment`，语义与校验顺序不变。
+
+```go
+func example() {
+	// 旧：五个位置参数
+	db, err := zcdb.NewDBDao(pool, "mysql", nil, "", "app:user-service")
+	_, _ = db, err
+
+	// 新：具名配置结构体（省略的字段取零值，语义与传 "" / nil 一致）
+	db, err = zcdb.NewDBDao(zcdb.DBDaoConfig{
+		Pool:    pool,
+		Dialect: "mysql",
+		Comment: "app:user-service",
+	})
+	_, _ = db, err
+}
+```
+
+影响：
+
+- 所有旧调用都因参数个数/类型不匹配而无法编译，属于「必然被发现」的破坏性变更；按字段顺序把五个实参映射到 `DBDaoConfig` 即可保留原有行为。
+- 通过函数值间接调用的代码（如 `var newDAO = zcdb.NewDBDao`）需要更新函数类型。
+- `ErrDialectRequired` / `ErrPoolRequired` 的校验优先级与 `TagName` 默认 `db`、`Comment` 规范化规则均不变。
 
 ## NewDBDao：四参数 → 五参数
 
@@ -356,6 +384,7 @@ func (myStrategy) Pick(ctx context.Context, slaves []*sql.DB) *sql.DB {
 | 9 | 写语句 ORDER BY/LIMIT（MySQL 多表/DeleteJoin） | 执行期 1221 / 静默忽略 | 去掉子句或改「先取主键 + WhereIn」 | `ErrWriteOrderLimitUnsupported` |
 | 10 | `NewPool` / `AddSlave` / `PickReadDB` 增加 ctx | `NewPool(cfg)` / `AddSlave(dsn)` / `PickReadDB()` | `NewPool(ctx, cfg)` / `AddSlave(ctx, dsn)` / `PickReadDB(ctx)` | 编译错误 |
 | 11 | `SlaveStrategy.Pick` 增加 ctx | `Pick(slaves []*sql.DB) *sql.DB` | `Pick(ctx context.Context, slaves []*sql.DB) *sql.DB` | 自定义策略编译错误 |
+| 12 | `NewDBDao` 五位置参数 → `DBDaoConfig` | `NewDBDao(pool, "mysql", nil, "", "")` | `NewDBDao(DBDaoConfig{Pool: pool, Dialect: "mysql"})` | 编译错误 |
 
 ## 按版本升级的检查清单
 
@@ -398,6 +427,12 @@ func (myStrategy) Pick(ctx context.Context, slaves []*sql.DB) *sql.DB {
 - [ ] 搜索自定义 `SlaveStrategy` 实现，`Pick` 首位补 `ctx context.Context`。
 - [ ] 复核依赖 `ConnectTimeout` 作为「整体建池超时」的调用方：它现在只是单次 Ping 上限，整体 deadline 要靠自己的 ctx。
 - [ ] 确认驱动是否遵守 `PingContext` 的 ctx；不遵守时改用自己的 ctx deadline 兜底。
+- [ ] `go build ./...` 确认没有遗漏的调用点。
+
+### 从当前代码之前升级到当前代码（NewDBDao 配置结构体）
+
+- [ ] 搜索所有 `zcdb.NewDBDao(` / `NewDBDao(` 调用，按 `Pool`、`Dialect`、`OnSQL`、`TagName`、`Comment` 顺序改写为 `DBDaoConfig{...}`。
+- [ ] 更新以 `func(*Pool, string, SlowSQLCallback, string, string) (*DBDao, error)` 为类型的函数变量或接口装配。
 - [ ] `go build ./...` 确认没有遗漏的调用点。
 
 ### 通用验收

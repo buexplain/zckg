@@ -1557,9 +1557,9 @@ func TestMySQLInteg_Bug_OnSQLPanicRecovered(t *testing.T) {
 	db := openMySQLTestDB(t)
 	setupMySQLUsersTable(t, db)
 
-	panicDao, err := NewDBDao(db.Pool(), "mysql", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	panicDao, err := NewDBDao(DBDaoConfig{Pool: db.Pool(), Dialect: "mysql", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		panic("callback boom")
-	}, "", "")
+	}, TagName: "", Comment: ""})
 	assertNoError(t, err)
 	ctx := context.Background()
 

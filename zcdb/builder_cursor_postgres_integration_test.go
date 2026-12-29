@@ -325,9 +325,9 @@ func TestPgInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to open postgres: %v", err)
 	}
-	dao, err := NewDBDao(pool, "postgres", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "postgres", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		atomic.AddInt32(&sqlCount, 1)
-	}, "", "")
+	}, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("failed to create dao: %v", err)
 	}

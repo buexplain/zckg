@@ -3,8 +3,9 @@ package zcdb
 import (
 	"reflect"
 	"strings"
-	"sync"
 	"unicode"
+
+	"github.com/buexplain/zckg/internal/boundedcache"
 )
 
 // defaultTagName 默认的列映射结构体标签名
@@ -28,8 +29,12 @@ type structCacheKey struct {
 	tag string
 }
 
-// 结构体元信息缓存
-var structCache sync.Map // map[structCacheKey]*structInfo
+// maxStructCacheEntries 是 zcdb 两个进程级反射元信息缓存的条目上限；
+// 达上限时整表淘汰，保证内存有界（取值理由：常见服务的结构体类型与标签组合远小于此值）。
+const maxStructCacheEntries = 4096
+
+// structCache 结构体元信息缓存，按（类型, 标签名）复合键有界缓存。
+var structCache = boundedcache.New[structCacheKey, *structInfo](maxStructCacheEntries)
 
 // parseStruct 解析结构体类型，提取字段列名和索引。
 // tagName 为列映射标签名（如 "db"），空值回退为默认的 db 标签；
@@ -48,16 +53,10 @@ func parseStruct(t reflect.Type, tagName string) *structInfo {
 		tagName = defaultTagName
 	}
 
-	// 缓存命中
 	key := structCacheKey{typ: t, tag: tagName}
-	if cached, ok := structCache.Load(key); ok {
-		return cached.(*structInfo)
-	}
-
-	info := &structInfo{Fields: collectStructFields(t, tagName)}
-
-	structCache.Store(key, info)
-	return info
+	return structCache.GetOrBuild(key, func() *structInfo {
+		return &structInfo{Fields: collectStructFields(t, tagName)}
+	})
 }
 
 // collectStructFields 按「外层优先」顺序展开结构体字段（含匿名嵌入结构体）。

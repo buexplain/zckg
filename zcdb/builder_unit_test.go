@@ -121,7 +121,7 @@ func TestNormalizeSQLComment(t *testing.T) {
 					t.Fatalf("forbidden rune %U in %q", r, got)
 				}
 			}
-			dao, err := NewDBDao(&Pool{}, "mysql", nil, "", tt.input)
+			dao, err := NewDBDao(DBDaoConfig{Pool: &Pool{}, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: tt.input})
 			assertNoError(t, err)
 			if dao.comment != tt.want {
 				t.Fatalf("DAO comment = %q, want %q", dao.comment, tt.want)
@@ -188,9 +188,9 @@ func FuzzNormalizeSQLComment(f *testing.F) {
 
 // TestBuilder_CommentLifecycle 验证默认复制、覆盖清空、反复编译及 DAO/Builder 隔离。
 func TestBuilder_CommentLifecycle(t *testing.T) {
-	dao, err := NewDBDao(&Pool{}, "mysql", nil, "custom", " app:one ")
+	dao, err := NewDBDao(DBDaoConfig{Pool: &Pool{}, Dialect: "mysql", OnSQL: nil, TagName: "custom", Comment: " app:one "})
 	assertNoError(t, err)
-	other, err := NewDBDao(&Pool{}, "mysql", nil, "", "app:two")
+	other, err := NewDBDao(DBDaoConfig{Pool: &Pool{}, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: "app:two"})
 	assertNoError(t, err)
 	b := dao.Builder().Table("users").Where("id", 7)
 	untouched := dao.Builder()
@@ -238,7 +238,7 @@ func TestBuilder_CommentLifecycle(t *testing.T) {
 func TestBuilder_CommentClone(t *testing.T) {
 	for _, comment := range []string{"app:default", "report:custom", ""} {
 		t.Run(strconv.Quote(comment), func(t *testing.T) {
-			dao, err := NewDBDao(&Pool{}, "mysql", nil, "", "app:default")
+			dao, err := NewDBDao(DBDaoConfig{Pool: &Pool{}, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: "app:default"})
 			assertNoError(t, err)
 			b := dao.Builder().Table("users").Where("id", 7)
 			if comment != "app:default" {
@@ -317,7 +317,7 @@ func TestBuilder_CommentClone(t *testing.T) {
 	}
 }
 
-// TestNewDBDao_CommentValidationOrder 验证第五参数不改变方言与连接池校验的原错误优先级。
+// TestNewDBDao_CommentValidationOrder 验证 DBDaoConfig.Comment 不改变方言与连接池校验的原错误优先级。
 func TestNewDBDao_CommentValidationOrder(t *testing.T) {
 	for _, tt := range []struct {
 		name, dialect string
@@ -329,7 +329,7 @@ func TestNewDBDao_CommentValidationOrder(t *testing.T) {
 		{"pool_required", "mysql", nil, ErrPoolRequired},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			dao, err := NewDBDao(tt.pool, tt.dialect, nil, "", "*\x00\xff")
+			dao, err := NewDBDao(DBDaoConfig{Pool: tt.pool, Dialect: tt.dialect, OnSQL: nil, TagName: "", Comment: "*\x00\xff"})
 			if dao != nil || !errors.Is(err, tt.want) {
 				t.Fatalf("DAO=%v error=%v, want nil and %v", dao, err, tt.want)
 			}
@@ -1378,7 +1378,7 @@ func TestDialectGrammar_Unknown(t *testing.T) {
 
 // TestNewDBDao_UnknownDialect 验证 NewDBDao 传入未知方言时返回错误。
 func TestNewDBDao_UnknownDialect(t *testing.T) {
-	_, err := NewDBDao(nil, "oracle", nil, "", "")
+	_, err := NewDBDao(DBDaoConfig{Pool: nil, Dialect: "oracle", OnSQL: nil, TagName: "", Comment: ""})
 	if !errors.Is(err, ErrUnknownDialect) {
 		t.Errorf("expected ErrUnknownDialect, got %v", err)
 	}
@@ -2501,7 +2501,7 @@ func assertCommentSubqueries(t *testing.T, g Grammar, dialect string, expected m
 					} {
 						t.Run(mode.name, func(t *testing.T) {
 							// 空 Pool 仅通过构造校验；本测试不打开连接、不执行 SQL。
-							dao, err := NewDBDao(&Pool{}, dialect, nil, "", "dao:default")
+							dao, err := NewDBDao(DBDaoConfig{Pool: &Pool{}, Dialect: dialect, OnSQL: nil, TagName: "", Comment: "dao:default"})
 							assertNoError(t, err)
 							type capturedChild struct {
 								b     *Builder

@@ -333,9 +333,9 @@ func TestMySQLInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to open mysql: %v", err)
 	}
-	dao, err := NewDBDao(pool, "mysql", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		atomic.AddInt32(&sqlCount, 1)
-	}, "", "")
+	}, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("failed to create dao: %v", err)
 	}

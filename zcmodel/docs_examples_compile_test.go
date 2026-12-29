@@ -73,7 +73,7 @@ func docExplicitFieldInfo() {
 }
 
 // docSchemaBridge 对应 docs/quickstart.md「配合 zcdb Schema 从真实数据库生成」示例：
-// NewDBDao 第四参数为列映射标签名（空串使用 db），第五参数为默认 SQL 短业务标识（空串保持无注释基线）。
+// DBDaoConfig.TagName 为列映射标签名（空串使用 db），Comment 为默认 SQL 短业务标识（空串保持无注释基线）。
 // 列元数据经取址桥接为 zcmodel 的 *bool（可空性）并透传 Default/PrimaryKey/Extra；
 // 索引元数据经 inspector.Indexes 桥接为 zcmodel.IndexInfo，生成结构体 doc 注释中的索引块。
 func docSchemaBridge() {
@@ -84,7 +84,7 @@ func docSchemaBridge() {
 	if err != nil {
 		panic(err)
 	}
-	dao, err := zcdb.NewDBDao(pool, "mysql", nil, "", "")
+	dao, err := zcdb.NewDBDao(zcdb.DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		panic(err)
 	}

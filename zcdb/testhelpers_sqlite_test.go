@@ -25,9 +25,9 @@ func openSQLiteTestDB(t testing.TB) *DBDao {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
-	dao, err := NewDBDao(pool, "sqlite", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		slog.Default().Info("slow sql", "sql", sqlStr, "args", args)
-	}, "", testComment)
+	}, TagName: "", Comment: testComment})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -53,7 +53,7 @@ func openSQLiteCommentDAO(t testing.TB, comment string, callback SlowSQLCallback
 			t.Errorf("close sqlite comment pool: %v", err)
 		}
 	})
-	dao, err := NewDBDao(pool, "sqlite", callback, "", comment)
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: callback, TagName: "", Comment: comment})
 	if err != nil {
 		t.Fatalf("create sqlite comment DAO: %v", err)
 	}

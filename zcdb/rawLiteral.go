@@ -53,11 +53,11 @@ var (
 // driver.Valuer 先取 Value() 再按返回的 driver.Value 处理（不接受嵌套 Valuer）；
 // 其余按具体类型：字符串、数值、bool、time.Time、[]byte，以及它们的命名类型。
 // 类型不支持、值无字面量表示（NaN/Inf）或 Valuer 取值失败时返回 ErrRawValueNotInlinable，
-// 错误消息携带参数位置与原因。
+// 错误消息携带参数位置与原因，并以双 %w 同时保留哨兵与底层 Valuer 错误链。
 func inlineRawLiteral(arg any, style rawLiteralStyle, position int) (string, error) {
 	literal, err := inlineRawLiteralValue(arg, style)
 	if err != nil {
-		return "", fmt.Errorf("%w: arg %d: %v", ErrRawValueNotInlinable, position, err)
+		return "", fmt.Errorf("%w: arg %d: %w", ErrRawValueNotInlinable, position, err)
 	}
 	return literal, nil
 }
@@ -83,7 +83,7 @@ func inlineRawLiteralValue(arg any, style rawLiteralStyle) (string, error) {
 	if valuer, ok := arg.(driver.Valuer); ok {
 		value, err := valuer.Value()
 		if err != nil {
-			return "", fmt.Errorf("%T.Value() failed: %v", arg, err)
+			return "", fmt.Errorf("%T.Value() failed: %w", arg, err)
 		}
 		// Value() 依契约只返回 driver.Value（nil/整数/浮点/bool/[]byte/string/time.Time），
 		// 故按值处理，不再接受嵌套 Valuer，避免契约被破坏时无限递归。

@@ -158,7 +158,7 @@ func openMySQLCommentDAO(t testing.TB, comment string, callback SlowSQLCallback)
 		t.Fatalf("open mysql comment pool after reachability check: %v", err)
 	}
 	cleanupTestResource(t, "mysql comment pool", pool.Close)
-	dao, err := NewDBDao(pool, "mysql", callback, "", comment)
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: callback, TagName: "", Comment: comment})
 	if err != nil {
 		t.Fatalf("create mysql comment DAO: %v", err)
 	}
@@ -198,9 +198,9 @@ func openMySQLTestDB(t *testing.T) *DBDao {
 		t.Fatalf("failed to open mysql test database after successful probe: %v", err)
 	}
 	cleanupTestResource(t, "mysql test pool", pool.Close)
-	dao, err := NewDBDao(pool, "mysql", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "mysql", OnSQL: func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		slog.Default().Info("slow sql", "sql", sqlStr, "args", args)
-	}, "", testComment)
+	}, TagName: "", Comment: testComment})
 	if err != nil {
 		t.Fatalf("failed to open mysql: %v", err)
 	}

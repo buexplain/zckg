@@ -235,7 +235,7 @@ func openFaultDAO(t *testing.T) *DBDao {
 	if err != nil {
 		t.Fatalf("open fault pool: %v", err)
 	}
-	dao, err := NewDBDao(pool, "sqlite", nil, "", "")
+	dao, err := NewDBDao(DBDaoConfig{Pool: pool, Dialect: "sqlite", OnSQL: nil, TagName: "", Comment: ""})
 	if err != nil {
 		t.Fatalf("create fault dao: %v", err)
 	}

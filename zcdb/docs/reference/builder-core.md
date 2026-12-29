@@ -4,7 +4,7 @@
 
 本文覆盖构造与通用操作：`NewBuilder`、`db.Builder()`、`Table`/`TableSub`、`Comment`、`Force`、`Primary`、`Clone`，以及与 Builder 使用相关的 `DBDao`/`Grammar` 取得方式。SELECT 列见 [builder-select](../reference/builder-select.md)，WHERE 条件见 [builder-where](../reference/builder-where.md)。
 
-示例统一给出 MySQL 形态（反引号、`?` 占位符），并假定 DAO 第五参数为 `""`；未显式调用 `Comment` 时 SQL 无注释。`db`、`ctx` 等是外部占位变量，示例只保证语法可解析，不保证可独立运行。
+示例统一给出 MySQL 形态（反引号、`?` 占位符），并假定 DBDaoConfig.Comment为 `""`；未显式调用 `Comment` 时 SQL 无注释。`db`、`ctx` 等是外部占位变量，示例只保证语法可解析，不保证可独立运行。
 
 ## 先读结论
 
@@ -51,7 +51,7 @@ func example() {
 func (d *DBDao) Builder() *Builder
 ```
 
-**语义**：创建一份新的 Builder，绑定 DAO 持有的 `Grammar` 与 `*DBDao`，并复制 `NewDBDao` 第五参数规范化后的默认 SQL 注释。每次调用都是独立对象，互不共享查询状态。
+**语义**：创建一份新的 Builder，绑定 DAO 持有的 `Grammar` 与 `*DBDao`，并复制 `DBDaoConfig.Comment`规范化后的默认 SQL 注释。每次调用都是独立对象，互不共享查询状态。
 
 **SQL**：
 
@@ -69,7 +69,7 @@ func example() {
 
 **边界与错误**：
 
-- 默认注释在 DAO 构造时已规范化并固定，之后无法修改；`Builder` 之间、`Builder` 与 DAO 之间互不影响。`NewDBDao` 的第四参数是列映射标签名（与注释无关，见 [mapping](../concepts/mapping.md)），第五参数才是默认 SQL 注释。
+- 默认注释在 DAO 构造时已规范化并固定，之后无法修改；`Builder` 之间、`Builder` 与 DAO 之间互不影响。`DBDaoConfig.TagName`是列映射标签名（与注释无关，见 [mapping](../concepts/mapping.md)），`DBDaoConfig.Comment` 才是默认 SQL 注释。
 - `Builder` 没有锁，链式方法会写字段；**不要跨请求/跨 goroutine 共享同一个 Builder**，每个请求用 `db.Builder()` 新建，或 `Clone()` 出私有副本。
 - `db.Builder()` 本身不会校验参数，也不返回 error。
 
@@ -209,7 +209,7 @@ func example() {
 - 结构化子查询（`TableSub`/`SelectSub`/`WhereSub`/`WhereExists` 等）自身携带的注释不进入外层产物，也不会被清除；只有最外层追加一次。原始 SQL、Schema 与直接 `Grammar` 调用不自动添加注释；Raw/Expression 中的手工注释不在去重范围内。
 - 推荐固定、低基数标识：动态高基数文本可能影响预编译缓存或监控聚合，不能承诺零性能影响。
 
-**与其他方法的区别**：DAO 第五参数是**默认值**（只在 `NewDBDao` 构造时规范化一次，之后不可变），`Comment` 是**当前 Builder 的覆盖值**；`Force`/`Primary` 不改变 SQL 文本，`Comment` 会改变 SQL 文本。`Clone` 保留默认、覆盖或已清空三种状态，修改副本不影响原 Builder 或 DAO；注释不改变并发安全性。
+**与其他方法的区别**：DBDaoConfig.Comment是**默认值**（只在 `NewDBDao` 构造时规范化一次，之后不可变），`Comment` 是**当前 Builder 的覆盖值**；`Force`/`Primary` 不改变 SQL 文本，`Comment` 会改变 SQL 文本。`Clone` 保留默认、覆盖或已清空三种状态，修改副本不影响原 Builder 或 DAO；注释不改变并发安全性。
 
 ## Force（全表写授权）
 
