@@ -5,16 +5,80 @@ package zcdb
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/lib/pq"
 )
+
+// testDBSuffix 为每个测试进程生成唯一后缀，使不同 go test 进程使用互不重叠的测试库，
+// 从根本上消除并发运行 / CI 多 job 共享固定库导致的 DROP/CREATE 竞态。
+var testDBSuffix = newTestDBSuffix()
+
+func newTestDBSuffix() string {
+	var buf [4]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("%d_%d", os.Getpid(), time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%d_%x", os.Getpid(), buf)
+}
+
+// TestMain 在全部测试结束后销毁本进程创建的唯一测试库，避免残留。
+func TestMain(m *testing.M) {
+	code := m.Run()
+	cleanupMySQLTestDatabase()
+	cleanupPgTestDatabase()
+	os.Exit(code)
+}
+
+// dbRequiredByEnv 报告是否通过 ZCDB_REQUIRE_DB 要求数据库必须可用（CI 门禁用）。
+func dbRequiredByEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ZCDB_REQUIRE_DB"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// testDSNFromEnv 读取可覆盖的测试 DSN 环境变量；未设置时回退默认值。
+func testDSNFromEnv(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// assertTableNotFound 断言执行期错误确由「表不存在」引起，而非连接失败或语法/编译错误。
+// MySQL 用 1146（ER_NO_SUCH_TABLE）、PostgreSQL 用 42P01（undefined_table），SQLite 匹配文本。
+func assertTableNotFound(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("期望查询不存在的表返回错误，实际 nil")
+	}
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) && myErr.Number == 1146 {
+		return
+	}
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && string(pgErr.Code) == "42P01" {
+		return
+	}
+	if strings.Contains(err.Error(), "no such table") {
+		return
+	}
+	t.Errorf("期望表不存在错误（MySQL 1146 / PostgreSQL 42P01），实际: %v", err)
+}
 
 // assertCursorConnectionReleased 断言游标提前结束后连接已归还，且连接池仍可执行限时查询。
 // 仅看迭代次数无法发现 Rows.Close 缺失；Stats.InUse 与后续查询共同构成资源收尾 oracle。
@@ -39,7 +103,7 @@ func closeTestResource(t testing.TB, label string, closeFn func() error) {
 }
 
 // cleanupTestResource 注册带错误检查的资源清理。
-func cleanupTestResource(t *testing.T, label string, closeFn func() error) {
+func cleanupTestResource(t testing.TB, label string, closeFn func() error) {
 	t.Helper()
 	t.Cleanup(func() { closeTestResource(t, label, closeFn) })
 }
@@ -55,9 +119,13 @@ func tcpServiceAvailable(addr string, timeout time.Duration) error {
 }
 
 // requireTCPService 仅在目标端口不可连接时跳过集成测试；端口可达后的错误由调用方 Fatal。
+// 设置 ZCDB_REQUIRE_DB=1 时（CI 环境）不可达改为 Fatal，防止集成测试静默跳过。
 func requireTCPService(t testing.TB, name, addr string) {
 	t.Helper()
 	if err := tcpServiceAvailable(addr, 2*time.Second); err != nil {
+		if dbRequiredByEnv() {
+			t.Fatalf("%s required by ZCDB_REQUIRE_DB but unavailable at %s: %v", name, addr, err)
+		}
 		t.Skipf("%s unavailable at %s, skipping integration test: %v", name, addr, err)
 	}
 }
@@ -130,6 +198,7 @@ var (
 	rePgRequiredCount    = regexp.MustCompile(`requires (\d+)`)
 	reSQLiteMissingArg   = regexp.MustCompile(`missing argument with index`)
 	reEngineSyntaxError  = regexp.MustCompile(`(?i)(sql syntax|syntax error|SQLSTATE 42601)`)
+	reSafeIdentifier     = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 )
 
 // dialectNameOf 返回 DAO 的方言名，供跨方言共享用例按方言取语料与期望值。

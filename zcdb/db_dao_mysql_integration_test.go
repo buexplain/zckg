@@ -100,11 +100,11 @@ func TestMySQLInteg_TransactionNested(t *testing.T) {
 		Name string `db:"name"`
 	}
 	var r1, r2 row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1))
 	if r1.Name != "alice_nested" {
 		t.Errorf("expected alice_nested, got %s", r1.Name)
 	}
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r2)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r2))
 	if r2.Name != "bob_nested" {
 		t.Errorf("expected bob_nested, got %s", r2.Name)
 	}

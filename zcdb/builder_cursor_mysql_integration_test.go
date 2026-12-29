@@ -12,7 +12,7 @@ import (
 )
 
 // TestMySQLInteg_SQLCommentLockedCursors 验证 MySQL 带锁流式/分批游标保留注释并绕过从库路由，每批只有一个注释。
-// DSN: root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local；不可达 Skip。
+// DSN: 默认见 mysqlTestMasterDSN()，可由 ZCDB_TEST_MYSQL_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func TestMySQLInteg_SQLCommentLockedCursors(t *testing.T) {
 	log := &commentSQLLog{}
@@ -328,7 +328,7 @@ func TestMySQLInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	var sqlCount int32
 	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
-		DSN:        "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local",
+		DSN:        mysqlTestDatabaseDSN(t, true, ""),
 	})
 	if err != nil {
 		t.Fatalf("failed to open mysql: %v", err)
@@ -339,7 +339,7 @@ func TestMySQLInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create dao: %v", err)
 	}
-	t.Cleanup(func() { _ = dao.Close() })
+	cleanupTestResource(t, "cursor DAO", dao.Close)
 
 	// 6 行数据（6 = 2 × 3，整页边界场景）
 	mustExec(t, dao, `DROP TABLE IF EXISTS cursor_items`)

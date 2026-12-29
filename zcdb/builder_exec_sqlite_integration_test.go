@@ -100,7 +100,8 @@ func TestSQLiteInteg_InsertSingle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Insert error: %v", err)
 	}
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected 1 row for frank, got %d", count)
 	}
@@ -125,7 +126,8 @@ func TestSQLiteInteg_InsertBatch(t *testing.T) {
 		t.Fatalf("Insert error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").WhereIn("name", []any{"frank", "grace"}).Count(context.Background())
+	count, err := db.Builder().Table("users").WhereIn("name", []any{"frank", "grace"}).Count(context.Background())
+	assertNoError(t, err)
 	if count != 2 {
 		t.Errorf("expected 2 rows, got %d", count)
 	}
@@ -223,11 +225,13 @@ func TestSQLiteInteg_InsertOrIgnore(t *testing.T) {
 		t.Fatalf("InsertOrIgnore error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Where("name", "=", "alice_dup").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "alice_dup").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 rows for alice_dup (ignored), got %d", count)
 	}
-	total, _ := db.Builder().Table("users").Count(context.Background())
+	total, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if total != 5 {
 		t.Errorf("expected 5 total users, got %d", total)
 	}
@@ -252,7 +256,7 @@ func TestSQLiteInteg_UpdateBasic(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("id", "=", 1).Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("id", "=", 1).Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_updated" || rows[0].Age != 26 {
 		t.Errorf("expected alice_updated/26, got %v", rows)
 	}
@@ -280,7 +284,7 @@ func TestSQLiteInteg_UpdatePtrPartial(t *testing.T) {
 		Status string `db:"status"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age", "status").Where("id", "=", 1).Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age", "status").Where("id", "=", 1).Find(context.Background(), &rows))
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 row, got %d", len(rows))
 	}
@@ -309,7 +313,7 @@ func TestSQLiteInteg_UpdateWithRaw(t *testing.T) {
 	}
 
 	var age int
-	_ = db.Builder().Table("users").Select("age").Where("id", "=", 1).Value(context.Background(), &age)
+	assertNoError(t, db.Builder().Table("users").Select("age").Where("id", "=", 1).Value(context.Background(), &age))
 	if age != 35 {
 		t.Errorf("expected age=35, got %d", age)
 	}
@@ -350,7 +354,8 @@ func TestSQLiteInteg_UpdateWithJoin(t *testing.T) {
 	}
 
 	// alice(Laptop=120), bob(TV=200), diana(Camera=150) → 3 users updated to 'vip'
-	count, _ := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 vip users, got %d", count)
 	}
@@ -398,12 +403,12 @@ func TestSQLiteInteg_Bug_UpdateJoinSubEmptyFrom(t *testing.T) {
 		Name string `db:"name"`
 	}
 	var r2 row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r2)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r2))
 	if r2.Name == "updated" {
 		t.Errorf("user 2 (bob) should NOT be updated (profiles.active=0)")
 	}
 	var r1 row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1))
 	if r1.Name != "updated" {
 		t.Errorf("expected user 1 name 'updated', got %q", r1.Name)
 	}
@@ -419,7 +424,8 @@ func TestSQLiteInteg_DeleteAll(t *testing.T) {
 		t.Fatalf("Delete error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 users after delete all, got %d", count)
 	}
@@ -446,7 +452,8 @@ func TestSQLiteInteg_Upsert(t *testing.T) {
 		t.Fatalf("Upsert error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected frank inserted, got count=%d", count)
 	}
@@ -466,7 +473,7 @@ func TestSQLiteInteg_Upsert(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_upserted" || rows[0].Age != 99 {
 		t.Errorf("expected alice_upserted/99, got %v", rows)
 	}
@@ -493,7 +500,8 @@ func TestSQLiteInteg_UpsertBatch(t *testing.T) {
 	}
 
 	// frank 新增
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected frank inserted, got count=%d", count)
 	}
@@ -503,7 +511,7 @@ func TestSQLiteInteg_UpsertBatch(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_upserted" || rows[0].Age != 99 {
 		t.Errorf("expected alice_upserted/99, got %v", rows)
 	}
@@ -533,7 +541,8 @@ func TestSQLiteInteg_InsertUsing(t *testing.T) {
 
 	mustExec(t, db, sqlStr, args...)
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 archived users, got %d", count)
 	}
@@ -564,7 +573,8 @@ func TestSQLiteInteg_InsertUsingExec(t *testing.T) {
 		t.Errorf("expected 3 affected rows, got %d", affected)
 	}
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 archived users, got %d", count)
 	}
@@ -599,7 +609,8 @@ func TestSQLiteInteg_Truncate(t *testing.T) {
 		t.Fatalf("Truncate error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 users after truncate, got %d", count)
 	}
@@ -732,7 +743,7 @@ func TestSQLiteInteg_Bug_UpdateJoinDropsValueCondition(t *testing.T) {
 		Name string `db:"name"`
 	}
 	var r row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r))
 	if r.Name == "updated" {
 		t.Errorf("BUG: user 2 (bob) should NOT be updated (profiles.active=0), but was updated due to dropped value condition")
 	}
@@ -789,7 +800,8 @@ func TestSQLiteInteg_Complex_InsertUsingJoinGroupHaving(t *testing.T) {
 	}
 	mustExec(t, db, sqlStr, args...)
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 2 {
 		t.Errorf("expected 2 archived users, got %d", count)
 	}

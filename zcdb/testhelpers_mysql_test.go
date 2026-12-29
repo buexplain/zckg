@@ -1,51 +1,163 @@
 // 本文件为 MySQL 集成测试共享的公共基础设施：
-// 连接建立（不可达时门控跳过）、建表/清表 helper。
+// 连接建立（可配置 DSN、不可达时门控跳过）、每进程唯一测试库与动态清表 helper。
 
 package zcdb
 
 import (
 	"context"
 	"database/sql"
-	_ "github.com/go-sql-driver/mysql"
+	"fmt"
+	"github.com/go-sql-driver/mysql"
 	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// mysqlTestMasterDSN 不指定默认数据库，仅用于探测 MySQL 与创建测试库。
-const mysqlTestMasterDSN = "root:root@tcp(127.0.0.1:3306)/?charset=utf8mb4&parseTime=true&loc=Local"
+// defaultMySQLTestMasterDSN 不指定默认数据库，仅用于探测 MySQL 与创建测试库。
+const defaultMySQLTestMasterDSN = "root:root@tcp(127.0.0.1:3306)/?charset=utf8mb4&parseTime=true&loc=Local"
 
-// mysqlTestDatabaseDSN 让测试池的每个物理连接都默认选中 zckg_test_integ。
-const mysqlTestDatabaseDSN = "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"
+// mysqlTestMasterDSN 返回无库名的 MySQL 连接串，可由 ZCDB_TEST_MYSQL_DSN 覆盖。
+func mysqlTestMasterDSN() string {
+	return testDSNFromEnv("ZCDB_TEST_MYSQL_DSN", defaultMySQLTestMasterDSN)
+}
 
-// openMySQLCommentDAO 独立建连，不清理既有基线表；主从池连接同一测试库，供路由观测。
-// 默认探测 DSN 为 mysqlTestMasterDSN，不可达时 Skip；建连后的 DDL/构造错误均失败。
+// mysqlTestDatabaseName 返回本进程独占的 MySQL 测试库名。
+// 固定前缀保证清理时只会触碰 zckg_test_integ_*，进程唯一后缀保证并发安全。
+func mysqlTestDatabaseName() string {
+	return "zckg_test_integ_" + testDBSuffix
+}
+
+// parseMySQLTestDSNError 解析 MySQL DSN 并补齐默认地址；允许省略结尾的 "/"。
+func parseMySQLTestDSNError(dsn string) (*mysql.Config, error) {
+	if !strings.Contains(dsn, ")/") && !strings.HasSuffix(dsn, "/") {
+		if i := strings.IndexByte(dsn, '?'); i >= 0 {
+			dsn = dsn[:i] + "/" + dsn[i:]
+		} else {
+			dsn += "/"
+		}
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Addr == "" {
+		cfg.Addr = "127.0.0.1:3306"
+	}
+	return cfg, nil
+}
+
+func parseMySQLTestDSN(t testing.TB, dsn string) *mysql.Config {
+	t.Helper()
+	cfg, err := parseMySQLTestDSNError(dsn)
+	if err != nil {
+		t.Fatalf("解析 ZCDB_TEST_MYSQL_DSN 失败: %v", err)
+	}
+	return cfg
+}
+
+// mysqlTestDatabaseDSN 构造指向本进程唯一测试库的 DSN。
+// parseTime 控制驱动是否主动解析时间列；loc 为空时沿用基础 DSN 的 loc 配置。
+func mysqlTestDatabaseDSN(t testing.TB, parseTime bool, loc string) string {
+	t.Helper()
+	cfg := parseMySQLTestDSN(t, mysqlTestMasterDSN())
+	cfg.DBName = mysqlTestDatabaseName()
+	cfg.ParseTime = parseTime
+	if loc != "" {
+		l, err := time.LoadLocation(loc)
+		if err != nil {
+			t.Fatalf("加载 MySQL 时区 %q 失败: %v", loc, err)
+		}
+		cfg.Loc = l
+	}
+	return cfg.FormatDSN()
+}
+
+var (
+	mysqlTestDBOnce  sync.Once
+	mysqlTestDBErr   error
+	mysqlTestDBReady atomic.Bool
+)
+
+// ensureMySQLTestDatabase 每进程只创建一次唯一测试库。
+// 所有错误通过 mysqlTestDBErr 返回，不在 Once.Do 内调用 t.Fatalf（Goexit 会让 Once 误判成功）。
+func ensureMySQLTestDatabase(t testing.TB) {
+	t.Helper()
+	mysqlTestDBOnce.Do(func() {
+		cfg, err := parseMySQLTestDSNError(mysqlTestMasterDSN())
+		if err != nil {
+			mysqlTestDBErr = fmt.Errorf("解析 ZCDB_TEST_MYSQL_DSN 失败: %w", err)
+			return
+		}
+		cfg.DBName = ""
+		db, err := sql.Open("mysql", cfg.FormatDSN())
+		if err != nil {
+			mysqlTestDBErr = fmt.Errorf("打开 mysql bootstrap 失败: %w", err)
+			return
+		}
+		defer func() {
+			if closeErr := db.Close(); closeErr != nil && mysqlTestDBErr == nil {
+				mysqlTestDBErr = fmt.Errorf("关闭 mysql bootstrap 失败: %w", closeErr)
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := db.PingContext(ctx); err != nil {
+			mysqlTestDBErr = fmt.Errorf("ping mysql bootstrap 失败: %w", err)
+			return
+		}
+		if _, err := db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+mysqlTestDatabaseName()+"` DEFAULT CHARACTER SET utf8mb4"); err != nil {
+			mysqlTestDBErr = fmt.Errorf("创建 mysql 测试库失败: %w", err)
+			return
+		}
+		mysqlTestDBReady.Store(true)
+	})
+	if mysqlTestDBErr != nil {
+		t.Fatalf("%v", mysqlTestDBErr)
+	}
+}
+
+// cleanupMySQLTestDatabase 在 TestMain 结束时销毁本进程创建的唯一测试库。
+func cleanupMySQLTestDatabase() {
+	if !mysqlTestDBReady.Load() {
+		return
+	}
+	cfg, err := parseMySQLTestDSNError(mysqlTestMasterDSN())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup mysql test database: parse DSN: %v\n", err)
+		return
+	}
+	cfg.DBName = ""
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup mysql test database: open: %v\n", err)
+		return
+	}
+	defer func() { _ = db.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, "DROP DATABASE IF EXISTS `"+mysqlTestDatabaseName()+"`"); err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup mysql test database %s: %v\n", mysqlTestDatabaseName(), err)
+	}
+}
+
+// openMySQLCommentDAO 独立建连，不清理既有基线表；主从池连接本进程唯一测试库，供路由观测。
+// 默认探测 DSN 由 mysqlTestMasterDSN() 提供（可用 ZCDB_TEST_MYSQL_DSN 覆盖），不可达时 Skip；
+// 建连后的 DDL/构造错误均失败。
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func openMySQLCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *DBDao {
 	t.Helper()
 	requireMySQLAvailable(t)
-	probe, err := NewPool(context.Background(), PoolConfig{DriverName: "mysql", DSN: mysqlTestMasterDSN})
-	if err != nil {
-		t.Fatalf("open mysql probe after reachability check: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := probe.Close(); err != nil {
-			t.Errorf("close mysql probe: %v", err)
-		}
-	})
-	if _, err := probe.PickWriteDB().ExecContext(context.Background(), "CREATE DATABASE IF NOT EXISTS zckg_test_integ DEFAULT CHARACTER SET utf8mb4"); err != nil {
-		t.Fatalf("create mysql test database: %v", err)
-	}
-	const dsn = "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"
+	ensureMySQLTestDatabase(t)
+	dsn := mysqlTestDatabaseDSN(t, true, "")
 	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "mysql", DSN: dsn, SlaveDSNs: []string{dsn}, MaxOpenConns: 1})
 	if err != nil {
-		t.Fatalf("open mysql comment pool after successful probe: %v", err)
+		t.Fatalf("open mysql comment pool after reachability check: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := pool.Close(); err != nil {
-			t.Errorf("close mysql comment pool: %v", err)
-		}
-	})
+	cleanupTestResource(t, "mysql comment pool", pool.Close)
 	dao, err := NewDBDao(pool, "mysql", callback, "", comment)
 	if err != nil {
 		t.Fatalf("create mysql comment DAO: %v", err)
@@ -53,12 +165,14 @@ func openMySQLCommentDAO(t testing.TB, comment string, callback SlowSQLCallback)
 	return dao
 }
 
-// requireMySQLAvailable 仅把 TCP 不可达视为环境缺失并跳过；
+// requireMySQLAvailable 仅把 TCP 不可达视为环境缺失并跳过（ZCDB_REQUIRE_DB=1 时 Fatal）；
 // 端口可达后的 sql.Open/Ping 失败说明驱动、DSN、认证或服务异常，必须 Fatal。
 func requireMySQLAvailable(t testing.TB) {
 	t.Helper()
-	requireTCPService(t, "mysql", "127.0.0.1:3306")
-	db, err := sql.Open("mysql", mysqlTestMasterDSN)
+	cfg := parseMySQLTestDSN(t, mysqlTestMasterDSN())
+	cfg.DBName = ""
+	requireTCPService(t, "mysql", cfg.Addr)
+	db, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
 		t.Fatalf("open mysql probe after reachability check: %v", err)
 	}
@@ -70,67 +184,64 @@ func requireMySQLAvailable(t testing.TB) {
 	}
 }
 
-// openMySQLTestDB 用无库名 DSN 探测并创建测试库，再以含库名 DSN 重建连接池，最后清理旧表。
+// openMySQLTestDB 连接到本进程唯一测试库并清理其中所有旧表。
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func openMySQLTestDB(t *testing.T) *DBDao {
 	t.Helper()
 	requireMySQLAvailable(t)
-	bootstrap, err := NewPool(context.Background(), PoolConfig{
-		DriverName: "mysql",
-		DSN:        mysqlTestMasterDSN,
-	})
-	if err != nil {
-		t.Fatalf("failed to open mysql bootstrap after successful probe: %v", err)
-	}
-	if _, err := bootstrap.PickWriteDB().ExecContext(context.Background(), "CREATE DATABASE IF NOT EXISTS `zckg_test_integ` DEFAULT CHARACTER SET utf8mb4"); err != nil {
-		if closeErr := bootstrap.Close(); closeErr != nil {
-			t.Errorf("close mysql bootstrap pool after create failure: %v", closeErr)
-		}
-		t.Fatalf("failed to create database: %v", err)
-	}
-	if err := bootstrap.Close(); err != nil {
-		t.Fatalf("failed to close mysql bootstrap pool: %v", err)
-	}
-
+	ensureMySQLTestDatabase(t)
 	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
-		DSN:        mysqlTestDatabaseDSN,
+		DSN:        mysqlTestDatabaseDSN(t, true, ""),
 	})
 	if err != nil {
 		t.Fatalf("failed to open mysql test database after successful probe: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := pool.Close(); err != nil {
-			t.Errorf("close mysql test pool: %v", err)
-		}
-	})
+	cleanupTestResource(t, "mysql test pool", pool.Close)
 	dao, err := NewDBDao(pool, "mysql", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		slog.Default().Info("slow sql", "sql", sqlStr, "args", args)
 	}, "", testComment)
 	if err != nil {
 		t.Fatalf("failed to open mysql: %v", err)
 	}
-
-	// 清理旧表
 	dropMySQLTables(t, dao)
 	return dao
 }
 
-// dropMySQLTables 清除所有测试用表。
-// 表名清单必须覆盖所有集成测试建过的表（含 setupMySQLNewApiTables 的
-// events/wallets/archive/colors/names_cs）：新 API 测试虽在自身开头清理，
-// 但用例中途崩溃时清理不会执行，只有这里的开场清理能消除残留表。
-// DROP 错误刻意忽略：DROP TABLE IF EXISTS 在表不存在时不报错，其余异常
-// （连接断开、权限不足）会在紧随其后的建表或查询处以更明确的错误暴露，
-// 在此 Fatal 只会掩盖真实失败点。
+// dropMySQLTables 从 information_schema 动态枚举并清除当前测试库中的全部基表。
+// 动态枚举保证不会漏掉任何集成测试建过的表；每创建/打开一个资源立即注册 cleanup，
+// 避免任何中间失败导致连接泄漏。
 func dropMySQLTables(t *testing.T, db *DBDao) {
 	t.Helper()
-	tables := []string{"users_archive", "profiles", "orders", "users",
-		"numeric_test", "datetime_test", "string_test", "binary_test", "bool_test",
-		"json_conv_test", "articles", "bit_test", "text_time_test", "zero_date_test",
-		"events", "wallets", "archive", "colors", "names_cs", "empty_t"}
+	ctx := context.Background()
+	rows, err := db.QueryPrimary(ctx, "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")
+	if err != nil {
+		t.Fatalf("枚举 MySQL 测试表失败: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			t.Fatalf("读取 MySQL 表名失败: %v", err)
+		}
+		if !reSafeIdentifier.MatchString(name) {
+			_ = rows.Close()
+			t.Fatalf("非法的 MySQL 表名: %q", name)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		t.Fatalf("枚举 MySQL 测试表迭代失败: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("关闭 MySQL 表名结果集失败: %v", err)
+	}
 	for _, table := range tables {
-		_, _ = db.Exec(context.Background(), "DROP TABLE IF EXISTS `"+table+"`")
+		if _, err := db.Exec(ctx, "DROP TABLE IF EXISTS `"+table+"`"); err != nil {
+			t.Errorf("清理 MySQL 表 %s 失败: %v", table, err)
+		}
 	}
 }
 

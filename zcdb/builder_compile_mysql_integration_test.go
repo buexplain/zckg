@@ -1,7 +1,50 @@
 // 本文件为 MySQL 集成测试——SQL 编译（ToXxx 系列）。
 // 测试需真实数据库连接，连接与建表 helper 见 testhelpers_mysql_test.go。
-//
-// 当前 MySQL 的 ToXxx 编译验证分散在各类别用例中（如 builder_where_mysql_integration_test.go
-// 的 NewApi_NullSafe 以 ToSelect 断言静态 SQL），暂无独立用例；本文件占位以保持
-// "方言 × 类别"目录结构完整。
 package zcdb
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+)
+
+// TestMySQLInteg_ConcurrentCompile 验证多 goroutine 并发执行查询时 ? 占位符绑定正确，
+// 与 builder_compile_postgres_integration_test.go 的 $N 并发编译用例形成方言对偶覆盖。
+func TestMySQLInteg_ConcurrentCompile(t *testing.T) {
+	db := openMySQLTestDB(t)
+	setupMySQLUsersTable(t, db)
+
+	const n = 20
+	var wg sync.WaitGroup
+	errCh := make(chan error, n)
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			type row struct {
+				Name string `db:"name"`
+			}
+			var rows []row
+			err := db.Builder().Table("users").
+				Select("name").
+				Where("status", "=", "active").
+				Where("age", ">", 25).
+				OrderBy("name", "ASC").
+				Find(context.Background(), &rows)
+			if err != nil {
+				errCh <- fmt.Errorf("goroutine[%d]: %v", idx, err)
+				return
+			}
+			if len(rows) != 2 {
+				errCh <- fmt.Errorf("goroutine[%d]: expected 2 rows, got %d", idx, len(rows))
+				return
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("并发查询失败: %v", err)
+	}
+}

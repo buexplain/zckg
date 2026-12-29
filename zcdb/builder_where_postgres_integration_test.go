@@ -410,7 +410,8 @@ func TestPgInteg_DeleteWithWhere(t *testing.T) {
 		t.Fatalf("Delete error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 4 {
 		t.Errorf("expected 4 remaining users, got %d", count)
 	}
@@ -430,7 +431,8 @@ func TestPgInteg_DeleteMultipleWhere(t *testing.T) {
 	}
 
 	// eve is inactive but age=NULL (not < 30), so no rows deleted
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 5 {
 		t.Errorf("expected 5 users (no deletion), got %d", count)
 	}
@@ -447,7 +449,8 @@ func TestPgInteg_DeleteWithoutWhere(t *testing.T) {
 	}
 
 	// 数据应原封不动
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 5 {
 		t.Errorf("expected 5 users (delete rejected), got %d", count)
 	}
@@ -467,7 +470,8 @@ func TestPgInteg_UpdateWithoutWhere(t *testing.T) {
 	}
 
 	// 数据应原封不动
-	count, _ := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 vip users (update rejected), got %d", count)
 	}
@@ -1353,5 +1357,36 @@ func TestPgInteg_WhereInExpression(t *testing.T) {
 	assertNoError(t, err)
 	if len(rows) != 3 || rows[0].Name != "charlie" || rows[1].Name != "diana" || rows[2].Name != "eve" {
 		t.Errorf("WhereNotIn Expression 期望 [charlie diana eve]，实际 %v", rows)
+	}
+}
+
+// TestPgInteg_NewApi_WhereNotAllAnyNone 验证 WhereNot 与 All/Any/None 在 PostgreSQL 上的真实执行，
+// 与 builder_where_mysql_integration_test.go 的同名用例形成方言对偶覆盖。
+func TestPgInteg_NewApi_WhereNotAllAnyNone(t *testing.T) {
+	db := openPgTestDB(t)
+	setupPgUsersTable(t, db)
+
+	count, err := db.Builder().Table("users").
+		WhereNot(func(q *Builder) { q.Where("status", "=", "active") }).
+		Count(context.Background())
+	assertNoError(t, err)
+	if count != 2 {
+		t.Errorf("WhereNot: expected 2, got %d", count)
+	}
+
+	count, err = db.Builder().Table("users").
+		WhereAll(func(q *Builder) { q.Where("status", "=", "active").Where("age", ">", 26) }).
+		Count(context.Background())
+	assertNoError(t, err)
+	if count != 2 {
+		t.Errorf("WhereAll: expected 2, got %d", count)
+	}
+
+	count, err = db.Builder().Table("users").
+		WhereNone(func(q *Builder) { q.Where("status", "=", "active") }).
+		Count(context.Background())
+	assertNoError(t, err)
+	if count != 2 {
+		t.Errorf("WhereNone: expected 2, got %d", count)
 	}
 }

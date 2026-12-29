@@ -11,7 +11,7 @@ import (
 )
 
 // TestMySQLInteg_SQLCommentInsertGetIDAndTruncate 验证自增 ID、TRUNCATE 的最终注释以及序列重置。
-// DSN: root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local；不可达 Skip。
+// DSN: 默认见 mysqlTestMasterDSN()，可由 ZCDB_TEST_MYSQL_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func TestMySQLInteg_SQLCommentInsertGetIDAndTruncate(t *testing.T) {
 	log := &commentSQLLog{}
@@ -59,7 +59,8 @@ func TestMySQLInteg_InsertSingle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Insert error: %v", err)
 	}
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected 1 row for frank, got %d", count)
 	}
@@ -84,7 +85,8 @@ func TestMySQLInteg_InsertBatch(t *testing.T) {
 		t.Fatalf("Insert error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").WhereIn("name", []any{"frank", "grace"}).Count(context.Background())
+	count, err := db.Builder().Table("users").WhereIn("name", []any{"frank", "grace"}).Count(context.Background())
+	assertNoError(t, err)
 	if count != 2 {
 		t.Errorf("expected 2 rows, got %d", count)
 	}
@@ -114,7 +116,7 @@ func TestMySQLInteg_InsertPartial(t *testing.T) {
 		Status string `db:"status"`
 	}
 	var rows []row
-	_ = db.Builder().Table("users").Select("status").Where("name", "=", "frank").Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("status").Where("name", "=", "frank").Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Status != "active" {
 		t.Errorf("expected default status 'active', got %v", rows)
 	}
@@ -185,11 +187,13 @@ func TestMySQLInteg_InsertOrIgnore(t *testing.T) {
 		t.Fatalf("InsertOrIgnore error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Where("name", "=", "alice_dup").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "alice_dup").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 rows for alice_dup (ignored), got %d", count)
 	}
-	total, _ := db.Builder().Table("users").Count(context.Background())
+	total, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if total != 5 {
 		t.Errorf("expected 5 total users, got %d", total)
 	}
@@ -214,7 +218,7 @@ func TestMySQLInteg_UpdateBasic(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("id", "=", 1).Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("id", "=", 1).Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_updated" || rows[0].Age != 26 {
 		t.Errorf("expected alice_updated/26, got %v", rows)
 	}
@@ -242,7 +246,7 @@ func TestMySQLInteg_UpdatePartial(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("id", "=", 1).Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("id", "=", 1).Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_partial" || rows[0].Age != 25 {
 		t.Errorf("expected alice_partial/25, got %v", rows)
 	}
@@ -262,7 +266,7 @@ func TestMySQLInteg_UpdateWithRaw(t *testing.T) {
 	}
 
 	var age int
-	_ = db.Builder().Table("users").Select("age").Where("id", "=", 1).Value(context.Background(), &age)
+	assertNoError(t, db.Builder().Table("users").Select("age").Where("id", "=", 1).Value(context.Background(), &age))
 	if age != 35 {
 		t.Errorf("expected age=35, got %d", age)
 	}
@@ -299,12 +303,14 @@ func TestMySQLInteg_DeleteWithMultipleConditions(t *testing.T) {
 	}
 
 	// inactive: charlie(id=3), eve(id=5); LIMIT 1 → only charlie deleted
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 4 {
 		t.Errorf("expected 4 remaining users, got %d", count)
 	}
 	// charlie should be gone
-	count, _ = db.Builder().Table("users").Where("name", "=", "charlie").Count(context.Background())
+	count, err = db.Builder().Table("users").Where("name", "=", "charlie").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected charlie deleted, got %d", count)
 	}
@@ -320,7 +326,8 @@ func TestMySQLInteg_DeleteAll(t *testing.T) {
 		t.Fatalf("Delete error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 users after delete all, got %d", count)
 	}
@@ -347,7 +354,8 @@ func TestMySQLInteg_Upsert(t *testing.T) {
 		t.Fatalf("Upsert error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected frank inserted, got count=%d", count)
 	}
@@ -367,7 +375,7 @@ func TestMySQLInteg_Upsert(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_upserted" || rows[0].Age != 99 {
 		t.Errorf("expected alice_upserted/99, got %v", rows)
 	}
@@ -394,7 +402,8 @@ func TestMySQLInteg_UpsertBatch(t *testing.T) {
 	}
 
 	// frank 新增
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected frank inserted, got count=%d", count)
 	}
@@ -404,7 +413,7 @@ func TestMySQLInteg_UpsertBatch(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_upserted" || rows[0].Age != 99 {
 		t.Errorf("expected alice_upserted/99, got %v", rows)
 	}
@@ -431,7 +440,8 @@ func TestMySQLInteg_InsertUsing(t *testing.T) {
 	}
 	mustExec(t, db, sqlStr, args...)
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 archived users, got %d", count)
 	}
@@ -460,7 +470,8 @@ func TestMySQLInteg_InsertUsingExec(t *testing.T) {
 		t.Errorf("expected 3 affected rows, got %d", affected)
 	}
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 archived users, got %d", count)
 	}
@@ -476,7 +487,8 @@ func TestMySQLInteg_Truncate(t *testing.T) {
 		t.Fatalf("Truncate error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 users after truncate, got %d", count)
 	}
@@ -520,7 +532,8 @@ func TestMySQLInteg_UpdateJoin(t *testing.T) {
 	}
 
 	// alice(Laptop=120), bob(TV=200), diana(Camera=150) → 3 users updated to 'vip'
-	count, _ := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 vip users, got %d", count)
 	}
@@ -545,7 +558,8 @@ func TestMySQLInteg_UpdateOrderByLimit(t *testing.T) {
 	}
 
 	// charlie(35), bob(30) → top
-	count, _ := db.Builder().Table("users").Where("status", "=", "top").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("status", "=", "top").Count(context.Background())
+	assertNoError(t, err)
 	if count != 2 {
 		t.Errorf("expected 2 top users, got %d", count)
 	}
@@ -553,7 +567,7 @@ func TestMySQLInteg_UpdateOrderByLimit(t *testing.T) {
 		Name string `db:"name"`
 	}
 	var rows []row
-	_ = db.Builder().Table("users").Select("name").Where("status", "=", "top").OrderBy("age", "DESC").Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("status", "=", "top").OrderBy("age", "DESC").Find(context.Background(), &rows))
 	if len(rows) != 2 || rows[0].Name != "charlie" || rows[1].Name != "bob" {
 		t.Errorf("expected [charlie, bob], got %v", rows)
 	}
@@ -694,7 +708,7 @@ func TestMySQLInteg_Bug_UpdateWithJoinValueCondition(t *testing.T) {
 		Name string `db:"name"`
 	}
 	var r row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r))
 	if r.Name != "updated" {
 		t.Errorf("expected user 1 name 'updated', got %q", r.Name)
 	}
@@ -725,9 +739,7 @@ func TestMySQLInteg_Bug_InsertNilPtrInSlice(t *testing.T) {
 func TestMySQLInteg_DeleteQueryError(t *testing.T) {
 	db := openMySQLTestDB(t)
 	_, err := db.Builder().Table("nonexistent_table").Where("id", "=", 1).Delete(context.Background())
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_InsertGetIdInvalidData 验证 InsertGetId 传入非法数据时返回错误。
@@ -771,7 +783,8 @@ func TestMySQLInteg_DeleteSuccess(t *testing.T) {
 		t.Errorf("expected 1 affected row, got %d", affected)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 4 {
 		t.Errorf("expected 4 rows after delete, got %d", count)
 	}
@@ -805,9 +818,7 @@ func TestMySQLInteg_UpdateQueryError(t *testing.T) {
 		struct {
 			Name string `db:"name"`
 		}{Name: "test"})
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_InsertQueryError 验证 Insert 操作不存在的表时返回错误。
@@ -817,9 +828,7 @@ func TestMySQLInteg_InsertQueryError(t *testing.T) {
 		struct {
 			Name string `db:"name"`
 		}{Name: "test"})
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_InsertOrIgnoreQueryError 验证 InsertOrIgnore 操作不存在的表时返回错误。
@@ -829,9 +838,7 @@ func TestMySQLInteg_InsertOrIgnoreQueryError(t *testing.T) {
 		struct {
 			Name string `db:"name"`
 		}{Name: "test"})
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_UpsertQueryError 验证 Upsert 操作不存在的表时返回错误。
@@ -841,9 +848,7 @@ func TestMySQLInteg_UpsertQueryError(t *testing.T) {
 		struct {
 			Name string `db:"name"`
 		}{Name: "test"}, []string{"name"}, []string{"name"})
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_InsertGetIdExecError 验证 InsertGetId 执行不存在的表时返回错误。
@@ -853,18 +858,14 @@ func TestMySQLInteg_InsertGetIdExecError(t *testing.T) {
 		struct {
 			Name string `db:"name"`
 		}{Name: "test"})
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_TruncateError 验证 Truncate 不存在的表时返回错误。
 func TestMySQLInteg_TruncateError(t *testing.T) {
 	db := openMySQLTestDB(t)
 	err := db.Builder().Table("nonexistent_table").Truncate(context.Background())
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_TruncateEmptyTable 验证 Truncate 未设置表名时返回 ErrEmptyTable。
@@ -916,7 +917,8 @@ func TestMySQLInteg_Complex_InsertUsingJoinGroupHaving(t *testing.T) {
 	}
 	mustExec(t, db, sqlStr, args...)
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 2 {
 		t.Errorf("expected 2 archived users, got %d", count)
 	}
@@ -1478,8 +1480,7 @@ func TestMySQLInteg_Bug_UpsertDefaultExcludeUniqueBy(t *testing.T) {
 	}
 
 	// 全部插入列均为 uniqueBy：冲突时 no-op，不报错、不更新
-	// （tokens 不在公共清表清单内，先 DROP 保证可重复运行）
-	_, _ = db.Exec(ctx, `DROP TABLE IF EXISTS tokens`)
+	mustExec(t, db, `DROP TABLE IF EXISTS tokens`)
 	mustExec(t, db, `CREATE TABLE tokens (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, token VARCHAR(64) UNIQUE, hits BIGINT DEFAULT 0)`)
 	mustExec(t, db, `INSERT INTO tokens (token, hits) VALUES ('tok1', 5)`)
 	_, err = db.Builder().Table("tokens").Upsert(ctx, struct {

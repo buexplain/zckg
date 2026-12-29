@@ -9,14 +9,14 @@ import (
 )
 
 // TestCrossDialect_PostgreSQL_SQLComment 注册 C07–C10 共享执行不变量。
-// DSN: host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres；不可达 Skip。
+// DSN: 默认见 pgTestBaseDSN()，可由 ZCDB_TEST_PG_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func TestCrossDialect_PostgreSQL_SQLComment(t *testing.T) {
 	runCrossDialectSQLComment(t, openPgCommentDAO)
 }
 
 // TestCrossDialect_PostgreSQL_Integration 在 PostgreSQL 上执行 cross_dialect_integration_test.go 的共享用例子测试表。
-// DSN: host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres；不可达时 Skip。
+// DSN: 默认见 pgTestBaseDSN()，可由 ZCDB_TEST_PG_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func TestCrossDialect_PostgreSQL_Integration(t *testing.T) {
 	subtests := []struct {
@@ -52,13 +52,17 @@ func TestCrossDialect_PostgreSQL_Integration(t *testing.T) {
 		{"ScanEngineParity", crossDialectTestScanEngineParity},
 		{"CompileRawExec", crossDialectTestCompileRawExec},
 	}
+	// 顶层建库一次，子测试串行复用并各自清表，避免每个子用例重复建库放大竞态窗口。
+	db := openPgTestDB(t)
 	for _, st := range subtests {
 		t.Run(st.name, func(t *testing.T) {
-			st.fn(t, openPgTestDB(t))
+			dropPgTables(t, db)
+			st.fn(t, db)
 		})
 	}
 
 	t.Run("SchemaQueryErrors", func(t *testing.T) {
-		crossDialectTestSchemaQueryErrors(t, openPgTestDB(t))
+		dropPgTables(t, db)
+		crossDialectTestSchemaQueryErrors(t, db)
 	})
 }

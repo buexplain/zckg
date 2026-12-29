@@ -11,7 +11,7 @@ import (
 )
 
 // TestPgInteg_SQLCommentLockedCursors 验证 PG 带锁游标最终 SQL/绑定顺序及每批 Clone 注释，禁止走从库。
-// DSN: host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres；不可达 Skip。
+// DSN: 默认见 pgTestBaseDSN()，可由 ZCDB_TEST_PG_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func TestPgInteg_SQLCommentLockedCursors(t *testing.T) {
 	log := &commentSQLLog{}
@@ -320,7 +320,7 @@ func TestPgInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	var sqlCount int32
 	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "postgres",
-		DSN:        "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=zckg_test_integ",
+		DSN:        pgTestDatabaseDSN(t),
 	})
 	if err != nil {
 		t.Fatalf("failed to open postgres: %v", err)
@@ -331,7 +331,7 @@ func TestPgInteg_CursorBy_ExactPageBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create dao: %v", err)
 	}
-	t.Cleanup(func() { _ = dao.Close() })
+	cleanupTestResource(t, "cursor DAO", dao.Close)
 
 	// 6 行数据（6 = 2 × 3，整页边界场景）
 	mustExec(t, dao, `DROP TABLE IF EXISTS cursor_items CASCADE`)

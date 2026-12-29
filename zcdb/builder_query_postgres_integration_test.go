@@ -12,7 +12,7 @@ import (
 )
 
 // TestPgInteg_SQLCommentLockRouting 验证 PG 两种锁 SQL 末尾注释和主库路由，UNION+锁仍在编译阶段拒绝。
-// DSN: host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres；不可达 Skip。
+// DSN: 默认见 pgTestBaseDSN()，可由 ZCDB_TEST_PG_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func TestPgInteg_SQLCommentLockRouting(t *testing.T) {
 	for _, tc := range []struct {

@@ -4,8 +4,9 @@ package zcdb
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
-	"strings"
 	"testing"
 )
 
@@ -101,11 +102,11 @@ func TestPgInteg_TransactionNested(t *testing.T) {
 		Name string `db:"name"`
 	}
 	var r1, r2 row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1))
 	if r1.Name != "alice_nested" {
 		t.Errorf("expected alice_nested, got %s", r1.Name)
 	}
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r2)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r2))
 	if r2.Name != "bob_nested" {
 		t.Errorf("expected bob_nested, got %s", r2.Name)
 	}
@@ -138,11 +139,11 @@ func TestPgInteg_Bug_TransactionCommitError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected commit failure, got nil")
 	}
-	// 修复后应返回 commit 错误，而非 "transaction has already been committed or rolled back"
-	if strings.Contains(err.Error(), "already been committed or rolled back") {
-		t.Errorf("BUG: got misleading ErrTxDone error instead of commit error: %v", err)
+	// 修复后应返回 ErrTxCommit，而非 database/sql.ErrTxDone
+	if errors.Is(err, sql.ErrTxDone) {
+		t.Errorf("BUG: got misleading ErrTxDone error instead of ErrTxCommit: %v", err)
 	}
-	if !strings.Contains(err.Error(), "commit failed") {
-		t.Errorf("expected error to mention commit failure, got: %v", err)
+	if !errors.Is(err, ErrTxCommit) {
+		t.Errorf("expected ErrTxCommit, got: %v", err)
 	}
 }

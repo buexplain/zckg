@@ -142,8 +142,7 @@ func TestPgInteg_SchemaInspector_NonexistentTable(t *testing.T) {
 // （SERIAL 的自增语义经 Default 的 nextval(...) 表达式呈现，不在 Extra 中）。
 func TestPgInteg_SchemaInspector_ColumnsPrimaryKeyAndExtra(t *testing.T) {
 	db := openPgTestDB(t)
-	// 建表前先清理：避免上次运行在 defer 前中断后残留表导致本次以「relation already exists」失败
-	// （openPgTestDB 的 dropPgTables 只覆盖历史遗留表名）
+	// openPgTestDB 已动态清理本进程唯一库中的全部表；此处保留防御性 DROP 以便单独重跑本用例
 	mustExec(t, db, `DROP TABLE IF EXISTS "test_pk_extra"`)
 	mustExec(t, db, `DROP TABLE IF EXISTS "test_serial"`)
 	mustExec(t, db, `CREATE TABLE "test_pk_extra" (

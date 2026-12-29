@@ -1,23 +1,177 @@
 // 本文件为 PostgreSQL 集成测试共享的公共基础设施：
-// 连接建立（不可达时门控跳过）、建表/清表 helper。
+// 连接建立（可配置 DSN、不可达时门控跳过）、每进程唯一测试库与动态清表 helper。
 
 package zcdb
 
 import (
 	"context"
 	"database/sql"
-	_ "github.com/lib/pq"
+	"errors"
+	"fmt"
+	"github.com/lib/pq"
 	"log/slog"
+	"net"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// requirePgAvailable 仅把 TCP 不可达视为环境缺失并跳过；
+// defaultPgTestBaseDSN 不带 dbname，仅用于探测 PostgreSQL 与创建测试库。
+const defaultPgTestBaseDSN = "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable"
+
+// pgTestBaseDSN 返回无 dbname 的 PostgreSQL 连接串，可由 ZCDB_TEST_PG_DSN 覆盖。
+func pgTestBaseDSN() string {
+	return testDSNFromEnv("ZCDB_TEST_PG_DSN", defaultPgTestBaseDSN)
+}
+
+// pgTestDatabaseName 返回本进程独占的 PostgreSQL 测试库名。
+func pgTestDatabaseName() string {
+	return "zckg_test_integ_" + testDBSuffix
+}
+
+// parsePgTestDSN 兼容 lib/pq 的 key=value 与 postgres:// URL 两种形式。
+func parsePgTestDSNError(dsn string) (map[string]string, string, error) {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return nil, "", fmt.Errorf("解析 PostgreSQL URL DSN 失败: %w", err)
+		}
+		kv := map[string]string{}
+		if u.User != nil {
+			kv["user"] = u.User.Username()
+			if pass, ok := u.User.Password(); ok {
+				kv["password"] = pass
+			}
+		}
+		host, port, err := net.SplitHostPort(u.Host)
+		if err != nil {
+			host, port = u.Host, "5432"
+		}
+		if host != "" {
+			kv["host"] = host
+		}
+		if port != "" {
+			kv["port"] = port
+		}
+		for k, vals := range u.Query() {
+			if len(vals) > 0 {
+				kv[k] = vals[0]
+			}
+		}
+		dbName := strings.TrimPrefix(u.Path, "/")
+		return kv, dbName, nil
+	}
+	kv := map[string]string{}
+	dbName := ""
+	for i := 0; i < len(dsn); {
+		for i < len(dsn) && (dsn[i] == ' ' || dsn[i] == '\t' || dsn[i] == '\n') {
+			i++
+		}
+		if i >= len(dsn) {
+			break
+		}
+		start := i
+		for i < len(dsn) && dsn[i] != '=' && dsn[i] != ' ' && dsn[i] != '\t' && dsn[i] != '\n' {
+			i++
+		}
+		if i >= len(dsn) || dsn[i] != '=' {
+			return nil, "", fmt.Errorf("PostgreSQL DSN 缺少 '=': %q", dsn[start:])
+		}
+		key := strings.ToLower(dsn[start:i])
+		i++
+		var val string
+		if i < len(dsn) && dsn[i] == '\'' {
+			i++
+			start = i
+			for i < len(dsn) && dsn[i] != '\'' {
+				i++
+			}
+			if i >= len(dsn) {
+				return nil, "", fmt.Errorf("PostgreSQL DSN 引号未闭合: %q", key)
+			}
+			val = dsn[start:i]
+			i++
+		} else {
+			start = i
+			for i < len(dsn) && dsn[i] != ' ' && dsn[i] != '\t' && dsn[i] != '\n' {
+				i++
+			}
+			val = dsn[start:i]
+		}
+		if key == "dbname" {
+			dbName = val
+		} else {
+			kv[key] = val
+		}
+	}
+	return kv, dbName, nil
+}
+
+func parsePgTestDSN(t testing.TB, dsn string) (map[string]string, string) {
+	t.Helper()
+	kv, dbName, err := parsePgTestDSNError(dsn)
+	if err != nil {
+		t.Fatalf("解析 ZCDB_TEST_PG_DSN 失败: %v", err)
+	}
+	return kv, dbName
+}
+
+// formatPgTestDSN 按 key=value 形式输出 DSN；键排序保证确定性。
+func formatPgTestDSN(kv map[string]string, dbName string) string {
+	keys := make([]string, 0, len(kv))
+	for k := range kv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys)+1)
+	for _, k := range keys {
+		v := kv[k]
+		if strings.ContainsAny(v, " \t\n'\\") {
+			v = "'" + strings.ReplaceAll(v, "'", "\\'") + "'"
+		}
+		parts = append(parts, k+"="+v)
+	}
+	if dbName != "" {
+		parts = append(parts, "dbname='"+dbName+"'")
+	}
+	return strings.Join(parts, " ")
+}
+
+// pgTestDatabaseDSN 返回指向本进程唯一测试库的 PostgreSQL DSN。
+func pgTestDatabaseDSN(t testing.TB) string {
+	t.Helper()
+	kv, _ := parsePgTestDSN(t, pgTestBaseDSN())
+	return formatPgTestDSN(kv, pgTestDatabaseName())
+}
+
+// pgTestAddr 从 DSN 中解析 TCP 地址，供端口可达性门控使用。
+func pgTestAddr(kv map[string]string) string {
+	host := kv["host"]
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if i := strings.IndexByte(host, ','); i >= 0 {
+		host = host[:i]
+	}
+	port := kv["port"]
+	if port == "" {
+		port = "5432"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// requirePgAvailable 仅把 TCP 不可达视为环境缺失并跳过（ZCDB_REQUIRE_DB=1 时 Fatal）；
 // 端口可达后的 sql.Open/Ping 失败说明驱动、DSN、认证或服务异常，必须 Fatal。
 func requirePgAvailable(t testing.TB) {
 	t.Helper()
-	requireTCPService(t, "postgres", "127.0.0.1:5432")
-	db, err := sql.Open("postgres", "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable")
+	kv, _ := parsePgTestDSN(t, pgTestBaseDSN())
+	requireTCPService(t, "postgres", pgTestAddr(kv))
+	db, err := sql.Open("postgres", formatPgTestDSN(kv, ""))
 	if err != nil {
 		t.Fatalf("open postgres probe after reachability check: %v", err)
 	}
@@ -29,23 +183,92 @@ func requirePgAvailable(t testing.TB) {
 	}
 }
 
-// openPgCommentDAO 在 postgres 库建立独立主从池，不触碰既有基线表。
-// DSN: host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres。
-// 外部数据库不可达时 Skip，成功建连后的错误均失败。
+var (
+	pgTestDBOnce  sync.Once
+	pgTestDBErr   error
+	pgTestDBReady atomic.Bool
+)
+
+// ensurePgTestDatabase 每进程只创建一次唯一测试库。
+// 所有错误通过 pgTestDBErr 返回，不在 Once.Do 内调用 t.Fatalf（Goexit 会让 Once 误判成功）。
+func ensurePgTestDatabase(t testing.TB) {
+	t.Helper()
+	pgTestDBOnce.Do(func() {
+		kv, _, err := parsePgTestDSNError(pgTestBaseDSN())
+		if err != nil {
+			pgTestDBErr = err
+			return
+		}
+		db, err := sql.Open("postgres", formatPgTestDSN(kv, ""))
+		if err != nil {
+			pgTestDBErr = fmt.Errorf("打开 postgres bootstrap 失败: %w", err)
+			return
+		}
+		defer func() {
+			if closeErr := db.Close(); closeErr != nil && pgTestDBErr == nil {
+				pgTestDBErr = fmt.Errorf("关闭 postgres bootstrap 失败: %w", closeErr)
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := db.PingContext(ctx); err != nil {
+			pgTestDBErr = fmt.Errorf("ping postgres bootstrap 失败: %w", err)
+			return
+		}
+		if _, err := db.ExecContext(ctx, "CREATE DATABASE \""+pgTestDatabaseName()+"\""); err != nil {
+			var pgErr *pq.Error
+			if !(errors.As(err, &pgErr) && string(pgErr.Code) == "42P04") {
+				pgTestDBErr = fmt.Errorf("创建 postgres 测试库失败: %w", err)
+				return
+			}
+		}
+		pgTestDBReady.Store(true)
+	})
+	if pgTestDBErr != nil {
+		t.Fatalf("%v", pgTestDBErr)
+	}
+}
+
+// cleanupPgTestDatabase 在 TestMain 结束时销毁本进程创建的唯一测试库。
+func cleanupPgTestDatabase() {
+	if !pgTestDBReady.Load() {
+		return
+	}
+	kv, _, err := parsePgTestDSNError(pgTestBaseDSN())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup postgres test database: %v\n", err)
+		return
+	}
+	db, err := sql.Open("postgres", formatPgTestDSN(kv, ""))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup postgres test database: open: %v\n", err)
+		return
+	}
+	defer func() { _ = db.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", pgTestDatabaseName()); err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup postgres test database: terminate backends: %v\n", err)
+	}
+	if _, err := db.ExecContext(ctx, "DROP DATABASE IF EXISTS \""+pgTestDatabaseName()+"\""); err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup postgres test database %s: %v\n", pgTestDatabaseName(), err)
+	}
+}
+
+// openPgCommentDAO 在本进程唯一测试库建立独立主从池，不触碰 postgres 基线库。
+// 默认探测 DSN 由 pgTestBaseDSN() 提供（可用 ZCDB_TEST_PG_DSN 覆盖），不可达时 Skip；
+// 成功建连后的错误均失败。
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func openPgCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *DBDao {
 	t.Helper()
 	requirePgAvailable(t)
-	const dsn = "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres"
+	ensurePgTestDatabase(t)
+	dsn := pgTestDatabaseDSN(t)
 	pool, err := NewPool(context.Background(), PoolConfig{DriverName: "postgres", DSN: dsn, MaxOpenConns: 1})
 	if err != nil {
 		t.Fatalf("open postgres comment pool after reachability check: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := pool.Close(); err != nil {
-			t.Errorf("close postgres comment pool: %v", err)
-		}
-	})
+	cleanupTestResource(t, "postgres comment pool", pool.Close)
 	if err := pool.AddSlave(context.Background(), dsn); err != nil {
 		t.Fatalf("add postgres read connection after successful probe: %v", err)
 	}
@@ -56,19 +279,20 @@ func openPgCommentDAO(t testing.TB, comment string, callback SlowSQLCallback) *D
 	return dao
 }
 
-// openPgTestDB 打开 PostgreSQL 连接，自动创建测试数据库（若不存在），然后清理并重建 users/orders 相关表，保证测试隔离。
+// openPgTestDB 连接到本进程唯一 PostgreSQL 测试库并清理其中所有旧表与自定义 schema。
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func openPgTestDB(t *testing.T) *DBDao {
 	t.Helper()
 	requirePgAvailable(t)
-
+	ensurePgTestDatabase(t)
 	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "postgres",
-		DSN:        "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable",
+		DSN:        pgTestDatabaseDSN(t),
 	})
 	if err != nil {
-		t.Fatalf("open postgres bootstrap after reachability check: %v", err)
+		t.Fatalf("failed to open postgres test database after successful probe: %v", err)
 	}
+	cleanupTestResource(t, "postgres test pool", pool.Close)
 	dao, err := NewDBDao(pool, "postgres", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
 		slog.Default().Info("slow sql", "sql", sqlStr, "args", args)
 	}, "", testComment)
@@ -78,61 +302,74 @@ func openPgTestDB(t *testing.T) *DBDao {
 	if err := dao.Pool().Ping(context.Background()); err != nil {
 		t.Fatalf("failed to ping postgres: %v", err)
 	}
-	// 创建测试数据库（若不存在）
-	exists, err := dao.Builder().Table("pg_database").Where("datname", "=", "zckg_test_integ").Exists(context.Background())
-	if err != nil {
-		t.Fatalf("failed to check database existence: %v", err)
-	}
-	if !exists {
-		_, err = dao.Exec(context.Background(), "CREATE DATABASE zckg_test_integ")
-		if err != nil {
-			t.Fatalf("failed to create database: %v", err)
-		}
-	}
-	closeTestResource(t, "bootstrap postgres DAO", dao.Close)
-
-	// 重新连接到测试数据库
-	pool, err = NewPool(context.Background(), PoolConfig{
-		DriverName: "postgres",
-		DSN:        "host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=zckg_test_integ",
-	})
-	if err != nil {
-		t.Fatalf("failed to open postgres: %v", err)
-	}
-	dao, err = NewDBDao(pool, "postgres", func(ctx context.Context, _ Grammar, elapsed time.Duration, sqlStr string, args []any) {
-		slog.Default().Info("slow sql", "sql", sqlStr, "args", args)
-	}, "", testComment)
-	if err != nil {
-		t.Fatalf("failed to open postgres: %v", err)
-	}
-	if err := dao.Pool().Ping(context.Background()); err != nil {
-		t.Fatalf("failed to ping postgres: %v", err)
-	}
-	cleanupTestResource(t, "postgres DAO", dao.Close)
-
-	// 清理旧表
 	dropPgTables(t, dao)
 	return dao
 }
 
-// dropPgTables 清除所有测试用表。
-// 表名清单必须覆盖所有集成测试建过的表（含 setupPgNewApiTables 的
-// events/wallets/archive/colors/names_cs/empty_t）：新 API 测试虽在自身开头清理，
-// 但用例中途崩溃时清理不会执行，只有这里的开场清理能消除残留表。
-// DROP 错误刻意忽略：DROP TABLE IF EXISTS 在表不存在时不报错，其余异常
-// （连接断开、权限不足）会在紧随其后的建表或查询处以更明确的错误暴露，
-// 在此 Fatal 只会掩盖真实失败点。
+// dropPgTables 从系统目录动态枚举并清除当前测试库中的全部表与自定义 schema。
+// 动态枚举保证不会漏掉任何集成测试建过的表或临时 schema。
 func dropPgTables(t *testing.T, db *DBDao) {
 	t.Helper()
-	tables := []string{"users_archive", "orders", "profiles", "users",
-		"numeric_test", "string_test", "bool_test", "datetime_test",
-		"binary_test", "json_test", "uuid_test", "network_test",
-		"array_test", "money_test", "json_conv_test",
-		"byte_num_test", "byte_bool_test", "ptr_test", "json_err_test",
-		"articles", "bit_test", "json_date_test",
-		"events", "wallets", "archive", "colors", "names_cs", "empty_t"}
-	for _, table := range tables {
-		_, _ = db.Exec(context.Background(), "DROP TABLE IF EXISTS "+table+" CASCADE")
+	ctx := context.Background()
+	rows, err := db.QueryPrimary(ctx, "SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT LIKE 'pg\\_%' AND schemaname <> 'information_schema'")
+	if err != nil {
+		t.Fatalf("枚举 PostgreSQL 测试表失败: %v", err)
+	}
+	type tableRef struct{ schema, name string }
+	var tables []tableRef
+	for rows.Next() {
+		var schema, name string
+		if err := rows.Scan(&schema, &name); err != nil {
+			_ = rows.Close()
+			t.Fatalf("读取 PostgreSQL 表名失败: %v", err)
+		}
+		if !reSafeIdentifier.MatchString(schema) || !reSafeIdentifier.MatchString(name) {
+			_ = rows.Close()
+			t.Fatalf("非法的 PostgreSQL 标识符: %q.%q", schema, name)
+		}
+		tables = append(tables, tableRef{schema: schema, name: name})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		t.Fatalf("枚举 PostgreSQL 测试表迭代失败: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("关闭 PostgreSQL 表名结果集失败: %v", err)
+	}
+	for _, tb := range tables {
+		if _, err := db.Exec(ctx, `DROP TABLE IF EXISTS "`+tb.schema+`"."`+tb.name+`" CASCADE`); err != nil {
+			t.Errorf("清理 PostgreSQL 表 %s.%s 失败: %v", tb.schema, tb.name, err)
+		}
+	}
+	// 删除测试中创建的自定义 schema（如 schema_inspector 用例）
+	schemaRows, err := db.QueryPrimary(ctx, "SELECT schema_name FROM information_schema.schemata WHERE left(schema_name, 3) <> 'pg_' AND schema_name <> 'information_schema' AND schema_name <> 'public'")
+	if err != nil {
+		t.Fatalf("枚举 PostgreSQL 测试 schema 失败: %v", err)
+	}
+	var schemas []string
+	for schemaRows.Next() {
+		var name string
+		if err := schemaRows.Scan(&name); err != nil {
+			_ = schemaRows.Close()
+			t.Fatalf("读取 PostgreSQL schema 名失败: %v", err)
+		}
+		if !reSafeIdentifier.MatchString(name) {
+			_ = schemaRows.Close()
+			t.Fatalf("非法的 PostgreSQL schema 名: %q", name)
+		}
+		schemas = append(schemas, name)
+	}
+	if err := schemaRows.Err(); err != nil {
+		_ = schemaRows.Close()
+		t.Fatalf("枚举 PostgreSQL 测试 schema 迭代失败: %v", err)
+	}
+	if err := schemaRows.Close(); err != nil {
+		t.Fatalf("关闭 PostgreSQL schema 结果集失败: %v", err)
+	}
+	for _, name := range schemas {
+		if _, err := db.Exec(ctx, `DROP SCHEMA IF EXISTS "`+name+`" CASCADE`); err != nil {
+			t.Errorf("清理 PostgreSQL schema %s 失败: %v", name, err)
+		}
 	}
 }
 

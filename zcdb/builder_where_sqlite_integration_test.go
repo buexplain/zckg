@@ -402,7 +402,8 @@ func TestSQLiteInteg_DeleteWithWhere(t *testing.T) {
 		t.Fatalf("Delete error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 4 {
 		t.Errorf("expected 4 remaining users, got %d", count)
 	}
@@ -419,7 +420,8 @@ func TestSQLiteInteg_DeleteWithoutWhere(t *testing.T) {
 	}
 
 	// 数据应原封不动
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 5 {
 		t.Errorf("expected 5 users (delete rejected), got %d", count)
 	}
@@ -439,7 +441,8 @@ func TestSQLiteInteg_UpdateWithoutWhere(t *testing.T) {
 	}
 
 	// 数据应原封不动
-	count, _ := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 vip users (update rejected), got %d", count)
 	}

@@ -22,7 +22,7 @@ func TestMySQLInteg_AddSlave_Success(t *testing.T) {
 	}
 
 	// 使用相同 DSN 作为从库（测试机制，非真实复制）
-	slaveDSN := "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"
+	slaveDSN := mysqlTestDatabaseDSN(t, true, "")
 	if err := pool.AddSlave(context.Background(), slaveDSN); err != nil {
 		t.Fatalf("AddSlave error: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestMySQLInteg_AddSlave_Multiple(t *testing.T) {
 	db := openMySQLTestDB(t)
 	pool := db.Pool()
 
-	slaveDSN := "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"
+	slaveDSN := mysqlTestDatabaseDSN(t, true, "")
 	// 添加 3 个从库（同一 DSN，测试机制）
 	for i := 0; i < 3; i++ {
 		if err := pool.AddSlave(context.Background(), slaveDSN); err != nil {
@@ -129,8 +129,9 @@ func TestMySQLInteg_TestPoolDefaultDatabase(t *testing.T) {
 		if err := conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database); err != nil {
 			t.Fatalf("第 %d 个连接查询 DATABASE() 失败: %v", i+1, err)
 		}
-		if !database.Valid || database.String != "zckg_test_integ" {
-			t.Errorf("第 %d 个连接默认数据库 = %v，want zckg_test_integ", i+1, database)
+		wantDB := mysqlTestDatabaseName()
+		if !database.Valid || database.String != wantDB {
+			t.Errorf("第 %d 个连接默认数据库 = %v，want %s", i+1, database, wantDB)
 		}
 	}
 }
@@ -199,7 +200,7 @@ func TestMySQLInteg_PoolCloseAndPing(t *testing.T) {
 	requireMySQLAvailable(t)
 	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
-		DSN:        mysqlTestMasterDSN,
+		DSN:        mysqlTestMasterDSN(),
 	})
 	if err != nil {
 		t.Fatalf("NewPool error: %v", err)
@@ -223,7 +224,7 @@ func TestMySQLInteg_NewPoolWithSlaveFail(t *testing.T) {
 	requireMySQLAvailable(t)
 	_, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
-		DSN:        mysqlTestMasterDSN,
+		DSN:        mysqlTestMasterDSN(),
 		SlaveDSNs:  []string{"root:wrong_password@tcp(127.0.0.1:33306)/?charset=utf8mb4"},
 	})
 	if err == nil {
@@ -239,17 +240,18 @@ func TestMySQLInteg_PoolPingSlaveError(t *testing.T) {
 	requireMySQLAvailable(t)
 	pool, err := NewPool(context.Background(), PoolConfig{
 		DriverName: "mysql",
-		DSN:        mysqlTestMasterDSN,
+		DSN:        mysqlTestMasterDSN(),
 	})
 	if err != nil {
 		t.Fatalf("open mysql pool after reachability check: %v", err)
 	}
-	defer func() { _ = pool.Close() }()
+	cleanupTestResource(t, "mysql ping slave pool", pool.Close)
 
 	badDB, err := sql.Open("mysql", "root:root@tcp(127.0.0.1:3999)/none?timeout=1s")
 	if err != nil {
 		t.Fatalf("构造失联从库失败: %v", err)
 	}
+	cleanupTestResource(t, "bad mysql slave DB", badDB.Close)
 	pool.slaves = append(pool.slaves, badDB)
 
 	if err := pool.Ping(context.Background()); err == nil {

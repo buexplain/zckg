@@ -692,7 +692,7 @@ func TestMySQLInteg_NullSafeField_TextToTime(t *testing.T) {
 		VALUES ('2024-06-15', '2024-06-15 14:30:00', '2024-06-15 14:30:00', '14:30:00')`)
 
 	// parseTime=false：DATE/DATETIME/TIMESTAMP/TIME 均按文本返回
-	const dsn = "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=false&loc=Local"
+	dsn := mysqlTestDatabaseDSN(t, false, "Local")
 	raw, err := sql.Open("mysql", dsn)
 	if err != nil {
 		t.Fatalf("打开 parseTime=false 连接失败: %v", err)
@@ -771,8 +771,8 @@ func TestMySQLInteg_NullSafeField_ZeroDateToZeroTime(t *testing.T) {
 	openMySQLTestDB(t) // 确保测试库存在并清理旧表
 	ctx := context.Background()
 	for _, tc := range []struct{ name, dsn string }{
-		{"parseTime=false（文本解析路径）", "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=false&loc=Local"},
-		{"parseTime=true（驱动解析路径）", "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local"},
+		{"parseTime=false（文本解析路径）", mysqlTestDatabaseDSN(t, false, "Local")},
+		{"parseTime=true（驱动解析路径）", mysqlTestDatabaseDSN(t, true, "Local")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := sql.Open("mysql", tc.dsn)
@@ -833,7 +833,8 @@ func TestMySQLInteg_NullSafeField_ZeroDateToZeroTime(t *testing.T) {
 // 同一张表同一行、仅 parseTime 不同的两种 DSN（loc 相同），扫入 time.Time 的时刻必须相等。
 // 覆盖两条路径：ScanStruct 显式传入 loc、Builder/DAO（连接池按 DSN 推导 loc）；
 // 并锁定 loc 传 nil 时按 UTC 解释。
-// 修复前文本路径恒按 UTC 解释，loc=Local 时与驱动相差 8 小时。
+// 修复前文本路径恒按 UTC 解释，loc 与 UTC 存在偏移时与驱动相差该偏移量。
+// 断言按 loc 在该时刻的实际 UTC 偏移推导，兼容 TZ=UTC 等任意本机时区配置。
 func TestMySQLInteg_TextTimeMatchesDriverLocation(t *testing.T) {
 	openMySQLTestDB(t) // 确保测试库存在并清理旧表
 	ctx := context.Background()
@@ -845,9 +846,8 @@ func TestMySQLInteg_TextTimeMatchesDriverLocation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("加载时区 %s 失败: %v", locName, err)
 			}
-			base := "root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&loc=" + locName
-			driverDSN := base + "&parseTime=true"
-			textDSN := base + "&parseTime=false"
+			driverDSN := mysqlTestDatabaseDSN(t, true, locName)
+			textDSN := mysqlTestDatabaseDSN(t, false, locName)
 
 			// 建表与写入固定在一条连接上（零日期与时区均与会话相关）
 			db, err := sql.Open("mysql", driverDSN)
@@ -876,7 +876,7 @@ func TestMySQLInteg_TextTimeMatchesDriverLocation(t *testing.T) {
 					t.Errorf("打开清理连接失败: %v", err)
 					return
 				}
-				defer func() { _ = cleanupDB.Close() }()
+				defer closeTestResource(t, "cleanup DB", cleanupDB.Close)
 				if _, err := cleanupDB.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+table); err != nil {
 					t.Errorf("清理表失败: %v", err)
 				}
@@ -964,14 +964,19 @@ func TestMySQLInteg_TextTimeMatchesDriverLocation(t *testing.T) {
 					gotExplicit.Dt, want.Dt, gotExplicit.Ts, want.Ts)
 			}
 
-			// loc 传 nil 按 UTC：loc=UTC 时与驱动一致，loc=Local 时刻意不同（契约见 ScanStruct 注释）
+			// loc 传 nil 按 UTC：与驱动的时刻差恰好等于 loc 在该时刻的 UTC 偏移
+			// （本机 Local 恰好为 UTC 时偏移为 0，两者相等属于正确行为，见 ScanStruct 注释）
 			gotNil := scanTextConn(nil)
 			utcInterpreted := time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)
 			if !gotNil.Dt.Equal(utcInterpreted) {
 				t.Fatalf("loc=nil 应按 UTC 解释，实际 dt=%v", gotNil.Dt)
 			}
-			if locName == "Local" && gotNil.Dt.Equal(want.Dt) {
-				t.Fatal("loc=Local 时 nil（UTC）路径不应与驱动时刻相同（loc 未生效）")
+			_, offset := want.Dt.Zone()
+			if offset == 0 && !gotNil.Dt.Equal(want.Dt) {
+				t.Fatal("loc 偏移为 0 时 nil（UTC）路径应与驱动时刻相同")
+			}
+			if offset != 0 && gotNil.Dt.Equal(want.Dt) {
+				t.Fatalf("loc 偏移为 %d 秒时 nil（UTC）路径不应与驱动时刻相同（loc 未生效）", offset)
 			}
 
 			// Builder/DAO 路径：连接池按主库 DSN 推导 loc，无需调用方显式传入

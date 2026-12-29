@@ -10,14 +10,14 @@ import (
 )
 
 // TestCrossDialect_MySQL_SQLComment 注册 C07–C10 共享执行不变量。
-// DSN: root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local；不可达 Skip。
+// DSN: 默认见 mysqlTestMasterDSN()，可由 ZCDB_TEST_MYSQL_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func TestCrossDialect_MySQL_SQLComment(t *testing.T) {
 	runCrossDialectSQLComment(t, openMySQLCommentDAO)
 }
 
 // TestCrossDialect_MySQL_Integration 在 MySQL 上执行 cross_dialect_integration_test.go 的共享用例子测试表。
-// DSN: root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local；不可达时 Skip。
+// DSN: 默认见 mysqlTestMasterDSN()，可由 ZCDB_TEST_MYSQL_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func TestCrossDialect_MySQL_Integration(t *testing.T) {
 	subtests := []struct {
@@ -53,13 +53,17 @@ func TestCrossDialect_MySQL_Integration(t *testing.T) {
 		{"ScanEngineParity", crossDialectTestScanEngineParity},
 		{"CompileRawExec", crossDialectTestCompileRawExec},
 	}
+	// 顶层建库一次，子测试串行复用并各自清表，避免每个子用例重复建库放大竞态窗口。
+	db := openMySQLTestDB(t)
 	for _, st := range subtests {
 		t.Run(st.name, func(t *testing.T) {
-			st.fn(t, openMySQLTestDB(t))
+			dropMySQLTables(t, db)
+			st.fn(t, db)
 		})
 	}
 
 	t.Run("SchemaQueryErrors", func(t *testing.T) {
-		crossDialectTestSchemaQueryErrors(t, openMySQLTestDB(t))
+		dropMySQLTables(t, db)
+		crossDialectTestSchemaQueryErrors(t, db)
 	})
 }

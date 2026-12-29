@@ -645,8 +645,8 @@ func TestDocReview_MutateMd(t *testing.T) {
 	if _, err := docBuilder(docPostgres).Table("users").InsertGetId(context.Background(),
 		struct {
 			Name string `db:"name"`
-		}{"alice"}); err == nil || !strings.Contains(err.Error(), "not supported on postgres") {
-		t.Errorf("InsertGetId/PG 应在执行前报错: %v", err)
+		}{"alice"}); !errors.Is(err, ErrInsertGetIdUnsupported) {
+		t.Errorf("InsertGetId/PG 应在执行前返回 ErrInsertGetIdUnsupported，实际: %v", err)
 	}
 }
 

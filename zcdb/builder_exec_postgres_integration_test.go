@@ -12,7 +12,7 @@ import (
 )
 
 // TestPgInteg_SQLCommentInsertGetIDAndTruncate 锁死 PG InsertGetId 拒绝执行与输入错误优先级，以及 TRUNCATE RESTART IDENTITY。
-// DSN: host=127.0.0.1 port=5432 user=postgres password=root sslmode=disable dbname=postgres；不可达 Skip。
+// DSN: 默认见 pgTestBaseDSN()，可由 ZCDB_TEST_PG_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d --name zcdb_test_postgres -e POSTGRES_PASSWORD=root -p 5432:5432 postgres:15
 func TestPgInteg_SQLCommentInsertGetIDAndTruncate(t *testing.T) {
 	log := &commentSQLLog{}
@@ -26,7 +26,7 @@ func TestPgInteg_SQLCommentInsertGetIDAndTruncate(t *testing.T) {
 		t.Fatalf("InsertGetId input priority: id=%d err=%v", id, err)
 	}
 	data := crossDialectUUpd{Name: "identity"}
-	if id, err := b.InsertGetId(ctx, data); id != 0 || err == nil || !strings.Contains(err.Error(), "InsertGetId is not supported on postgres dialect") {
+	if id, err := b.InsertGetId(ctx, data); id != 0 || !errors.Is(err, ErrInsertGetIdUnsupported) {
 		t.Fatalf("InsertGetId postgres: id=%d err=%v", id, err)
 	}
 	log.check(t)
@@ -72,7 +72,8 @@ func TestPgInteg_InsertSingle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Insert error: %v", err)
 	}
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected 1 row for frank, got %d", count)
 	}
@@ -97,7 +98,8 @@ func TestPgInteg_InsertBatch(t *testing.T) {
 		t.Fatalf("Insert error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").WhereIn("name", []any{"frank", "grace"}).Count(context.Background())
+	count, err := db.Builder().Table("users").WhereIn("name", []any{"frank", "grace"}).Count(context.Background())
+	assertNoError(t, err)
 	if count != 2 {
 		t.Errorf("expected 2 rows, got %d", count)
 	}
@@ -235,11 +237,13 @@ func TestPgInteg_InsertOrIgnore(t *testing.T) {
 		t.Fatalf("InsertOrIgnore error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Where("name", "=", "alice_dup").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "alice_dup").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 rows for alice_dup (ignored), got %d", count)
 	}
-	total, _ := db.Builder().Table("users").Count(context.Background())
+	total, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if total != 5 {
 		t.Errorf("expected 5 total users, got %d", total)
 	}
@@ -264,7 +268,7 @@ func TestPgInteg_UpdateBasic(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("id", "=", 1).Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("id", "=", 1).Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_updated" || rows[0].Age != 26 {
 		t.Errorf("expected alice_updated/26, got %v", rows)
 	}
@@ -292,7 +296,7 @@ func TestPgInteg_UpdatePtrPartial(t *testing.T) {
 		Status string `db:"status"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age", "status").Where("id", "=", 1).Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age", "status").Where("id", "=", 1).Find(context.Background(), &rows))
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 row, got %d", len(rows))
 	}
@@ -321,7 +325,7 @@ func TestPgInteg_UpdateWithRaw(t *testing.T) {
 	}
 
 	var age int
-	_ = db.Builder().Table("users").Select("age").Where("id", "=", 1).Value(context.Background(), &age)
+	assertNoError(t, db.Builder().Table("users").Select("age").Where("id", "=", 1).Value(context.Background(), &age))
 	if age != 35 {
 		t.Errorf("expected age=35, got %d", age)
 	}
@@ -337,7 +341,8 @@ func TestPgInteg_DeleteAll(t *testing.T) {
 		t.Fatalf("Delete error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 users after delete all, got %d", count)
 	}
@@ -364,7 +369,8 @@ func TestPgInteg_Upsert(t *testing.T) {
 		t.Fatalf("Upsert error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected frank inserted, got count=%d", count)
 	}
@@ -384,7 +390,7 @@ func TestPgInteg_Upsert(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_upserted" || rows[0].Age != 99 {
 		t.Errorf("expected alice_upserted/99, got %v", rows)
 	}
@@ -415,7 +421,8 @@ func TestPgInteg_UpsertBatch(t *testing.T) {
 	}
 
 	// frank 应被插入
-	count, _ := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("name", "=", "frank").Count(context.Background())
+	assertNoError(t, err)
 	if count != 1 {
 		t.Errorf("expected frank inserted, got count=%d", count)
 	}
@@ -426,7 +433,7 @@ func TestPgInteg_UpsertBatch(t *testing.T) {
 		Age  int    `db:"age"`
 	}
 	var rows []verifyRow
-	_ = db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows)
+	assertNoError(t, db.Builder().Table("users").Select("name", "age").Where("email", "=", "alice@test.com").Find(context.Background(), &rows))
 	if len(rows) != 1 || rows[0].Name != "alice_upserted" || rows[0].Age != 99 {
 		t.Errorf("expected alice_upserted/99, got %v", rows)
 	}
@@ -454,7 +461,8 @@ func TestPgInteg_InsertUsing(t *testing.T) {
 
 	mustExec(t, db, sqlStr, args...)
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 archived users, got %d", count)
 	}
@@ -483,7 +491,8 @@ func TestPgInteg_InsertUsingExec(t *testing.T) {
 		t.Errorf("expected 3 affected rows, got %d", affected)
 	}
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 archived users, got %d", count)
 	}
@@ -499,7 +508,8 @@ func TestPgInteg_Truncate(t *testing.T) {
 		t.Fatalf("Truncate error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Count(context.Background())
+	count, err := db.Builder().Table("users").Count(context.Background())
+	assertNoError(t, err)
 	if count != 0 {
 		t.Errorf("expected 0 users after truncate, got %d", count)
 	}
@@ -538,7 +548,8 @@ func TestPgInteg_UpdateFromJoin(t *testing.T) {
 		t.Fatalf("Update error: %v", err)
 	}
 
-	count, _ := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	count, err := db.Builder().Table("users").Where("status", "=", "vip").Count(context.Background())
+	assertNoError(t, err)
 	if count != 3 {
 		t.Errorf("expected 3 vip users, got %d", count)
 	}
@@ -670,13 +681,13 @@ func TestPgInteg_Bug_UpdateJoinDropsValueCondition(t *testing.T) {
 		Name string `db:"name"`
 	}
 	var r row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r))
 	if r.Name == "updated" {
 		t.Errorf("BUG: user 2 (bob) should NOT be updated (profiles.active=0), but was updated due to dropped value condition")
 	}
 	// user 1 应被更新
 	var r1 row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1))
 	if r1.Name != "updated" {
 		t.Errorf("expected user 1 name 'updated', got %q", r1.Name)
 	}
@@ -725,12 +736,12 @@ func TestPgInteg_Bug_UpdateJoinSubEmptyFrom(t *testing.T) {
 		Name string `db:"name"`
 	}
 	var r2 row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r2)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 2).First(context.Background(), &r2))
 	if r2.Name == "updated" {
 		t.Errorf("user 2 (bob) should NOT be updated (profiles.active=0)")
 	}
 	var r1 row
-	_ = db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1)
+	assertNoError(t, db.Builder().Table("users").Select("name").Where("id", "=", 1).First(context.Background(), &r1))
 	if r1.Name != "updated" {
 		t.Errorf("expected user 1 name 'updated', got %q", r1.Name)
 	}
@@ -787,7 +798,8 @@ func TestPgInteg_Complex_InsertUsingJoinGroupHaving(t *testing.T) {
 	}
 	mustExec(t, db, sqlStr, args...)
 
-	count, _ := db.Builder().Table("users_archive").Count(context.Background())
+	count, err := db.Builder().Table("users_archive").Count(context.Background())
+	assertNoError(t, err)
 	if count != 2 {
 		t.Errorf("expected 2 archived users, got %d", count)
 	}
@@ -1387,8 +1399,7 @@ func TestPgInteg_Bug_UpsertDefaultExcludeUniqueBy(t *testing.T) {
 	}
 
 	// 全部插入列均为 uniqueBy：冲突时 DO NOTHING，不报错、不更新
-	// （tokens 不在公共清表清单内，先 DROP 保证可重复运行）
-	_, _ = db.Exec(ctx, `DROP TABLE IF EXISTS tokens`)
+	mustExec(t, db, `DROP TABLE IF EXISTS tokens`)
 	mustExec(t, db, `CREATE TABLE tokens (id BIGSERIAL PRIMARY KEY, token VARCHAR(64) UNIQUE, hits BIGINT DEFAULT 0)`)
 	mustExec(t, db, `INSERT INTO tokens (token, hits) VALUES ('tok1', 5)`)
 	_, err = db.Builder().Table("tokens").Upsert(ctx, struct {
@@ -1471,8 +1482,8 @@ func TestPgInteg_Bug_InsertGetIdUnsupported(t *testing.T) {
 		Name  string `db:"name"`
 		Email string `db:"email"`
 	}{Name: "frank", Email: "frank@test.com"})
-	if err == nil || !strings.Contains(err.Error(), "not supported") {
-		t.Fatalf("InsertGetId on PG: expected not-supported error, got %v", err)
+	if !errors.Is(err, ErrInsertGetIdUnsupported) {
+		t.Fatalf("InsertGetId on PG: expected ErrInsertGetIdUnsupported, got %v", err)
 	}
 
 	// 未执行插入：行数不变（无半成功状态）

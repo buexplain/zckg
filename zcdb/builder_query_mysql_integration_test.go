@@ -12,7 +12,7 @@ import (
 )
 
 // TestMySQLInteg_SQLCommentLockRouting 验证尾部注释位于 MySQL 锁子句之后，带锁 First 绕过从库选择。
-// DSN: root:root@tcp(127.0.0.1:3306)/zckg_test_integ?charset=utf8mb4&parseTime=true&loc=Local；不可达 Skip。
+// DSN: 默认见 mysqlTestMasterDSN()，可由 ZCDB_TEST_MYSQL_DSN 覆盖，自动创建本进程唯一库 zckg_test_integ_*；不可达 Skip（ZCDB_REQUIRE_DB=1 时 Fatal）。
 // docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root --name zcdb_test_mysql mysql:8.4
 func TestMySQLInteg_SQLCommentLockRouting(t *testing.T) {
 	for _, tc := range []struct {
@@ -342,18 +342,14 @@ func TestMySQLInteg_FindQueryError(t *testing.T) {
 		Name string `db:"name"`
 	}
 	err := db.Builder().Table("nonexistent_table").Find(context.Background(), &rows)
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_CountQueryError 验证 Count 查询不存在的表时返回错误。
 func TestMySQLInteg_CountQueryError(t *testing.T) {
 	db := openMySQLTestDB(t)
 	_, err := db.Builder().Table("nonexistent_table").Count(context.Background())
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_PaginateQueryError 验证 Paginate 查询不存在的表时返回错误。
@@ -363,9 +359,7 @@ func TestMySQLInteg_PaginateQueryError(t *testing.T) {
 		Name string `db:"name"`
 	}
 	_, err := db.Builder().Table("nonexistent_table").ForPage(1, 10).Paginate(context.Background(), &rows)
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_ValueQueryError 验证 Value 查询不存在的表时返回错误。
@@ -373,9 +367,7 @@ func TestMySQLInteg_ValueQueryError(t *testing.T) {
 	db := openMySQLTestDB(t)
 	var name string
 	err := db.Builder().Table("nonexistent_table").Select("name").Value(context.Background(), &name)
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_FirstLimitAlreadyOne 验证 Builder 已设置 Limit(1) 时 First 不额外 Clone。
@@ -418,7 +410,7 @@ func TestMySQLInteg_PaginateTotalZero(t *testing.T) {
 	setupMySQLUsersTable(t, db)
 
 	// 先清空表
-	_ = db.Builder().Table("users").Truncate(context.Background())
+	assertNoError(t, db.Builder().Table("users").Truncate(context.Background()))
 
 	type row struct {
 		Name string `db:"name"`
@@ -461,9 +453,7 @@ func TestMySQLInteg_PaginateSuccess(t *testing.T) {
 func TestMySQLInteg_ExistsError(t *testing.T) {
 	db := openMySQLTestDB(t)
 	_, err := db.Builder().Table("nonexistent_table").Exists(context.Background())
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_FirstQueryError 验证 First 查询不存在的表时返回错误。
@@ -474,9 +464,7 @@ func TestMySQLInteg_FirstQueryError(t *testing.T) {
 	}
 	var r row
 	err := db.Builder().Table("nonexistent_table").First(context.Background(), &r)
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_PaginateDataQueryError 验证 Paginate 数据查询失败时返回错误。
@@ -491,9 +479,7 @@ func TestMySQLInteg_PaginateDataQueryError(t *testing.T) {
 	}
 	var rows []row
 	_, err := db.Builder().Table("nonexistent_table").ForPage(1, 10).Paginate(context.Background(), &rows)
-	if err == nil {
-		t.Error("expected error for nonexistent table, got nil")
-	}
+	assertTableNotFound(t, err)
 }
 
 // TestMySQLInteg_ToCountWithUnion 验证 ToCount 对 UNION 查询的计数。
