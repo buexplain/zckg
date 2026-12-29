@@ -6,7 +6,7 @@
 
 ## 项目概述
 
-`zckg`（`github.com/buexplain/zckg`）是 Go 1.27.0 的工具库集合，八个模块无循环依赖，可按需组合。本文件「模块」指包目录/子库，仓库仅一个 `go.mod`、按全局 tag 发版：
+`zckg`（`github.com/buexplain/zckg`）是 Go 工具库集合，八个模块无循环依赖，可按需组合。本文件「模块」指包目录/子库，仓库仅一个 `go.mod`（Go 版本与依赖以其为准）、按全局 tag 发版：
 
 | 模块 | 职责 |
 |---|---|
@@ -19,7 +19,7 @@
 | `zccorn` | 基于 `robfig/cron` 的多实例周期幂等调度：任务级单飞锁（`zclock`）+ 周期幂等标记；契约见 `zccorn/docs/README.md` |
 | `zctask` | Redis 异步任务队列：Lua 原子状态迁移，延迟/重试/死信/租约/优雅停机；契约见 `zctask/docs/README.md` |
 
-Go 1.27.0，Go Modules（新增依赖后 `go mod tidy`），Apache-2.0。
+Go Modules（新增依赖后 `go mod tidy`），Apache-2.0。
 
 ## 构建与测试命令
 
@@ -28,21 +28,19 @@ go build ./...
 go test -p 1 ./...         # 串行跑全部测试，避免共享 Redis 干扰；外部资源不可达时按门控 Skip
 go test -race -p 1 ./...   # 发布前竞态检查
 go test ./zcdb/...         # 只跑某模块
-go vet ./... && gofmt -l .  # 输出应为空（CRLF 判读见下方说明）
+go vet ./... && gofmt -l .  # 输出应为空（假告警判读见「编码约定」第 1 条）
 ```
-
-**gofmt 判读**：本机 `core.autocrlf=true`，工作区 CRLF/LF 混合，`gofmt -l .` 会把纯行尾差异列为未格式化。逐文件 `tr -d '\r' < f > /tmp/x.go && gofmt -l /tmp/x.go` 复判，无输出即仅假告警；禁止 `gofmt -w <目录>`（会整篇改行尾、产生幽灵改动），只对明确要改的单文件执行 `gofmt -w`。
 
 ### 集成测试环境
 
 - **门控原则**：外部数据库/Redis 不可达时 `t.Skip`，连通后的错误一律视为真实失败；SQLite 用纯 Go 驱动 `modernc.org/sqlite`，无需外部环境。
-- **环境变量**：`ZCDB_TEST_MYSQL_DSN` / `ZCDB_TEST_PG_DSN` / `ZCDB_REQUIRE_DB=1` / `ZCDB_ENGINE_FUZZ`、`REDIS_LOCK_TEST_ADDR` / `REDIS_LOCK_RESTART_IMAGE`、`ZCCORN_TEST_REDIS_ADDR`、`ZCTASK_TEST_REDIS_ADDR` / `ZCTASK_TEST_REDIS_CLUSTER_ADDR` / `ZCTASK_ENGINE_FUZZ`、`ZCLOCK_ENGINE_FUZZ`。完整门控、Skip/Fatal 差异、子进程与故障代理约定见各模块 `docs/` 与根 `README.md` 测试章节；fuzz 探索门控与执行流程见 `.dsh/skills/zckg-full-test-with-fuzz/SKILL.md`。
+- **环境变量**：`ZCDB_TEST_MYSQL_DSN` / `ZCDB_TEST_PG_DSN` / `ZCDB_REQUIRE_DB=1` / `ZCDB_ENGINE_FUZZ`、`REDIS_LOCK_TEST_ADDR` / `REDIS_LOCK_RESTART_IMAGE`、`ZCCORN_TEST_REDIS_ADDR`、`ZCTASK_TEST_REDIS_ADDR` / `ZCTASK_TEST_REDIS_CLUSTER_ADDR` / `ZCTASK_ENGINE_FUZZ`、`ZCLOCK_ENGINE_FUZZ`。完整门控、Skip/Fatal 差异、子进程与故障代理约定见各模块 `docs/` 与根 `README.md` 测试章节。
 - **例外**：`zccorn/integration` 要求 Redis 可达，不可达直接 `Fatal`；zclock `CLIENT PAUSE` 用例要求独占测试 Redis；全量测试建议 `-p 1` 串行执行，避免共享 Redis 干扰。
-- **本地容器**：`mysql:8.4`（3306）、`postgres:15`（5432）、`redis:7-alpine`（6379）；zctask 需 Redis 5.0+（推荐 7.x）。
+- **本地容器**：镜像版本、端口、启动命令与 Redis 版本要求见根 `README.md` 测试章节。
 
 ## 编码约定
 
-1. **gofmt 强制**：`gofmt -l .` 无输出（CRLF 假告警判读与 `gofmt -w` 限制见「构建与测试命令」）；Go 文档注释编号列表用双空格前缀 `//  1.`；新代码用 `any` 而非 `interface{}`。
+1. **gofmt 强制**：`gofmt -l .` 无输出；CRLF 行尾可能造成纯行尾假告警，逐文件剥 `\r` 后复判，禁止对目录执行 `gofmt -w`（会整篇改行尾、产生幽灵改动），只对明确要改的单文件执行；Go 文档注释编号列表用双空格前缀 `//  1.`；新代码用 `any` 而非 `interface{}`。
 2. **契约与可测性 seam**：路由、状态切换、数据库读写、类型转换等核心路径须单元 + 集成双重验证并保留防回归用例；`clock`/脚本执行器/文件操作等外部依赖在需要时以包内窄接口（1–3 个方法）作 seam 供测试注入，构造期注入、生产路径零成本默认实现；禁止把 seam 暴露到公开 API 或参与序列化；注入点超过 2 个或仅服务单个测试时，改为包级函数变量或拆出纯函数。日志按第 4 条走 `slog.Default()`，确需隔离时以包内 `*slog.Logger` 字段注入。
 3. **错误处理**：可导出错误定义为 `errors` 变量供 `errors.Is` 匹配，新增哨兵统一 `ErrXxx` 命名且错误文本带模块名前缀（已发布错误文本按各模块文档契约保持稳定，不因本条改动）；包装底层 error 必须用 `%w` 保留错误链，禁止用 `%v` 拼接（刻意不暴露底层错误时须注释说明）；错误包装携带上下文（如 `file_path: %s: %w`）。
 4. **日志统一 slog**：一律 `slog.Default()`，禁用标准库 `log`；属性键避开 `level`/`msg`/`time`/`source`；框架自身日志统一带 `"zckg", "<模块名>"`，用户回调与文档示例不加；不封装 logger helper，调用点内联。
@@ -56,7 +54,7 @@ go vet ./... && gofmt -l .  # 输出应为空（CRLF 判读见下方说明）
 
 ## 测试约定：文件命名
 
-**核心原则（必须遵守）**：测试文件与用例按**被测源码模块**划分（`binding_test.go` 只测 `binding.go`），新用例归入既有文件；**禁止**按覆盖率批次/历史目的新建跨模块聚合文件（如 `cov2_*`、`coverage_extra_*`）。
+**核心原则（必须遵守）**：测试文件与用例按**被测源码模块**划分（`binding_test.go` 只测 `binding.go`），新用例归入既有文件；**禁止**按覆盖率批次/历史目的新建跨模块聚合文件。
 
 | 模式 | 含义 |
 |---|---|
@@ -67,7 +65,7 @@ go vet ./... && gofmt -l .  # 输出应为空（CRLF 判读见下方说明）
 | `{源码模块}_fuzz_test.go` / `{功能}_fuzz_test.go` | 模糊测试；种子、不变量与探索命令写在文件头注释 |
 | `docs_examples_compile_test.go` / `docs_deviation_review_test.go` | 文档示例编译校验（各模块，覆盖该模块 `docs/` 下的 `go` 块）/ 文档偏离审查回归锁死（zcdb、zchttp） |
 
-各模块布局：zcdb Builder 按「功能 × 方言 × 类型」命名 `builder_{功能}_{方言}_{类型}_test.go`，跨方言共享用例放 `cross_dialect*`，SchemaInspector 用例独立归 `schema_inspector*`；其余模块按源码一一对应，共享 helper 放 `testhelpers_test.go`，独立集成包放 `integration/`（详细清单见各模块 `docs/`）。文档示例约定：含 `usage.md` 的模块（zccorn、zclock、zctask），其 `go` 块须为完整可编译程序；索引/维护者文档片段用 `text` / `shell` 块。
+各模块布局：zcdb Builder 按「功能 × 方言 × 类型」命名 `builder_{功能}_{方言}_{类型}_test.go`，跨方言共享用例放 `cross_dialect*`，SchemaInspector 用例独立归 `schema_inspector*`；其余模块按源码一一对应，共享 helper 放 `testhelpers_test.go`，独立集成包放 `integration/`（详细清单见各模块 `docs/`）。文档示例约定：含 `usage.md` 的模块，其 `go` 块须为完整可编译程序；索引/维护者文档片段用 `text` / `shell` 块。
 
 ## 测试约定：用例质量
 
@@ -78,7 +76,7 @@ go vet ./... && gofmt -l .  # 输出应为空（CRLF 判读见下方说明）
 3. **断言与错误处理**：错误路径验证关键信息或 `errors.Is` 哨兵；测试中所有 I/O error 显式处理，禁止 `_ =` 忽略；动态正则用 `regexp.QuoteMeta`，`(bool, error)` API 必须检查 error；区分 `go/parser`、`go/format`、编译通过三层，声称"可编译"须在独立临时 package 编译验证。
 4. **代码复用**：重复 setup/断言抽 helper 并调 `t.Helper()`，失败信息含缺失片段与实际内容；集中建连；同质用例 table-driven + `t.Run`，**长流程回归测试保留独立函数**；不为复用放宽断言精度。
 5. **注释与实现同步**：每个 `Test*` 有说明验证行为的注释；边界/回归/跨平台用例注明触发条件与锁死语义，注释描述与实际断言、错误分支、平台条件严格一致；集成测试注释含环境依赖、默认 DSN、跳过行为与启动命令；避免易过时标识与"代表性覆盖"误写为"全覆盖"。
-6. **注释注入（zcdb 专项约定）**：通过 Builder 构造 SQL 的测试必须携带统一测试注释——DAO 路径由 `open*TestDB` 第五参数注入，语法路径用 `newTestBuilder` 而非 `NewBuilder`；非注释专项用例无须断言注释（`assertSQL` 容忍固定后缀，本地比较先 `stripTestComment`）；注释专项用例（`TestNormalizeSQLComment`、`TestBuilder_Comment*`、`*Compile_SQLComment*`、`crossDialectComment*`）不得走上述 helper，断言精确相等。
+6. **注释注入（zcdb 专项约定）**：通过 Builder 构造 SQL 的测试必须携带统一测试注释——DAO 路径由 `DBDaoConfig.Comment` 注入（`open*CommentDAO`），语法路径用 `newTestBuilder` 而非 `NewBuilder`；非注释专项用例无须断言注释（`assertSQL` 容忍固定后缀，本地比较先 `stripTestComment`）；注释专项用例（`TestNormalizeSQLComment`、`TestBuilder_Comment*`、`*Compile_SQLComment*`、`crossDialectComment*`）不得走上述 helper，断言精确相等。
 
 ## 文档约定
 
@@ -100,8 +98,8 @@ go vet ./... && gofmt -l .  # 输出应为空（CRLF 判读见下方说明）
 
 ### 2. 客观扫描：只收集事实，不直接下结论
 
-- 静态粗筛：若审查工具提供 `analyze.sh <目标路径> [--diff]`（收集文件分布、超大文件、TODO/FIXME、疑似硬编码凭据、SQL 拼接、危险命令执行）则用它；该脚本不在本仓库内，无此工具时改用等价命令（`wc -l`、`grep -rn` 等逐项核对），不得声称已执行。`analyze.py` 是基于 Python AST 的分析器，不适用于本仓库 Go 源码，仅用于辅助脚本。
-- 结合本仓库工具链做客观校验：`go build ./...`、`go vet ./...`、`gofmt -l .`（按「构建与测试命令」的 CRLF 判读方式复核）、`go test -race -p 1 ./...`；依赖变更用 `go mod tidy -diff` 检查是否漂移（只输出差异、不改文件）；关键分支用 `go test -overlay` 变异自检，确认测试能因实现退化而失败。
+- 静态粗筛用本仓库工具链即可完成：文件分布与超大文件（`find`/`wc -l`）、TODO/FIXME、疑似硬编码凭据、SQL 拼接、危险命令执行（`grep -rn` 逐项核对）；只记录事实线索，不得声称执行了仓库外工具。
+- 结合本仓库工具链做客观校验：`go build ./...`、`go vet ./...`、`gofmt -l .`（行尾假告警按「编码约定」第 1 条复核）、`go test -race -p 1 ./...`；依赖变更用 `go mod tidy -diff` 检查是否漂移（只输出差异、不改文件）；关键分支用 `go test -overlay` 变异自检，确认测试能因实现退化而失败。
 - **脚本输出仅是事实线索**：正则粗筛必有误报，必须逐条读源码确认；禁止把脚本命中直接写成审查结论，也禁止用「脚本没报」代替人工判断。
 
 ### 3. 架构与契约核对
@@ -150,5 +148,5 @@ go vet ./... && gofmt -l .  # 输出应为空（CRLF 判读见下方说明）
 
 ## 发版约定
 
-- **semver**：兼容新增 → MINOR；修 bug / 升依赖 / 注释格式 → PATCH；破坏性变更默认 → MAJOR。v1.x 阶段按本仓库既定策略**可选 MINOR**（有意偏离 semver 规范，历史版本一直如此），此时 Release 说明须置顶「⚠️ 破坏性变更」及旧/新调用迁移对照；定版号时不要把该例外当成应纠正的错误，也不要照搬历史补丁级累加习惯。
-- **tag**：自 v1.2.0 起用 annotated tag；**已发布 tag 绝不重指**（Go 模块代理缓存不可变，重指会导致 checksum mismatch），内容不完整就发新补丁版本。发布说明范围为「上一个 tag → HEAD」，且这些提交须已推送。
+- **semver**：兼容新增 → MINOR；修 bug / 升依赖 / 注释格式 → PATCH；破坏性变更默认 → MAJOR，按本仓库既定策略**可选 MINOR**（有意偏离 semver 规范），此时 Release 说明须置顶「⚠️ 破坏性变更」及旧/新调用迁移对照；定版号时不要把该例外当成应纠正的错误。
+- **tag**：统一用 annotated tag；**已发布 tag 绝不重指**（Go 模块代理缓存不可变，重指会导致 checksum mismatch），内容不完整就发新补丁版本。发布说明范围为「上一个 tag → HEAD」，且这些提交须已推送。
