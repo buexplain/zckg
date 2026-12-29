@@ -30,24 +30,30 @@ func leaseBudget(lease time.Duration) time.Duration {
 
 // watchdog 是单任务看门狗；ended 即「任务已结束」标志，屏蔽与 ack/fail 并发的 renew 返回 0。
 type watchdog struct {
-	q      *Queue
-	id     TaskID
-	token  string
-	cancel context.CancelCauseFunc
-	start  time.Time // 首次以 reserve 发令时刻为 safeUntil 起点
-	ended  atomic.Bool
-	stopCh chan struct{}
-	once   sync.Once
+	q       *Queue
+	id      TaskID
+	pattern string
+	attempt int
+	token   string
+	cancel  context.CancelCauseFunc
+	start   time.Time // 首次 safeUntil 起点：本次 reserve 的发令时刻（6.3）
+	ended   atomic.Bool
+	stopCh  chan struct{}
+	once    sync.Once
 }
 
-func (q *Queue) newWatchdog(id TaskID, token string, cancel context.CancelCauseFunc) *watchdog {
+// newWatchdog 以 reservedTask 携带日志字段（8 节要求任务相关日志带 task_id/pattern/attempt）；
+// issuedAt 为 reserve 发令时刻，用作首次 safeUntil 的起点。
+func (q *Queue) newWatchdog(t *reservedTask, token string, cancel context.CancelCauseFunc, issuedAt time.Time) *watchdog {
 	return &watchdog{
-		q:      q,
-		id:     id,
-		token:  token,
-		cancel: cancel,
-		start:  q.clock.now(),
-		stopCh: make(chan struct{}),
+		q:       q,
+		id:      t.id,
+		pattern: t.pattern,
+		attempt: t.attempt,
+		token:   token,
+		cancel:  cancel,
+		start:   issuedAt,
+		stopCh:  make(chan struct{}),
 	}
 }
 
@@ -84,6 +90,7 @@ func (w *watchdog) run() {
 		}
 
 		renewCtx, cancel := context.WithTimeout(context.Background(), renewTimeoutFor(lease))
+		issued := w.q.clock.now() // 上次续期发令时刻：safeUntil 以它为起点（6.3）
 		ok, err := w.q.scripts.renew(renewCtx, w.id, w.token, durationMs(lease))
 		cancel()
 		if w.ended.Load() {
@@ -96,7 +103,7 @@ func (w *watchdog) run() {
 				w.lost("zctask: 续期连续失败 " + err.Error())
 				return
 			}
-			w.q.logger.Warn("zctask: 单次续期失败", "task_id", string(w.id), "error", err)
+			w.q.logger.Warn("zctask: 单次续期失败", append(w.attrs(), "error", err)...)
 			continue
 		}
 		if !ok {
@@ -104,12 +111,17 @@ func (w *watchdog) run() {
 			return
 		}
 		failures = 0
-		safeUntil = w.q.clock.now().Add(budget)
+		safeUntil = issued.Add(budget)
 	}
 }
 
+// attrs 返回任务相关日志字段（8 节：task_id / pattern / attempt）。
+func (w *watchdog) attrs() []any {
+	return []any{"task_id", string(w.id), "pattern", w.pattern, "attempt", w.attempt}
+}
+
 func (w *watchdog) lost(reason string) {
-	w.q.logger.Error("zctask: 判定失租约", "task_id", string(w.id), "reason", reason)
+	w.q.logger.Error("zctask: 判定失租约", append(w.attrs(), "reason", reason)...)
 	w.cancel(ErrLeaseLost)
 }
 
@@ -127,8 +139,8 @@ func newLeaseSet() *leaseSet {
 func (s *leaseSet) start(w *watchdog) {
 	s.mu.Lock()
 	s.m[w] = struct{}{}
-	s.mu.Unlock()
 	s.wg.Add(1)
+	s.mu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		w.run()

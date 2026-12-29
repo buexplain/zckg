@@ -271,17 +271,19 @@ type fakeScripts struct {
 
 	counts map[string]int
 	args   map[string][]any
+	ctxs   map[string]context.Context
 }
 
 func newFakeScripts() *fakeScripts {
-	return &fakeScripts{counts: make(map[string]int), args: make(map[string][]any)}
+	return &fakeScripts{counts: make(map[string]int), args: make(map[string][]any), ctxs: make(map[string]context.Context)}
 }
 
-func (f *fakeScripts) record(name string, args ...any) {
+func (f *fakeScripts) record(name string, ctx context.Context, args ...any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.counts[name]++
 	f.args[name] = args
+	f.ctxs[name] = ctx
 }
 
 func (f *fakeScripts) count(name string) int {
@@ -296,8 +298,15 @@ func (f *fakeScripts) lastArgs(name string) []any {
 	return f.args[name]
 }
 
+// lastCtx 返回最近一次调用该脚本时传入的 ctx（用于验证预算 ctx 的取消行为）。
+func (f *fakeScripts) lastCtx(name string) context.Context {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ctxs[name]
+}
+
 func (f *fakeScripts) enqueue(ctx context.Context, id TaskID, pattern string, payload []byte, delayMs int64, maxAttempts int) error {
-	f.record("enqueue", id, pattern, payload, delayMs, maxAttempts)
+	f.record("enqueue", ctx, id, pattern, payload, delayMs, maxAttempts)
 	if f.enqueueFn != nil {
 		return f.enqueueFn()
 	}
@@ -305,7 +314,7 @@ func (f *fakeScripts) enqueue(ctx context.Context, id TaskID, pattern string, pa
 }
 
 func (f *fakeScripts) promote(ctx context.Context) (int, error) {
-	f.record("promote")
+	f.record("promote", ctx)
 	if f.promoteFn != nil {
 		return f.promoteFn()
 	}
@@ -313,7 +322,7 @@ func (f *fakeScripts) promote(ctx context.Context) (int, error) {
 }
 
 func (f *fakeScripts) reserve(ctx context.Context, token string, leaseMs int64) (*reservedTask, error) {
-	f.record("reserve", token, leaseMs)
+	f.record("reserve", ctx, token, leaseMs)
 	if f.reserveFn != nil {
 		return f.reserveFn()
 	}
@@ -321,7 +330,7 @@ func (f *fakeScripts) reserve(ctx context.Context, token string, leaseMs int64) 
 }
 
 func (f *fakeScripts) renew(ctx context.Context, id TaskID, token string, leaseMs int64) (bool, error) {
-	f.record("renew", id, token, leaseMs)
+	f.record("renew", ctx, id, token, leaseMs)
 	if f.renewFn != nil {
 		return f.renewFn()
 	}
@@ -329,7 +338,7 @@ func (f *fakeScripts) renew(ctx context.Context, id TaskID, token string, leaseM
 }
 
 func (f *fakeScripts) ack(ctx context.Context, id TaskID, token string) (bool, error) {
-	f.record("ack", id, token)
+	f.record("ack", ctx, id, token)
 	if f.ackFn != nil {
 		return f.ackFn()
 	}
@@ -337,7 +346,7 @@ func (f *fakeScripts) ack(ctx context.Context, id TaskID, token string) (bool, e
 }
 
 func (f *fakeScripts) fail(ctx context.Context, id TaskID, token string, permanent bool, lastError string, baseMs, capMs int64, deadMaxLen int) (bool, error) {
-	f.record("fail", id, token, permanent, lastError, baseMs, capMs, deadMaxLen)
+	f.record("fail", ctx, id, token, permanent, lastError, baseMs, capMs, deadMaxLen)
 	if f.failFn != nil {
 		return f.failFn()
 	}
@@ -345,7 +354,7 @@ func (f *fakeScripts) fail(ctx context.Context, id TaskID, token string, permane
 }
 
 func (f *fakeScripts) reclaim(ctx context.Context, baseMs, capMs int64, deadMaxLen int, reason string) (int, error) {
-	f.record("reclaim", baseMs, capMs, deadMaxLen, reason)
+	f.record("reclaim", ctx, baseMs, capMs, deadMaxLen, reason)
 	if f.reclaimFn != nil {
 		return f.reclaimFn()
 	}
@@ -353,7 +362,7 @@ func (f *fakeScripts) reclaim(ctx context.Context, baseMs, capMs int64, deadMaxL
 }
 
 func (f *fakeScripts) replayDead(ctx context.Context, id TaskID, delayMs int64, maxAttempts *int) (bool, error) {
-	f.record("replayDead", id, delayMs, maxAttempts)
+	f.record("replayDead", ctx, id, delayMs, maxAttempts)
 	if f.replayFn != nil {
 		return f.replayFn()
 	}
@@ -361,7 +370,7 @@ func (f *fakeScripts) replayDead(ctx context.Context, id TaskID, delayMs int64, 
 }
 
 func (f *fakeScripts) deleteDead(ctx context.Context, id TaskID) (bool, error) {
-	f.record("deleteDead", id)
+	f.record("deleteDead", ctx, id)
 	if f.deleteFn != nil {
 		return f.deleteFn()
 	}
@@ -371,12 +380,15 @@ func (f *fakeScripts) deleteDead(ctx context.Context, id TaskID) (bool, error) {
 var _ scriptRunner = (*fakeScripts)(nil)
 
 // captureLogger 基于可注入 logger 捕获日志，不使用全局 slog.SetDefault（避免与 t.Parallel 冲突）。
+type captureRecord struct {
+	level slog.Level
+	msg   string
+	attrs string
+}
+
 type captureLogger struct {
 	mu      sync.Mutex
-	records []struct {
-		level slog.Level
-		msg   string
-	}
+	records []captureRecord
 }
 
 func (c *captureLogger) Handler() slog.Handler { return &captureHandler{c: c} }
@@ -386,7 +398,7 @@ func (c *captureLogger) String() string {
 	defer c.mu.Unlock()
 	var b strings.Builder
 	for _, r := range c.records {
-		fmt.Fprintf(&b, "%s %s\n", r.level, r.msg)
+		fmt.Fprintf(&b, "%s %s %s\n", r.level, r.msg, r.attrs)
 	}
 	return b.String()
 }
@@ -403,16 +415,30 @@ func (c *captureLogger) Count(level slog.Level) int {
 	return n
 }
 
+// Contains 判断是否有日志的 msg 或属性包含 s（用于锁死任务日志字段）。
+func (c *captureLogger) Contains(s string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.records {
+		if strings.Contains(r.msg, s) || strings.Contains(r.attrs, s) {
+			return true
+		}
+	}
+	return false
+}
+
 type captureHandler struct{ c *captureLogger }
 
 func (h *captureHandler) Enabled(context.Context, slog.Level) bool { return true }
 func (h *captureHandler) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	r.Attrs(func(a slog.Attr) bool {
+		fmt.Fprintf(&b, "%s=%v ", a.Key, a.Value)
+		return true
+	})
 	h.c.mu.Lock()
 	defer h.c.mu.Unlock()
-	h.c.records = append(h.c.records, struct {
-		level slog.Level
-		msg   string
-	}{r.Level, r.Message})
+	h.c.records = append(h.c.records, captureRecord{level: r.Level, msg: r.Message, attrs: b.String()})
 	return nil
 }
 func (h *captureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }

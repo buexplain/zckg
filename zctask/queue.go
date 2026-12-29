@@ -67,13 +67,14 @@ func (q *Queue) Run(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("zctask: Run 的 ctx 为空")
 	}
+	// 空消费者属配置错误：先于 beginRun 判定，避免失败调用消耗「只能成功调用一次」的生命周期（4.4）。
+	if q.handlers.empty() {
+		return errors.New("zctask: 未注册任何任务处理器")
+	}
 	if err := q.life.beginRun(); err != nil {
 		return err
 	}
 	defer q.life.finish()
-	if q.handlers.empty() {
-		return errors.New("zctask: 未注册任何任务处理器")
-	}
 	return q.runQueue(ctx)
 }
 

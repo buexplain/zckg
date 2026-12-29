@@ -8,8 +8,8 @@
 
 ```text
 queue.go      Queue 类型、New 与 Run 装配（只转发到各子系统）
-lifecycle.go  生命周期状态机唯一 owner（new → running → stopped、注册期锁、确认准入）
-task.go       Task/TaskHandler/TaskInfo/DeadTask、Permanent、EncodeJSON/DecodeJSON
+lifecycle.go  生命周期状态机唯一 owner（new → running → stopped、注册期锁、确认准入与预算 ctx 原子登记）
+task.go       Task/TaskHandler/TaskInfo、Permanent、EncodeJSON/DecodeJSON
 config.go     Option/EnqueueOption、默认值与校验、时长→毫秒换算
 keys.go       5 个固定 key、9 个固定字段后缀、<id>:<field> 拼接
 scripts.go    9 个 Lua 的 go:embed 与 typed wrapper（脚本契约单一事实来源）
@@ -19,9 +19,9 @@ scheduler.go  轮询循环、节拍、batch/maxBatchesPerTick 上限、clock sea
 executor.go   单任务执行编排、并发槽位、Decode+Handle 整段 recover
 shutdown.go   阶段 ① 排空、阶段 ② 强制取消与 W/C 收口
 lease.go      看门狗续期、safeUntil、失租约判定、leaseSet
-finalize.go   ack/fail 确认路径与独立 5s 预算 ctx
+finalize.go   ack/fail 确认路径，使用 lifecycle 原子登记的独立 5s 预算 ctx
 textutil.go   last_error 的 UTF-8 rune 边界截断纯函数
-dead.go       DeadTasks/ReplayDead/DeleteDead
+dead.go       DeadTask 类型、DeadTasks/ReplayDead/DeleteDead
 errors.go     导出错误、MinLease、classify(stage, err) 分类纯函数
 *Script.lua   9 个独立脚本，按脚本名拼 Script.lua
 ```
@@ -53,6 +53,8 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 ```
 
 `ZCTASK_TEST_REDIS_ADDR` 可覆盖默认 `127.0.0.1:6379`。`integration/` 的故障注入用例禁用 `t.Parallel()`、使用独立 `keyPrefix`，优先用本地 TCP 故障代理按命令类型注入，不对共用实例执行全局 `CLIENT PAUSE`。
+
+端到端套件覆盖立即/延迟任务、退避重试、死信重放、错误分类、租约回收、并发上限、前缀隔离、跨进程消费，以及正常/超时停机和 ack/fail 确认超时；故障代理可按 EVAL 脚本内容定向挂起。真实 Redis Cluster 用例通过 `ZCTASK_TEST_REDIS_CLUSTER_ADDR`（逗号分隔节点地址）开启，未设置时跳过；`TestRedisServerVersionSupported` 会校验并记录当前服务端版本，Redis 5.x/7.x 兼容性矩阵需分别在对应版本环境运行本套件。
 
 ## 推荐巡检命令
 

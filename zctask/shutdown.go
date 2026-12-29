@@ -37,6 +37,10 @@ func (q *Queue) shutdown(e *executor, schedDone <-chan struct{}) error {
 	select {
 	case <-confirmDone:
 	case <-q.clock.after(windowC):
+		// C 到点仍有在飞确认：取消其预算 ctx 并等其退出，
+		// 保证 Run 返回后不再有库自有的后台 Redis 调用（被取消的确认由租约到期回收兜底）。
+		q.life.cancelPendingConfirms()
+		<-confirmDone
 	}
 
 	e.leases.wait() // 看门狗 goroutine 全部退出后才返回

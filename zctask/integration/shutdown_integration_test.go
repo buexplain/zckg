@@ -31,10 +31,9 @@ func TestZcquitEndToEndExit(t *testing.T) {
 		defer close(runDone)
 		runErr = q.Run(zcquit.GetCtx())
 	}()
-	waitUntil(t, func() bool {
-		return client.LLen(context.Background(), prefix+":tq:ready").Val() == 0 &&
-			client.HLen(context.Background(), prefix+":tq:tasks").Val() == 0
-	}, 5*time.Second)
+	// 用 queueEmpty 同时校验全部 5 个 key 与命令错误；
+	// 直接取 .Val() 忽略 error 时，Redis 报错会得到 0 而误判为已消费完毕。
+	waitUntil(t, func() bool { return queueEmpty(client, prefix) }, 5*time.Second)
 
 	level1Done := make(chan struct{})
 	zcquit.AddSigHandler(0, func(os.Signal) { <-runDone })

@@ -91,6 +91,9 @@ func TestScriptSourcesMatchContract(t *testing.T) {
 			if strings.Contains(code, `redis.call("HKEYS"`) || strings.Contains(code, `redis.call("HSCAN"`) {
 				t.Fatal("禁止 HKEYS/HSCAN 全表过滤，HDEL 必须按固定 9 个后缀一次传入")
 			}
+			if strings.Contains(code, `not redis.call("HEXISTS"`) {
+				t.Fatal("HEXISTS 返回整数 0/1，Lua 中 0 为真值，必须显式 == 0 判断字段缺失")
+			}
 			if strings.Contains(code, "local FIELDS") && !strings.Contains(code, "unpack(fs)") {
 				t.Fatal("HDEL 应由 FIELDS 拼出后 unpack 一次传入")
 			}

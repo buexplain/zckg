@@ -172,7 +172,7 @@ func DecodeJSON[T any, PT interface {
 | panic（`Decode` / `Handle` 阶段） | worker 在「原型 `Decode` 分发 + `Handle`」整段捕获 recover，记录 Error 日志（含任务 ID、Pattern、堆栈），按可重试错误处理 |
 | `Decode` 返回 error（含 `(nil, nil)`） | 不可恢复错误：直接进死信不重试（`DecodeJSON` 已自动包装为 `Permanent`）；与 `Handle` 阶段是否包 `Permanent` 无关 |
 
-- 上述 `permanent` 判定、日志级别与 `last_error` 文本来源在实现上由 `errors.go` 的**纯函数 `classify(stage, err) -> (permanent, level, text)`** 统一裁决（见 10 节）；3.4、6.4、7 节第 3 点与 8 节的表格都是它的规格说明，不再散落自然语言判定。`classify` 由 `errors_test.go` 表驱动覆盖，尤其锁死「`Decode` 阶段任一 error → `permanent=1`；`Handle` 阶段当且仅当 `errors.Is(err, ErrPermanent)`」这一分阶段口径。
+- 上述 `permanent` 判定、日志级别与 `last_error` 文本来源在实现上由 `errors.go` 的**纯函数 `classify(stage, err) -> (permanent, level, text)`** 统一裁决（见 10 节）；3.4、6.4、7 节第 3 点与 8 节的表格都是它的规格说明，不再散落自然语言判定。`classify` 由 `errors_test.go` 表驱动覆盖，尤其锁死「`Decode` 阶段任一 error → `permanent=1`；`Handle` 阶段当且仅当 `errors.Is(err, ErrPermanent)`」这一分阶段口径。**`classify` 只裁决「错误本身」的 `permanent`、级别与文本**；「是否进死信」还取决于尝试次数是否耗尽（`attempts >= max_attempts`，由 `fail` 脚本判定），这一层与「任务进入死信」提升为 ERROR 的分级由 `finalize.go` 依据本次 `reserve` 回传的 `attempts`/`max_attempts` 决定（`classify` 的签名不含尝试次数），并由 `finalize_test.go` 锁死。
 - `Permanent(nil)` 返回 `nil`；`Permanent(err)` 的错误链同时保留原错误（`errors.Is(err, 原错误)` 与 `errors.Is(err, ErrPermanent)` 均成立）。
 - **panic 边界**：worker 的执行 goroutine 对「原型 `Decode` + 新实例 `Handle`」整段统一 recover（自定义 `Decode` 的类型断言、索引越界等与 `Handle` 同样可能 panic，未捕获的 goroutine panic 会终止进程而非让单任务失败）；`Handle` 注册期调用 `Pattern()`、`Enqueue` 调用 `Encode()` 属于同步 API 的调用方代码，其 panic 不捕获、直接向调用方暴露，typed nil 入参也不反射判空（见 3.2、3.5）。
 - `WithMaxAttempts(1)` 可让普通业务错误首次失败即进死信，适合“不重试、人工处理”的任务。
@@ -218,7 +218,7 @@ func DecodeJSON[T any, PT interface {
 
 | Option | 默认值 | 校验 | 说明 |
 |---|---|---|---|
-| `WithDelay(d time.Duration)` | 无（立即执行） | `d >= 0` | 延迟 `d` 后到期；`0` 等价立即执行；负数在 `Enqueue` 返回 error |
+| `WithDelay(d time.Duration)` | 无（立即执行） | `d >= 0` | 延迟 `d` 后到期；`0` 等价立即执行；负数在 `Enqueue` 返回 error；**正延迟按毫秒向上取整**（亚毫秒延迟取 1ms），保证 6.5 的「不早于 `runAt`」 |
 | `WithMaxAttempts(n int)` | 队列默认值 | `n >= 1` | 覆盖该任务的最大尝试次数；`1` 表示失败即进死信 |
 
 `ReplayDead` 复用同一组 `EnqueueOption`，语义与校验规则一致：`WithDelay` 决定重放后的到期时刻，`WithMaxAttempts` 覆盖并同步更新任务记录的 `max_attempts`；非法选项在调用 Lua 前返回 error。选项内部须记录「是否显式传入 `WithMaxAttempts`」，以区分未传（沿用队列默认 / 死信原值）与显式传入 `0` 等非法值，避免两者都表现为零值。
@@ -237,7 +237,7 @@ func DecodeJSON[T any, PT interface {
 
 ### 4.4 生命周期与 `Run`
 
-- `New` 之后即可 `Enqueue`；`Run` 每个 `*Queue` 只能成功调用一次（运行中或已停止时再次调用返回 `error`）。
+- `New` 之后即可 `Enqueue`；`Run` 每个 `*Queue` 只能**成功**调用一次（运行中或已停止时再次调用返回 `error`）。**失败调用不消耗这一次性生命周期**：`ctx` 为 nil 或未注册任何 handler 时 `Run` 直接返回 error，队列仍停留在 `new` 状态，调用方补齐 handler 后可再次 `Run`；只有成功切换到 `running` 并返回后才置 `stopped`、不可重启。
 - `Run` 启动前若未注册任何 handler，返回 `error`（空消费者没有意义，应尽早暴露配置错误）。
 - `Handle` 只能在 `Run` 启动前调用；`Run` 返回后但进程未退出时，`Enqueue` 仍可用（生产者可复用同一实例），但消费者不能重启（需要重启时重新 `New`）。
 - `Run` 正常排空后返回 `nil`；等待超时返回 `ErrShutdownTimeout`（并记一条 Error 日志）。「排空完成」指所有在途 handler 已返回且已发起确认，**不等于可以立即返回**：还须置「已停机」并在确认收口窗口 C（`5s`）内等已发起的确认 goroutine 全部退出，之后才返回 `nil`；两种返回路径都保证库自有的轮询、看门狗、确认 goroutine 已全部退出，`Run` 返回后**不再发起任何后台 Redis 调用**；这里限定的是库自有后台 goroutine，`Enqueue` / `DeadTasks` / `ReplayDead` / `DeleteDead` 等由调用方显式触发的同步 API 不受此约束（见 7 节第 4 点核心不变量）。Redis 临时故障不使 `Run` 退出（按轮询节拍重试并收敛日志），只有调用方 ctx 取消才停机。
@@ -276,7 +276,7 @@ func DecodeJSON[T any, PT interface {
 
 ### 5.2 时间口径：以 Redis 服务端时间（TIME）为准
 
-所有到期时刻（延迟/重试的 `run_at`、租约到期的 `processing` score 即 `now+leaseMs`、死信 `failed_at`、创建时刻 `created_at`）都在 Lua 脚本内通过 `redis.call("TIME")` 计算，**每个脚本只在开头取一次 `now` 并全脚本复用**（多次调用会产生微秒级差异，使 `created_at`/`run_at`/`processing` score 与 `failed_at` 相差 1ms）：**时间值只传时长**（`delayMs`、`leaseMs`、`baseMs`/`capMs`），不传绝对时间戳；`id`/`token`/`type`/`payload`/`lastError`/`permanent`/`deadMaxLen`/`reclaimReason` 等非时间 ARGV 照常传入（完整清单见 6.2「ARGV 契约」）。这样多台业务机与 Redis 之间存在时钟漂移时，延迟、租约过期与回收的判断仍以 Redis 时间为唯一基准，不会出现「消费者本机时钟慢导致租约提前被回收」或「生产者本机时钟快导致延迟任务长期不到期」。Lua 局部变量 `runAt`（入队延迟到期，见 6.2 `enqueue`）与 `retryAt`（重试/回收到期，见 6.2 `fail`/`reclaim` 及 `reclaim` 脚本规格）都写入 `run_at` 字段与 `delayed` 的 score；1 节、6.5、9.2 场景 2 的「不早于 `runAt`」即指 `run_at` 表达的计划执行时刻，不另设符号。
+所有到期时刻（延迟/重试的 `run_at`、租约到期的 `processing` score 即 `now+leaseMs`、死信 `failed_at`、创建时刻 `created_at`）都在 Lua 脚本内通过 `redis.call("TIME")` 计算，**每个脚本只在开头取一次 `now` 并全脚本复用**（多次调用会产生微秒级差异，使 `created_at`/`run_at`/`processing` score 与 `failed_at` 相差 1ms）：**时间值只传时长**（`delayMs`、`leaseMs`、`baseMs`/`capMs`），不传绝对时间戳；`id`/`token`/`type`/`payload`/`lastError`/`permanent`/`deadMaxLen`/`reclaimReason` 等非时间 ARGV 照常传入（完整清单见 6.2「ARGV 契约」）。时长换算口径：`delayMs` **向上取整**（保证不早于 `runAt`，亚毫秒延迟取 1ms），`leaseMs`/`baseMs`/`capMs` 按毫秒**截断**（与 6.3 看门狗 `leaseBudget` 的截断口径一致）。这样多台业务机与 Redis 之间存在时钟漂移时，延迟、租约过期与回收的判断仍以 Redis 时间为唯一基准，不会出现「消费者本机时钟慢导致租约提前被回收」或「生产者本机时钟快导致延迟任务长期不到期」。Lua 局部变量 `runAt`（入队延迟到期，见 6.2 `enqueue`）与 `retryAt`（重试/回收到期，见 6.2 `fail`/`reclaim` 及 `reclaim` 脚本规格）都写入 `run_at` 字段与 `delayed` 的 score；1 节、6.5、9.2 场景 2 的「不早于 `runAt`」即指 `run_at` 表达的计划执行时刻，不另设符号。
 
 日志、`DeadTask` 与 `TaskInfo` 对外暴露的时间由这些毫秒时间戳转换为 `time.Time`（UTC）。任务记录字段与导出结构体的映射固定为：`created_at` → `TaskInfo.EnqueuedAt` / `DeadTask.CreatedAt`、`run_at` → `TaskInfo.RunAt`、`failed_at` → `DeadTask.FailedAt`、`type` → `Pattern`、`attempts` → `TaskInfo.Attempt` / `DeadTask.Attempts`、`max_attempts` → `MaxAttempts`。同一 Redis 字段在两个结构体里沿用 `zctask.go` 骨架已定的名字（不改名），语义等价：`EnqueuedAt` 与 `CreatedAt` 同为入队时刻，`Attempt` 与 `Attempts` 同为已尝试次数（`Attempt` 在 `Handle` 中读作「第几次尝试」）。
 
@@ -328,7 +328,7 @@ func DecodeJSON[T any, PT interface {
 |---|---|---|
 | `enqueue` | 投递 | 取 Redis TIME 计算 `created_at`/`run_at`；`HSET` 任务记录；`delayMs > 0` 则 `ZADD delayed runAt id`，否则 `RPUSH ready id` |
 | `promote` | 延迟晋级 | `ZRANGEBYSCORE delayed -inf now LIMIT 0 batch`（`batch` 固定 `100`，限制单次 EVAL 写入量），逐条 `ZREM delayed` + `RPUSH ready`；一个节拍内可连续调用直至返回不足 `batch` **或达到 `maxBatchesPerTick`（`10`）次**（每节拍最多推进 1000 条），余量留给下一节拍，避免积压时每节拍只推进 100 条也避免连续 EVAL 独占 Redis；并发消费者不会重复晋级 |
-| `reserve` | 取任务建租约 | 循环 `LPOP ready`：若任务记录缺失（异常孤儿 ID）则 `ZREM delayed id`、`ZREM processing id` 清理该 ID 可能残留的索引并继续取下一条，直到取到有效记录或 `ready` 为空；**单次 EVAL 内最多 `LPOP` 扫描 `batch`（100）个 ID**，达到上限即返回空、不建租约，剩余孤儿留给下一次调用（防止 ready 中大量孤儿时单个脚本长时间占用 Redis）；取到有效记录后**先查 `ZSCORE processing id` 与 `ZSCORE delayed id`**：该 ID 已在其他索引中说明索引出现重复（手工干预、旧版本数据等），则只清理本次 `ready` 副本并继续取下一条、不建租约（避免覆盖 `token` 让两个 handler 并发跑同一任务、先完成的 `ack` 删掉另一份记录）；否则 `HINCRBY attempts 1`、`HSET token=<新 token>`、`ZADD processing now+leaseMs id`，返回 `id/type/payload/attempts/max_attempts/created_at/run_at`（**`id` 必须回传**：它是后续 `renew`/`ack`/`fail` 的 ARGV 首项，也是 `TaskInfo.ID` 与日志 `task_id` 的唯一来源） |
+| `reserve` | 取任务建租约 | 循环 `LPOP ready`：若任务记录缺失（异常孤儿 ID）则 `ZREM delayed id`、`ZREM processing id` 清理该 ID 可能残留的索引，并按 5.1 固定 9 个后缀 `HDEL` 该 ID 残留的全部字段（与 9.2 场景 5「所有 `HDEL` 分支后 `<id>:*` 字段无一残留」一致），再继续取下一条，直到取到有效记录或 `ready` 为空；**单次 EVAL 内最多 `LPOP` 扫描 `batch`（100）个 ID**，达到上限即返回空、不建租约，剩余孤儿留给下一次调用（防止 ready 中大量孤儿时单个脚本长时间占用 Redis）；取到有效记录后**先查 `ZSCORE processing id` 与 `ZSCORE delayed id`**：该 ID 已在其他索引中说明索引出现重复（手工干预、旧版本数据等），则只清理本次 `ready` 副本并继续取下一条、不建租约（避免覆盖 `token` 让两个 handler 并发跑同一任务、先完成的 `ack` 删掉另一份记录）；否则 `HINCRBY attempts 1`、`HSET token=<新 token>`、`ZADD processing now+leaseMs id`，返回 `id/type/payload/attempts/max_attempts/created_at/run_at`（**`id` 必须回传**：它是后续 `renew`/`ack`/`fail` 的 ARGV 首项，也是 `TaskInfo.ID` 与日志 `task_id` 的唯一来源） |
 | `renew` | 看门狗续期 | 先校验 `HGET token == 当前 token` 且 `ZSCORE processing id` 存在，才 `ZADD processing now+leaseMs id`；**绝不创建**缺失的任务记录或 processing 成员；不匹配返回 0 由 Go 侧判定失租约 |
 | `ack` | 成功确认 | 校验 token 归属与 processing 成员身份；匹配则 `ZREM processing` + `HDEL` 该任务全部字段（按 5.1 固定 9 个后缀拼接、一次传入；即同时清空 `token`，与 6.1 三条离开 processing 路径的不变量一致）；不匹配返回 0，不做任何修改（旧持有者不能删除新持有者的任务） |
 | `fail` | 失败确认 | 先校验 token 归属与 processing 成员身份（不匹配返回 0，不做任何修改）；两分支共同先 `ZREM processing` + 清空 `token`；`permanent=1` 或 `attempts >= max_attempts` 则写 `last_error`/`failed_at`、`LPUSH dead`（超上限时有界循环淘汰最旧条目并逐一 `HDEL` 其任务记录）；否则按 `baseMs`/`capMs` 计算退避时长、写 `last_error` 与 `run_at=retryAt`、`ZADD delayed retryAt` |
@@ -345,7 +345,7 @@ func DecodeJSON[T any, PT interface {
 | `reserve` | 命中时 `id/type/payload/attempts/max_attempts/created_at/run_at` 数组（顺序固定，第一项为任务 ID）；空数组或 nil 表示本次未取到有效任务 | Go 侧从第一项取 `TaskID`，供 `TaskInfo.ID`、日志 `task_id` 与 `renew`/`ack`/`fail` 的 `id` ARGV 使用；空则等待下一节拍/槽位通知，达到孤儿扫描上限同样返回空、不建租约。token 不在此返回值中（见下） |
 | `renew` | `1` 续期成功 / `0` token 不匹配或 processing 成员缺失 | `0` 判失租约；任务已结束时静默退出（见 6.3 竞态说明） |
 | `ack` / `fail` | `1` 确认生效 / `0` token 或 processing 成员校验未通过 | `0` 只记日志，不改任务状态 |
-| `reclaim` | 本次扫描（含孤儿清理）条数（整数，`0` ~ `batch`） | 同 `promote` 的停止条件 |
+| `reclaim` | 本次扫描（含孤儿清理）条数（整数，`0` ~ `batch`） | 同 `promote` 的停止条件；脚本不逐条回传「进死信还是重试」的分支结果，Go 侧只按条数决定是否继续调用（见 8 节关于租约过期死信不逐条记 ERROR 的说明） |
 | `replayDead` / `deleteDead` | `1` 命中 / `0` 未命中 | `0` 对应 Go API 返回 `(false, nil)` |
 
 **ARGV 契约**（除五个固定 `KEYS` 外；各脚本注释、调用方与测试按下表对齐，时间值只传时长、不传绝对时间戳，见 5.2）：`now` 一律由脚本开头 `redis.call("TIME")` 取一次后复用（见 5.2）、`batch` 一律为脚本常量（`100`），**所有脚本都不传这两项、也不由调用方覆盖**；表中「无」表示只有 `KEYS`、没有 ARGV。
@@ -412,7 +412,7 @@ return #ids   -- 本次扫描（含孤儿清理）的条数；Go 侧以 < batch 
 
 **死信淘汰统一规则**：`fail` 与 `reclaim` 进死信时都在同一 `EVAL` 内 `LPUSH dead` 后按 `deadMaxLen` 循环 `RPOP`，每弹出一个最旧 ID 就 `HDEL` 该 ID 的全部字段，直到 `LLEN dead <= deadMaxLen` 或本次淘汰数达到 `batch`（100 条）；`deadMaxLen = 0` 表示不限、不淘汰。用**有界循环**而非单次弹出或 `LTRIM`：正常路径每次 `LPUSH` 只多 1 条，循环最多执行 1 次；历史列表超限或运维调小 `deadMaxLen` 时由后续进死信的脚本逐次收敛，既避免单次 EVAL 淘汰成百上千条而长时间独占 Redis（与下方批量上限同一意图），也保证列表与任务记录始终在同一次原子操作内同步清理。**运维侧把 `deadMaxLen` 调小且现存列表远超新上限时，应先 `LTRIM dead 0 newMax-1` 并清理被裁 ID 的任务记录**，或接受其在后续失败中逐步收敛。这也是 5.1 `dead` 行与 6.2 `fail`/`reclaim` 行所指的同一动作。
 
-**节拍批量与扫描上限**（内部常量，不新增公开 Option）：`batch = 100` 同时是 `promote`/`reclaim` 单次 EVAL 的条数上限、`reserve` 单次 EVAL 的孤儿扫描上限与死信淘汰循环的单次淘汰上限；`maxBatchesPerTick = 10` 是每节拍、每类脚本的连续调用次数上限（即 `promote` 与 `reclaim` 每节拍各最多推进/回收 1000 条）。任一上限到达即停止本节拍该类脚本并把余量留到下一节拍，随后仍照常执行另一类脚本与 `reserve`。这样既不会在积压时每节拍只推进 100 条，也不会让单轮询 goroutine 用无界 EVAL 序列长时间独占 Redis 而饿死取任务、过期回收与看门狗心跳；节拍检查不因 `ready` 非空而跳过（见 7 节第 1 点）。
+**节拍批量与扫描上限**（内部常量，不新增公开 Option）：`batch = 100` 同时是 `promote`/`reclaim` 单次 EVAL 的条数上限、`reserve` 单次 EVAL 的孤儿扫描上限与死信淘汰循环的单次淘汰上限；`maxBatchesPerTick = 10` 是每节拍、每类脚本的连续调用次数上限（即 `promote` 与 `reclaim` 每节拍各最多推进/回收 1000 条）。任一上限到达即停止本节拍该类脚本并把余量留到下一节拍，随后仍照常执行另一类脚本与 `reserve`。这样既不会在积压时每节拍只推进 100 条，也不会让单轮询 goroutine 用无界 EVAL 序列长时间独占 Redis 而饿死取任务、过期回收与看门狗心跳；节拍检查不因 `ready` 非空而跳过（见 7 节第 1 点）。**口径提醒**：脚本内的 `batch` 是 Lua 常量（`100`）、按 ARGV 契约不由调用方覆盖；Go 侧同名包内 `var batch` 只用于「连续调用停止条件（`n < batch`）」与 `DeadTasks` 的 pipeline 分批大小（见 6.4），因此 9.1 的测试替身若替换 `batch`，必须保证与脚本常量一致，否则停止条件会与脚本实际批量脱节。
 
 ### 6.3 租约、续期与失联
 
@@ -468,7 +468,7 @@ type DeadTask struct {
 `DeadTask` 字段与 Redis 任务记录的映射及与 `TaskInfo` 的同义关系见 5.2（`CreatedAt` ≡ `EnqueuedAt`、`Attempts` ≡ `Attempt`）。
 
 - 死信上限：超过 `WithDeadLetterMaxLen` 时有界循环淘汰最旧死信及其任务记录（与 `LPUSH dead` 在同一脚本内完成，规则见 6.2 死信淘汰统一规则），被淘汰的死信不可恢复；`0` 表示不限。
-- `DeadTasks(ctx, limit)` 按最新在前返回最多 `limit` 条；`limit <= 0` 返回 error（与构造期/入队参数校验一致，避免把误传的 0 解释成「没有死信」）；列表为空时返回空切片。实现先 `LRANGE dead 0 limit-1`，再用**一次 `PIPELINE` 批量 `HMGET`** 按 ID 读取任务记录（不得逐 ID 往返：`limit` 可达 1000，最坏 1000 次 RTT；大 `limit` 再按 `deadMaxLen` 与 pipeline 分批）；若期间因并发 `ReplayDead` / `DeleteDead` / 死信上限淘汰导致某 ID 的记录缺失，跳过该条（不报错、不补零值），因此返回值可能少于 `limit`。
+- `DeadTasks(ctx, limit)` 按最新在前返回最多 `limit` 条；`limit <= 0` 返回 error（与构造期/入队参数校验一致，避免把误传的 0 解释成「没有死信」）；列表为空时返回空切片。实现先 `LRANGE dead 0 limit-1`，再按内部常量 `batch`（100）**分批 `PIPELINE` 批量 `HMGET`** 按 ID 读取任务记录（不得逐 ID 往返：`limit` 可达 1000，最坏 1000 次 RTT；也不得把 `limit` 条塞进单次 pipeline，避免单次回包过大），每批一次 RTT；若期间因并发 `ReplayDead` / `DeleteDead` / 死信上限淘汰导致某 ID 的记录缺失，跳过该条（不报错、不补零值），因此返回值可能少于 `limit`。
 - `ReplayDead` 默认立即重新入队（`attempts` 重置为 0，保留原 TaskID），可传 `WithDelay` / `WithMaxAttempts` 覆盖；`EnqueueOption` 在调用 Lua 前校验，非法（负延迟或 `WithMaxAttempts < 1`）直接返回 error 且**不会**先把死信从 `dead` 列表移除；传了 `WithMaxAttempts` 时同步更新任务记录的 `max_attempts` 字段，未传则沿用原值；未命中返回 `(false, nil)`。
 
 ### 6.5 语义与使用约束
@@ -492,14 +492,14 @@ type DeadTask struct {
 3. **单任务执行**：`reserve` 得到任务记录（含脚本回传的 `id`；token 由 Go 侧生成并持有，不由脚本返回，见 6.2 返回值契约）→ 用该 `id` 与 token 启动看门狗 → 按记录中的 `Pattern` 查注册表：
    - 未注册 → 以当前 token 调用 `fail(permanent=0, last_error="未注册的任务类型: <pattern>")` 按退避重试（返回 0 表示租约已被回收，只记日志不再写状态）；
    - 已注册 → **在 recover 边界内**调用原型 `Decode(payload)` 得到新的 `TaskHandler` 实例（`Decode` 返回 error 或 `(nil, nil)` 走 `fail(permanent=1)` 直接进死信，返回 0 同上），再以派生 ctx 与新实例调用 `Handle(ctx, TaskInfo)`（ctx 取消规则见 6.3）；`Decode` 与 `Handle` 的 panic 统一捕获、按可重试错误处理；
-   - `Handle` 返回 → 置「任务已结束」→ 停看门狗 → `ack`（成功）或 `fail`（失败；`permanent` 判定分阶段：`Decode` 阶段返回的任一 error（含 `(nil, nil)`）一律 `permanent=1`，`Handle` 阶段 `permanent=1` 当且仅当 `errors.Is(err, ErrPermanent)`，否则 `permanent=0`；附退避计算所需的 `baseMs/capMs` 与死信上限参数）；确认用独立 5 秒预算 ctx，不受停机 ctx 影响（见 6.3）。
+   - `Handle` 返回 → 置「任务已结束」→ 停看门狗 → `ack`（成功）或 `fail`（失败；`permanent` 判定分阶段：`Decode` 阶段返回的任一 error（含 `(nil, nil)`）一律 `permanent=1`，`Handle` 阶段 `permanent=1` 当且仅当 `errors.Is(err, ErrPermanent)`，否则 `permanent=0`；附退避计算所需的 `baseMs/capMs` 与死信上限参数）；确认用独立 5 秒预算 ctx，不受停机 ctx 影响（见 6.3）；尝试次数耗尽（`attempts >= max_attempts`）时 `fail` 同样进死信，日志按 8 节提升为 ERROR（见 3.4 末段）。
 4. **优雅停机（与 `zcquit` 组合）**：`Run` 的 ctx 取消（通常来自 `zcquit.GetCtx()`）后按两阶段收尾：
    - **阶段 ① 排空（至 `ShutdownTimeout`）**：未开始的动作立即停止——不再 `reserve` 取新任务、不再 `promote` 延迟晋级、不再 `reclaim` 过期回收、不再启动任何新 handler；`ready`/`delayed` 中的任务保持原样，留给其他消费者或下次启动继续消费。已在跑的任务不取消 handler ctx，等待其正常返回并照常发起 `ack`/`fail`（确认在 C 内等待退出），上限 `ShutdownTimeout`；**排空完成不等于 `Run` 立即返回**：先置「已停机」禁止发起新确认，再进入与阶段 ② 共用的确认收口窗口 C（`5s`），等已发起的确认 goroutine 全部退出后才返回 `nil`（正常排空上界 `ShutdownTimeout + C`）。确认用独立 5 秒预算 ctx、不受停机 ctx 影响，故不能把「确认已发起」当成收口完成。
    - **阶段 ② 强制取消与两段有界收尾**：超时则以 `ErrShutdownTimeout` 取消所有在途 handler ctx、**停止其看门狗**并记 Error 日志，随后进入两段内部收尾（`W = 1s`、`C = 5s` 为固定内部常量，不新增公开 Option，测试可直接按精确上界断言）：
      - **窗口 `W = 1s`**（内部常量，固定值）：等待响应 ctx 的 handler 返回；W 内返回的 handler 照常走「置任务已结束 → 停看门狗 → 独立 5s 预算 `ack`/`fail`」，允许发起确认。
-     - **窗口 `C = 5s`（两条停机路径共用的确认收口）**：W 到点即置「已停机」标志（正常排空路径在排空完成时即置），此后禁止发起任何新确认；C 用于等待此前已发起的确认 goroutine 全部退出（单次确认预算不超过 5s，故最迟在 C 内完成；阶段 ① 正常排空上界 `ShutdownTimeout + C`，阶段 ② 超时路径上界为 `ShutdownTimeout + W + C`）。
+     - **窗口 `C = 5s`（两条停机路径共用的确认收口）**：W 到点即置「已停机」标志（正常排空路径在排空完成时即置），此后禁止发起任何新确认；C 用于等待此前已发起的确认 goroutine 全部退出（单次确认预算不超过 5s，故最迟在 C 内完成；阶段 ① 正常排空上界 `ShutdownTimeout + C`，阶段 ② 超时路径上界为 `ShutdownTimeout + W + C`）。**确认准入、确认计数与独立预算 ctx 的登记必须在 `lifecycle.go` 的同一把锁内原子完成**，确保已准入但尚未被调度执行的确认也一定在 C 的取消集合中，不能因 goroutine 调度延迟漏取消。**C 到点仍有在飞确认时，取消其独立预算 ctx（`lifecycle.go` 统一登记与取消）并等确认 goroutine 退出后才返回**：go-redis 尊重 ctx 取消、确认 goroutine 随即退出，被取消的确认由租约到期回收兜底（at-least-once），由此保证「`Run` 返回后不再发起后台 Redis 调用」在 C 到点这一边界上同样成立，而不只是「通常成立」。
      - W 结束后迟到的 handler 跳过 `ack`/`fail` 并记 WARN；`Run` 等库自有的轮询/看门狗/确认 goroutine 全部退出后返回 `ErrShutdownTimeout`（handler goroutine 无法被强制终止，是否响应 ctx 由 handler 自己决定）。停机总上界为 `ShutdownTimeout + W + C`。
-   - **核心不变量**：`Run` 返回 ⇒ 库自有后台 goroutine 全退出，此后库不再发起任何**后台** Redis 调用（不含调用方显式触发的 `Enqueue`/死信管理等同步 API，见 4.4）；9.2 场景 9 的「返回后无后台 Redis 调用」断言同样只针对后台调用，可用命令计数或 `CLIENT PAUSE` 验证；超时后迟到的 handler 跳过确认，未确认任务留在 `processing`，租约自然到期后由任意消费者回收——**不会在停机时主动把任务放回 ready**（handler 可能尚未真正停止，立即放回会造成更短窗口的双跑）。
+   - **核心不变量**：`Run` 返回 ⇒ 库自有后台 goroutine 全退出，此后库不再发起任何**后台** Redis 调用（不含调用方显式触发的 `Enqueue`/死信管理等同步 API，见 4.4）；9.2 场景 9 的「返回后无后台 Redis 调用」断言同样只针对后台调用，可用命令计数或 `CLIENT PAUSE` 验证；超时后迟到的 handler 跳过确认，未确认任务留在 `processing`，租约自然到期后由任意消费者回收——**不会在停机时主动把任务放回 ready**（handler 可能尚未真正停止，立即放回会造成更短窗口的双跑）。看门狗与 handler ctx 必须在调度 goroutine 内、启动 handler goroutine **之前**同步登记到 `leaseSet`（`executor.go`），保证停机超时 `cancelAll` / `wait` 不会漏取消已启动但尚未获得调度的 handler，也不会与 `WaitGroup.Add` 并发。
    - 任务内部是否尊重 `zcquit.GetCtx()` 或 handler ctx，不属于 zctask 的管理范围：zctask 不向 handler 注入退出信号，只按 handler 的返回值走确认/重试，也不因任务提前返回或忽略 ctx 做特殊处理。
 5. **Redis 故障**：轮询/晋级/回收/确认阶段遇到 Redis 错误时记录收敛日志（同一阶段首次 Error，持续故障不刷屏，恢复后一条 Info），按节拍重试；不退出 `Run`。确认阶段的失败（如 `ack` 超时）记日志后留给租约回收，体现 at-least-once 语义。
 
@@ -517,7 +517,7 @@ type DeadTask struct {
 
 | 级别 | 场景 |
 |---|---|
-| ERROR | 任务进入死信（含原因：重试耗尽 / 租约过期 / Decode 失败 / Permanent 错误）、任务执行 panic（`Decode` / `Handle`）、失租约判定、停机等待超时、确认命令失败（回包丢失/Redis 故障） |
+| ERROR | 任务进入死信（含原因：重试耗尽 / Decode 失败 / Permanent 错误 / 未注册 `Pattern` 耗尽）、任务执行 panic（`Decode` / `Handle`）、失租约判定、停机等待超时、确认命令失败（回包丢失/Redis 故障）。**租约过期耗尽进死信由 `reclaim` 在 Lua 内完成，脚本只回传扫描条数、不逐条回传分支结果，Go 侧无法逐条判定，故该路径不逐条记 ERROR**，由调用方用 `DeadTasks` 巡检发现（见 6.2 返回值契约与 `docs/maintainers.md` 巡检命令） |
 | WARN | handler 返回错误但将重试、本实例未注册任务 `Pattern` 而按退避重试（含具体 pattern）、单次续期失败（未达连续阈值）、确认时发现租约已不归自己（旧持有者迟到确认被拒）、停机超时后迟到完成的 handler 跳过确认 |
 | INFO | Redis 轮询故障恢复（收敛后的恢复日志）；死信相关操作不强制打日志，由调用方按需记录 |
 
@@ -544,7 +544,7 @@ type DeadTask struct {
 **测试 seam 约定**（仅包内实现细节，不新增公开 Option、不改变 2 节 API）：
 9.2 的 14 个场景与 9.3 的逐行覆盖不能全部依赖「真 Redis + 真实时间」，否则停机窗口、`safeUntil` 到点、连续 2 次续期失败等分支无法稳定覆盖，套件也会变慢且 flaky。
 
-- 4.1 列举的固定内部常量（`W`/`C`/`batch`/`maxBatchesPerTick`/`maxPayloadBytes`/`renewMaxFailures`、`renewTimeoutFor(Lease)` 等）定义为**包内 `var` 而非 `const`**：对调用方仍「不可通过 Option 调整」，但对同包 `_test.go` 可替换，并支持仓库既有的 `go test -overlay` 注入单点变异；默认值与全部语义口径不变，9.2 场景 9/14 的精确上界断言仍按默认值书写。
+- 4.1 列举的固定内部常量（`W`/`C`/`batch`/`maxBatchesPerTick`/`maxPayloadBytes`/`renewMaxFailures`、`renewTimeoutFor(Lease)` 等）定义为**包内 `var` 而非 `const`**：对调用方仍「不可通过 Option 调整」，但对同包 `_test.go` 可替换，并支持仓库既有的 `go test -overlay` 注入单点变异；默认值与全部语义口径不变，9.2 场景 9/14 的精确上界断言仍按默认值书写。**例外**：Lua 脚本内的 `batch`（`promote`/`reclaim`/`reserve`/死信淘汰）只能是脚本常量，Go 侧 `var batch` 仅驱动停止条件与 `DeadTasks` 分批，替换它时必须与脚本常量保持一致（见 6.2 末段）。
 - `Queue` 内部以**包内接口字段**持有 `clock`（单调时钟与定时器，覆盖 `PollInterval`、停机 `W`/`C`、`safeUntil` 等时间分支）、脚本执行器（`scripts.go` 的 wrapper 集合）与 `logger`（`*slog.Logger`，默认 `slog.Default()`）。生产路径取真实实现，测试在同包替换字段即可确定性驱动场景 5/9/14 与场景 12 的日志收敛断言；`New` 的入参与 2 节公开 API 不变。
 
 **故障注入隔离**：9.2 场景 5/9 的 `CLIENT PAUSE` 类用例必须独占 Redis 实例、禁用 `t.Parallel()`、使用独立 `keyPrefix`；与 `zclock`/`zccorn` 共用默认 `127.0.0.1:6379` 容器时不得执行全局 PAUSE（遵循 AGENTS.md 测试独立性）。优先用 `faultproxy_test.go` 的本地 TCP 故障代理按命令类型注入挂起/延迟（对齐 `zccorn/integration`），只对目标连接生效。场景 9「返回后无后台 Redis 调用」用命令计数（go-redis hook）或 `MONITOR` 替换判定，观测窗口至少覆盖 `Run` 返回后的一个完整 `PollInterval + C`，期间不得出现库自有的后台 Redis 命令（调用方显式触发的同步 API 不受此约束，见 7 节第 4 点核心不变量）。
@@ -559,7 +559,7 @@ type DeadTask struct {
 6. 不可恢复错误：`Decode` 失败（含返回 `(nil, nil)`）、`Handle` 返回 `Permanent(err)` 均以 `fail(permanent=1)` 直接进死信且 `last_error` 可读，不重试、不受 `max_attempts` 限制；含中文长错误的 `last_error` 截断后仍为合法 UTF-8 且不超过 1024 字节，并覆盖全部来源（handler error / `Permanent` / `Decode` 失败 / 未注册 `Pattern` 提示走 `fail`，租约过期回收原因走 `reclaim` 的 `reclaimReason`），截断统一由 `textutil.go` 纯函数在 Go 侧完成、Lua 不做 UTF-8 处理（`textutil_test.go` 覆盖 rune 边界与全部来源，`errors_test.go` 表驱动覆盖 `classify` 的分阶段判定）；租约已被回收时 `fail` 返回 0、不覆盖新持有者状态；`Permanent(nil)` 视为成功。
 7. panic：分别验证自定义 `Decode` 阶段与 `Handle` 阶段 panic 都被捕获、记 Error 日志（含任务 ID、Pattern）、按 `fail(permanent=0)` 计入尝试次数并走重试/死信，且进程不崩溃、后续任务仍可正常消费；注册期 `Pattern()` 与入队期 `Encode()` 的用户代码 panic 按调用方错误直接暴露（不吞）。
 8. 并发与在途限制：`Concurrency` 上限生效；多消费者（同前缀多个实例）并发取任务无重复执行（在租约有效期内）。
-9. 优雅停机：ctx 取消后未开始的动作（取新任务、延迟晋级、过期回收）立即停止；在途任务在 `ShutdownTimeout` 内完成并正常确认，且正常排空返回 `nil` 前已发起的确认全部退出、返回后无后台 Redis 调用（同步 API 不受限；正常排空上界 `ShutdownTimeout + C`；可构造「确认在最后一刻发起且回包延迟」的用例验证不会提前返回或被 level 1 关闭的客户端打断）；超时路径验证 handler ctx 以 `ErrShutdownTimeout` 取消、看门狗已停止（`processing` 中的 score 不再推进，Redis 时间超过该 score 后任务可被其他消费者回收）、响应 ctx 的 handler 在窗口 W 内返回并发起确认、W 内已发起的确认在窗口 C 内等其完成、顽固 handler 在 W 结束后迟到返回时不发起 `ack`/`fail` 并记 WARN、`Run` 在精确上界 `ShutdownTimeout + 1s + 5s`（`W = 1s`、`C = 5s` 为内部常量）内返回 `ErrShutdownTimeout` 且此后无后台 Redis 调用；另用 `zcquit.GetCtx()` 接线做一次端到端退出验证（落在 `zctask/integration/`，见 9.1；level 0 等 `Run` 返回、level 1 关资源后无库侧 Redis 错误日志；「返回后无后台 Redis 调用」的观测窗口见 9.1「故障注入隔离」）。
+9. 优雅停机：ctx 取消后未开始的动作（取新任务、延迟晋级、过期回收）立即停止；在途任务在 `ShutdownTimeout` 内完成并正常确认，且正常排空返回 `nil` 前已发起的确认全部退出、返回后无后台 Redis 调用（同步 API 不受限；正常排空上界 `ShutdownTimeout + C`；可构造「确认在最后一刻发起且回包延迟」的用例验证不会提前返回或被 level 1 关闭的客户端打断）；**另构造「确认在飞且永不返回」的用例，验证窗口 C 到点时取消其预算 ctx 并等其退出，`Run` 返回后不残留确认 goroutine**；超时路径验证 handler ctx 以 `ErrShutdownTimeout` 取消、看门狗已停止（`processing` 中的 score 不再推进，Redis 时间超过该 score 后任务可被其他消费者回收）、响应 ctx 的 handler 在窗口 W 内返回并发起确认、W 内已发起的确认在窗口 C 内等其完成、顽固 handler 在 W 结束后迟到返回时不发起 `ack`/`fail` 并记 WARN、`Run` 在精确上界 `ShutdownTimeout + 1s + 5s`（`W = 1s`、`C = 5s` 为内部常量）内返回 `ErrShutdownTimeout` 且此后无后台 Redis 调用；另用 `zcquit.GetCtx()` 接线做一次端到端退出验证（落在 `zctask/integration/`，见 9.1；level 0 等 `Run` 返回、level 1 关资源后无库侧 Redis 错误日志；「返回后无后台 Redis 调用」的观测窗口见 9.1「故障注入隔离」）。
 10. 前缀隔离：同一 Redis DB 上两个不同前缀队列互不可见、互不阻塞；同前缀不同客户端共享队列。
 11. 语义要求：原始 payload 字节在整条链路（写入/读取/重放）中不被改写；`EncodeJSON`/`DecodeJSON` 的 `null`/`[]byte` base64/`json.RawMessage` 行为与 `encoding/json` 一致；自定义非 JSON 编解码任务不经过 helper 也能正常工作；`Encode` 结果超过 `maxPayloadBytes`（1MB）时 `Enqueue` 在写 Redis 前返回 error 且不产生任何 key 写入。
 12. 日志收敛：Redis 故障持续期间不按轮询节拍刷屏，恢复后输出一条 Info（基于 9.1「测试 seam 约定」的可注入 logger 捕获，不用全局 `slog.SetDefault`），并覆盖 `classify` 判定的 ERROR/WARN 分级。
@@ -590,7 +590,7 @@ type DeadTask struct {
 |---|---|
 | `doc.go` | 包注释与文件职责索引（仅注释，不设对应测试文件） |
 | `queue.go` | `Queue` 类型、`New`、`Run` 装配：只组装并转发到下列各子系统，不承载调度、执行或停机逻辑 |
-| `lifecycle.go` | **生命周期状态机的唯一 owner**：原子状态位 `new` → `running` → `stopped`、注册期互斥/只读切换、「已停机」标志与「是否允许发起确认」的准入判定（见 3.5、7 节第 4 点）。做成不依赖 Redis 的纯状态机，可无 Redis 单测；`queue.go` 负责置 `running`，`shutdown.go` 负责置「已停机」，`handler.go` 只向它查询 |
+| `lifecycle.go` | **生命周期状态机的唯一 owner**：原子状态位 `new` → `running` → `stopped`、注册期互斥/只读切换、「已停机」标志与「是否允许发起确认」的准入判定、确认计数与独立预算 ctx 的原子登记及统一取消（窗口 C 到点的收口，见 7 节第 4 点）（见 3.5、7 节第 4 点）。做成不依赖 Redis 的纯状态机，可无 Redis 单测；`queue.go` 负责置 `running`，`shutdown.go` 负责置「已停机」，`handler.go` 只向它查询 |
 | `task.go` | `Task`/`TaskHandler`/`TaskInfo`、`Permanent`/`ErrPermanent`、`EncodeJSON`/`DecodeJSON` |
 | `config.go` | `Option`/`EnqueueOption`、默认值与构造期校验 |
 | `keys.go` | 前缀派生 5 个固定 key、`<id>:<field>` 字段名拼接与 9 个固定字段后缀清单（供各脚本一次性 `HDEL`） |
@@ -598,10 +598,10 @@ type DeadTask struct {
 | `enqueue.go` | `Enqueue`、任务 ID 生成、`Encode` 结果的 `maxPayloadBytes` 软上限校验，调用 `scripts.go` 的 `enqueue` wrapper |
 | `handler.go` | `Handle` 注册表与原型 `Decode` 分发；注册期状态裁决交给 `lifecycle.go`，执行边界交给 `executor.go` |
 | `scheduler.go` | 轮询循环、节拍检查、`promote`/`reclaim`/`reserve` 调度与 `batch`/`maxBatchesPerTick` 上限（7 节第 1 点） |
-| `executor.go` | 单任务执行编排与并发槽位：`Decode` 分发 + `Handle` 整段 recover、置「任务已结束」、停看门狗、按 `classify` 结果发起确认（7 节第 2、3 点） |
+| `executor.go` | 单任务执行编排与并发槽位：`Decode` 分发 + `Handle` 整段 recover、置「任务已结束」、停看门狗、按 `classify` 结果发起确认（7 节第 2、3 点）；在途 handler 计数与单次关闭的完成通道（不用 `WaitGroup` + 等待者 goroutine，避免顽固 handler 永不返回时等待者随 `Run` 返回一起泄漏） |
 | `shutdown.go` | 优雅停机状态机：阶段 ① 排空、阶段 ② 强制取消与 `W`/`C` 两段收尾、已发起确认的收口（7 节第 4 点）；与 `lifecycle.go` 的「已停机」标志单一写入方对接 |
-| `lease.go` | 看门狗续期、租约安全截止时间与失租约判定（含「任务已结束」竞态屏蔽）、停机超时停止看门狗、`ErrLeaseLost` |
-| `finalize.go` | `ack`/`fail` 确认路径与独立 5 秒预算 ctx |
+| `lease.go` | 看门狗续期、租约安全截止时间与失租约判定（含「任务已结束」竞态屏蔽）、在途看门狗集合（任务结束即移出，避免长跑进程内集合无界增长）、停机超时停止看门狗、`ErrLeaseLost` |
+| `finalize.go` | `ack`/`fail` 确认路径，使用 `lifecycle.go` 在确认准入时原子登记的独立 5 秒预算 ctx；按本次 `reserve` 回传的 `attempts`/`max_attempts` 判定「是否进死信」并据此分级日志（见 3.4、8 节） |
 | `textutil.go` | `last_error` 文本的 UTF-8 rune 边界截断纯函数（≤1024 字节），供 `finalize.go` 与各 `fail` 来源、`scheduler.go` 的 `reclaimReason` 共用；无依赖基础层，调度层不反向依赖确认层 |
 | `dead.go` | `DeadTasks`、`ReplayDead`、`DeleteDead` 与 `DeadTask` 类型 |
 | `errors.go` | `ErrLeaseLost`、`ErrShutdownTimeout`、`MinLease` 等，以及**错误分类纯函数 `classify(stage, err) -> (permanent, level, text)`**：把 3.4、6.4、7 节第 3 点、8 节散落的 `permanent` 判定、日志级别与 `last_error` 来源收敛到单一判定点，天然可单测 |
@@ -620,7 +620,7 @@ type DeadTask struct {
 3. **序列化与反序列化归任务所有**：框架不做 JSON/格式处理；消费者先调用注册原型的 `Decode(payload)` 得到新实例，再在新实例上调用 `Handle(ctx, TaskInfo)`（receiver 即业务数据，避免类型断言与并发原型污染）；JSON 仅作为可选 helper（`EncodeJSON`/`DecodeJSON`）提供。
 4. **不可恢复错误策略**：提供 `ErrPermanent` 哨兵与 `Permanent(err)` 包装；`Decode` 失败、`Handle` 返回 `Permanent(err)` 直接进死信不重试；普通 handler 错误按退避重试至上限；`WithMaxAttempts(1)` 可用于单任务失败即死信；**未注册 `Pattern` 不视为不可恢复**，按可重试错误走退避，以容忍滚动发布窗口（见 6.4）。
 5. **运行期信息**：重试次数、路由名、任务 ID 等通过 `TaskInfo` 显式传入 `Handle`，不藏进 `ctx` 也不参与 payload 序列化；`Pattern` 的权威来源是队列信封（`TaskInfo.Pattern`），不依赖 receiver 保存 pattern 字段。
-6. **停机超时返回值与收口**：`Run` 等待在途任务超过 `ShutdownTimeout` 时以 `ErrShutdownTimeout` 取消在途 handler ctx、停止其看门狗，经两段有界收尾（内部常量 `W = 1s` 等 handler 退出并允许发起确认，随后置「已停机」，`C = 5s` 等已发起确认完成）后返回 `ErrShutdownTimeout`；正常排空同样先置「已停机」并在窗口 C 内等已发起确认退出后返回 `nil`（上界 `ShutdownTimeout + C`），不得把「确认已发起」当成收口完成。两种路径均保证 `Run` 返回时库自有后台 goroutine 全退出、此后不再发起后台 Redis 调用（调用方显式触发的同步 API 不受限），W 结束后迟到的 handler 跳过确认（见第 7 节第 4 点）。验收断言里 `ShutdownTimeout + 5s` 即 `ShutdownTimeout + C`、`ShutdownTimeout + 1s + 5s` 即 `ShutdownTimeout + W + C`，数值形式便于直接断言（见 9.2 场景 9 与 usage.md 接入要点）。
+6. **停机超时返回值与收口**：`Run` 等待在途任务超过 `ShutdownTimeout` 时以 `ErrShutdownTimeout` 取消在途 handler ctx、停止其看门狗，经两段有界收尾（内部常量 `W = 1s` 等 handler 退出并允许发起确认，随后置「已停机」，`C = 5s` 等已发起确认完成）后返回 `ErrShutdownTimeout`；正常排空同样先置「已停机」并在窗口 C 内等已发起确认退出后返回 `nil`（上界 `ShutdownTimeout + C`），不得把「确认已发起」当成收口完成。**C 到点仍未退出的确认，取消其独立预算 ctx 并等其退出后才返回**（被取消的确认由租约到期回收兜底），保证不变量在 C 到点这一边界上同样成立。两种路径均保证 `Run` 返回时库自有后台 goroutine 全退出、此后不再发起后台 Redis 调用（调用方显式触发的同步 API 不受限），W 结束后迟到的 handler 跳过确认（见第 7 节第 4 点）。验收断言里 `ShutdownTimeout + 5s` 即 `ShutdownTimeout + C`、`ShutdownTimeout + 1s + 5s` 即 `ShutdownTimeout + W + C`，数值形式便于直接断言（见 9.2 场景 9 与 usage.md 接入要点）。
 7. **死信重放**：`ReplayDead` 默认重置 `attempts=0`、保留原 `TaskID`，支持 `WithDelay` / `WithMaxAttempts` 覆盖（后者同步更新 `max_attempts`），选项在写 Redis 前校验，非法不误删死信。
 8. **死信确认与限制**：不可恢复错误（`Decode` 失败 / `Permanent`）与重试耗尽（含未注册 `Pattern`）统一走 `fail` 脚本的 `permanent` 分支/次数判断，并校验 token 归属；**租约过期耗尽**（消费者失联被 `reclaim` 回收时 `attempts >= max_attempts`）由 `reclaim` 在同一脚本内先清空 token 再写 `failed_at` + `LPUSH dead`，不经 `fail`、也不做 token 归属校验（对应 1 节能力边界的「租约过期耗尽」）；`last_error` 由 Go 侧按 UTF-8 rune 边界截断到不超过 1024 字节后作为 ARGV 传入（Lua 只做 `HSET`，Redis Lua 5.1 无 UTF-8 库）；`DeadTasks(limit <= 0)` 返回 error。
 9. **回收必须完整迁移索引与 token**：`reclaim` 与 `ack`/`fail` 一样在单个 Lua 脚本内先 `ZREM processing` + 清空 `token` 再写 `delayed`/`dead`，`reserve` 是唯一写 `token` 的路径；`reclaim` 不增加 `attempts`（Reserve 时已计过），回收原因文本由 Go 侧按 rune 边界截断后作为 ARGV 传入。缺这一步会因 `processing` 残留与旧 token 存活，造成同一 ID 反复回收/`ready` 出现多份、旧持有者 `renew` 误判仍持租约、迟到 `ack` 删除重试中的记录（见 6.2 脚本规格与 9.2 场景 5）。

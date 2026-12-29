@@ -4,7 +4,7 @@
 // 文件职责索引：
 //   - queue.go：Queue 类型、New 与 Run 装配
 //   - lifecycle.go：生命周期状态机（唯一 owner）
-//   - task.go：任务契约、TaskInfo/DeadTask 与 JSON helper
+//   - task.go：任务契约、TaskInfo 与 JSON helper
 //   - config.go：Option/EnqueueOption 与默认值校验
 //   - keys.go：固定 key 派生与 9 个 HASH 字段后缀
 //   - scripts.go：Lua 执行层（脚本契约单一事实来源）与 *Script.lua
@@ -16,6 +16,6 @@
 //   - lease.go：看门狗与失租约判定
 //   - finalize.go：ack/fail 确认路径
 //   - textutil.go：last_error 的 UTF-8 截断纯函数
-//   - dead.go：死信管理
+//   - dead.go：死信管理（DeadTask/DeadTasks/ReplayDead/DeleteDead）
 //   - errors.go：导出错误、MinLease 与 classify 分类纯函数
 package zctask

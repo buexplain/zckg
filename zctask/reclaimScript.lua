@@ -51,7 +51,7 @@ for _, id in ipairs(ids) do
     -- 先断租约：无论后续走哪个分支，索引与 token 必须先清干净。
     redis.call("ZREM", KEYS[3], id)
     redis.call("HDEL", KEYS[5], p .. "token")
-    if not redis.call("HEXISTS", KEYS[5], p .. "type") then
+    if redis.call("HEXISTS", KEYS[5], p .. "type") == 0 then
         -- 异常孤儿 ID：只清索引与该 ID 残留字段，不写 dead/delayed/last_error。
         redis.call("ZREM", KEYS[2], id)
         delFields(id)

@@ -51,6 +51,7 @@ func (q *Queue) schedule(ctx context.Context, e *executor) {
 				return
 			}
 			token := uuid.NewV7().String()
+			issued := q.clock.now() // reserve 发令时刻：看门狗首次 safeUntil 的起点（6.3）
 			res, err := q.scripts.reserve(ctx, token, durationMs(q.cfg.lease))
 			if err != nil {
 				e.releaseSlot(false)
@@ -61,7 +62,7 @@ func (q *Queue) schedule(ctx context.Context, e *executor) {
 				e.releaseSlot(false)
 				break
 			}
-			e.start(res, token) // 槽位已由本次 tryAcquireSlot 持有
+			e.start(res, token, issued) // 槽位已由本次 tryAcquireSlot 持有
 		}
 
 		wait := nextTick.Sub(q.clock.now())

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/redis/go-redis/v9"
@@ -63,25 +64,67 @@ func TestRunLifecycleGuards(t *testing.T) {
 	if err := q.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "未注册任何任务处理器") {
 		t.Fatalf("空消费者应尽早报错，实际 %v", err)
 	}
+	// 4.4：只有「成功调用」才消耗一次性生命周期，空消费者的失败调用不得把队列置为 stopped。
+	if q.life.state.Load() != stateNew {
+		t.Fatal("未注册 handler 的 Run 失败不应消耗一次性生命周期")
+	}
+	if err := q.Handle(&stubHandler{pattern: "p"}); err != nil {
+		t.Fatalf("失败调用后仍应可注册: %v", err)
+	}
+	if err := q.Run(nil); err == nil {
+		t.Fatal("nil ctx 应返回 error")
+	}
+	if q.life.state.Load() != stateNew {
+		t.Fatal("nil ctx 的失败调用同样不应消耗生命周期")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 已取消：调度立即返回，走正常排空收口
+	if err := q.Run(ctx); err != nil {
+		t.Fatalf("注册后应可成功 Run，实际 %v", err)
+	}
 	if q.life.state.Load() != stateStopped {
 		t.Fatal("Run 返回后应置 stopped")
 	}
 	if err := q.Run(context.Background()); err == nil {
 		t.Fatal("停止后再次 Run 应返回 error")
 	}
-	if err := q.Run(nil); err == nil {
-		t.Fatal("nil ctx 应返回 error")
-	}
 }
 
 func TestRunConcurrentCallsOnlyOneSucceeds(t *testing.T) {
-	// 直接验证装配点的状态裁决（不阻塞等待 ctx 取消）。
 	q, _, _, _ := newTestQueueWithSeams(t)
-	if err := q.life.beginRun(); err != nil {
-		t.Fatalf("首次切换: %v", err)
+	if err := q.Handle(&stubHandler{pattern: "p"}); err != nil {
+		t.Fatal(err)
 	}
-	if err := q.Run(context.Background()); err == nil {
-		t.Fatal("运行中再次 Run 应返回 error")
+	const callers = 16
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- q.Run(ctx)
+		}()
+	}
+	cancel()
+	wg.Wait()
+	close(errs)
+	succeeded := 0
+	for err := range errs {
+		if err == nil {
+			succeeded++
+			continue
+		}
+		if !strings.Contains(err.Error(), "只能成功调用一次") {
+			t.Fatalf("并发 Run 失败应仅返回一次性生命周期错误，实际 %v", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("并发 Run 应恰好成功 1 次，实际 %d", succeeded)
+	}
+	if q.life.state.Load() != stateStopped {
+		t.Fatal("唯一成功的 Run 返回后应置 stopped")
 	}
 }
 

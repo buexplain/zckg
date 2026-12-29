@@ -28,6 +28,8 @@ func TestClassify(t *testing.T) {
 		{"panic 可重试但记 ERROR", stagePanic, errors.New("panic: index out of range"), false, slog.LevelError, "panic"},
 		{"未注册 Pattern 可重试记 WARN", stageUnregistered, fmt.Errorf("send:new"), false, slog.LevelWarn, "未注册的任务类型: send:new"},
 		{"成功无失败", stageNone, nil, false, slog.LevelInfo, ""},
+		{"Handle nil 不失败", stageHandle, nil, false, slog.LevelInfo, ""},
+		{"未知阶段保守放行", failureStage(255), errors.New("ignored"), false, slog.LevelInfo, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

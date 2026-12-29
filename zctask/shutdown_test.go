@@ -47,7 +47,7 @@ func TestShutdownTimeoutPath(t *testing.T) {
 		t.Fatal("应取得槽位")
 	}
 	e.start(&reservedTask{id: "id-1", pattern: "p", payload: []byte("{}"),
-		attempt: 1, maxAttempts: 3, createdAt: 1, runAt: 1}, "tok-1")
+		attempt: 1, maxAttempts: 3, createdAt: 1, runAt: 1}, "tok-1", time.Now())
 
 	schedDone := make(chan struct{})
 	close(schedDone)
@@ -80,5 +80,78 @@ func TestShutdownTimeoutPath(t *testing.T) {
 	}
 	if cl.Count(slog.LevelWarn) == 0 {
 		t.Fatalf("迟到 handler 应记 WARN\n%s", cl.String())
+	}
+}
+
+// TestShutdownWindowCCancelsAdmittedConfirmBeforeStart 覆盖已准入但尚未被调度执行的确认：
+// C 到点必须能取消它的预算 ctx，不能因确认 goroutine 尚未开跑而漏登记。
+func TestShutdownWindowCCancelsAdmittedConfirmBeforeStart(t *testing.T) {
+	q, _, fc, _ := newTestQueueWithSeams(t)
+	ticket := q.life.tryBeginConfirm()
+	if ticket == nil {
+		t.Fatal("应允许确认准入")
+	}
+	e := newExecutor(q)
+	schedDone := make(chan struct{})
+	close(schedDone)
+	got := make(chan error, 1)
+	go func() { got <- q.shutdown(e, schedDone) }()
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(windowC) })
+	fc.advance(windowC)
+
+	select {
+	case <-ticket.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("C 到点应取消已准入但尚未开始执行的确认")
+	}
+	q.life.untrackConfirm(ticket)
+	ticket.cancel()
+	q.life.finishConfirm() // 模拟确认 goroutine 收到取消后退出
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatalf("正常排空应返回 nil，实际 %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("确认退出后 shutdown 应返回")
+	}
+}
+
+// TestShutdownWindowCCancelsInFlightConfirm 锁死 7 节第 4 点核心不变量：
+// 窗口 C 到点仍有在飞确认时，取消其预算 ctx 并等其退出，Run 返回后不得残留确认 goroutine。
+func TestShutdownWindowCCancelsInFlightConfirm(t *testing.T) {
+	q, fs, fc, _ := newTestQueueWithSeams(t, WithLease(MinLease))
+	if err := q.Handle(&stubHandler{pattern: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	fs.ackFn = func() (bool, error) {
+		close(started)
+		ctx := fs.lastCtx("ack")
+		<-ctx.Done() // 只有预算 ctx 被取消才返回
+		return false, ctx.Err()
+	}
+	e := newExecutor(q)
+	if !e.tryAcquireSlot() {
+		t.Fatal("应取得槽位")
+	}
+	e.start(&reservedTask{id: "id-1", pattern: "p", payload: []byte("{}"),
+		attempt: 1, maxAttempts: 3, createdAt: 1, runAt: 1}, "tok-1", time.Now())
+	<-started // 确认已发起并在飞
+
+	schedDone := make(chan struct{})
+	close(schedDone)
+	got := make(chan error, 1)
+	go func() { got <- q.shutdown(e, schedDone) }()
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(windowC) })
+	fc.advance(windowC) // C 到点 → 取消在飞确认 → 等其退出
+
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatalf("正常排空路径应返回 nil，实际 %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("C 到点后应取消在飞确认并返回，不得留下确认 goroutine")
 	}
 }

@@ -5,12 +5,25 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
+// DeadTask 是死信队列中的任务记录（字段与 Redis 任务记录的映射见设计稿 5.2）。
+type DeadTask struct {
+	ID          TaskID
+	Pattern     string
+	Payload     []byte // task.Encode 得到的原始字节，格式由任务自行解释
+	Attempts    int
+	MaxAttempts int
+	LastError   string
+	CreatedAt   time.Time
+	FailedAt    time.Time
+}
+
 // DeadTasks 按最新在前返回最多 limit 条死信；limit <= 0 返回 error，列表为空返回空切片。
-// 先 LRANGE，再一次 PIPELINE 批量 HMGET 按 ID 读取任务记录（不逐 ID 往返）。
+// 先 LRANGE，再按 batch 分批 PIPELINE 批量 HMGET 读取任务记录（不逐 ID 往返，也不把 limit 条塞进单次 pipeline）。
 func (q *Queue) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("zctask: DeadTasks 的 limit 必须 > 0，实际 %d", limit)
@@ -24,61 +37,76 @@ func (q *Queue) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 		return out, nil
 	}
 
-	pipe := q.client.Pipeline()
-	defer pipe.Discard()
-	cmds := make([]*redis.SliceCmd, len(ids))
-	for i, id := range ids {
-		cmds[i] = pipe.HMGet(ctx, q.keys.tasks, q.keys.fields(id)...)
+	step := batch
+	if step <= 0 {
+		step = 100
 	}
-	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
-		return nil, fmt.Errorf("zctask: 批量读取死信记录失败: %w", err)
-	}
-
-	for i, cmd := range cmds {
-		vals, err := cmd.Result()
-		if err != nil || len(vals) != len(taskFieldSuffixes) {
-			continue // 并发重放/删除/淘汰导致记录缺失：跳过，不报错、不补零值
+	for start := 0; start < len(ids); start += step {
+		end := min(start+step, len(ids))
+		pipe := q.client.Pipeline()
+		cmds := make([]*redis.SliceCmd, 0, end-start)
+		for _, id := range ids[start:end] {
+			cmds = append(cmds, pipe.HMGet(ctx, q.keys.tasks, q.keys.fields(id)...))
 		}
-		// 顺序与 taskFieldSuffixes 一致：
-		// 0 type, 1 payload, 2 attempts, 3 max_attempts, 4 created_at,
-		// 5 run_at, 6 token, 7 last_error, 8 failed_at
-		pattern, ok := hgetString(vals[0])
-		if !ok {
-			continue
+		_, execErr := pipe.Exec(ctx)
+		pipe.Discard()
+		if execErr != nil && !errors.Is(execErr, redis.Nil) {
+			return nil, fmt.Errorf("zctask: 批量读取死信记录失败: %w", execErr)
 		}
-		payload, ok := hgetString(vals[1])
-		if !ok {
-			continue
+		for i, cmd := range cmds {
+			if d, ok := deadTaskFrom(cmd, ids[start+i]); ok {
+				out = append(out, d)
+			}
 		}
-		attempts, ok := hgetInt(vals[2])
-		if !ok {
-			continue
-		}
-		maxAttempts, ok := hgetInt(vals[3])
-		if !ok {
-			continue
-		}
-		createdAt, ok := hgetInt(vals[4])
-		if !ok {
-			continue
-		}
-		failedAt, ok := hgetInt(vals[8])
-		if !ok {
-			continue
-		}
-		lastError, _ := hgetString(vals[7])
-		out = append(out, DeadTask{
-			ID:          TaskID(ids[i]),
-			Pattern:     pattern,
-			Payload:     []byte(payload),
-			Attempts:    int(attempts),
-			MaxAttempts: int(maxAttempts),
-			LastError:   lastError,
-			CreatedAt:   msTime(createdAt),
-			FailedAt:    msTime(failedAt),
-		})
 	}
 	return out, nil
+}
+
+// deadTaskFrom 把一次 HMGET 结果还原成 DeadTask；记录缺失或字段不全时返回 false
+// （并发 ReplayDead/DeleteDead/死信淘汰导致记录缺失：跳过，不报错、不补零值）。
+func deadTaskFrom(cmd *redis.SliceCmd, id string) (DeadTask, bool) {
+	vals, err := cmd.Result()
+	if err != nil || len(vals) != len(taskFieldSuffixes) {
+		return DeadTask{}, false
+	}
+	// 顺序与 taskFieldSuffixes 一致：
+	// 0 type, 1 payload, 2 attempts, 3 max_attempts, 4 created_at,
+	// 5 run_at, 6 token, 7 last_error, 8 failed_at
+	pattern, ok := hgetString(vals[0])
+	if !ok {
+		return DeadTask{}, false
+	}
+	payload, ok := hgetString(vals[1])
+	if !ok {
+		return DeadTask{}, false
+	}
+	attempts, ok := hgetInt(vals[2])
+	if !ok {
+		return DeadTask{}, false
+	}
+	maxAttempts, ok := hgetInt(vals[3])
+	if !ok {
+		return DeadTask{}, false
+	}
+	createdAt, ok := hgetInt(vals[4])
+	if !ok {
+		return DeadTask{}, false
+	}
+	failedAt, ok := hgetInt(vals[8])
+	if !ok {
+		return DeadTask{}, false
+	}
+	lastError, _ := hgetString(vals[7])
+	return DeadTask{
+		ID:          TaskID(id),
+		Pattern:     pattern,
+		Payload:     []byte(payload),
+		Attempts:    int(attempts),
+		MaxAttempts: int(maxAttempts),
+		LastError:   lastError,
+		CreatedAt:   msTime(createdAt),
+		FailedAt:    msTime(failedAt),
+	}, true
 }
 
 func hgetString(v any) (string, bool) {
@@ -113,7 +141,7 @@ func (q *Queue) ReplayDead(ctx context.Context, id TaskID, opts ...EnqueueOption
 		v := ec.maxAttempts
 		maxAttempts = &v
 	}
-	ok, err := q.scripts.replayDead(ctx, id, durationMs(ec.delay), maxAttempts)
+	ok, err := q.scripts.replayDead(ctx, id, delayMs(ec.delay), maxAttempts)
 	if err != nil {
 		return false, fmt.Errorf("zctask: 重放死信失败 id=%s: %w", id, err)
 	}

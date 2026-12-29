@@ -35,7 +35,7 @@ func (q *Queue) Enqueue(ctx context.Context, task Task, opts ...EnqueueOption) (
 	if ec.maxAttemptsSet {
 		maxAttempts = ec.maxAttempts
 	}
-	if err := q.scripts.enqueue(ctx, id, pattern, payload, durationMs(ec.delay), maxAttempts); err != nil {
+	if err := q.scripts.enqueue(ctx, id, pattern, payload, delayMs(ec.delay), maxAttempts); err != nil {
 		return "", fmt.Errorf("zctask: 入队失败 id=%s pattern=%s: %w", id, pattern, err)
 	}
 	return id, nil

@@ -105,4 +105,26 @@ func TestDurationMs(t *testing.T) {
 	if got := durationMs(5 * time.Minute); got != 300000 {
 		t.Fatalf("durationMs(5m)=%d", got)
 	}
+	// lease/backoff 按毫秒截断（与 6.3 leaseBudget 的截断口径一致）。
+	if got := durationMs(1500 * time.Microsecond); got != 1 {
+		t.Fatalf("durationMs 应截断，实际 %d", got)
+	}
+}
+
+// TestDelayMsRoundsUp 锁死 6.5「不早于 runAt」：正延迟向上取整，0 仍等价立即执行。
+func TestDelayMsRoundsUp(t *testing.T) {
+	cases := []struct {
+		in   time.Duration
+		want int64
+	}{
+		{0, 0},
+		{1500 * time.Millisecond, 1500},
+		{500 * time.Microsecond, 1}, // 亚毫秒延迟不得被截断成立即执行
+		{1 * time.Nanosecond, 1},
+	}
+	for _, tc := range cases {
+		if got := delayMs(tc.in); got != tc.want {
+			t.Fatalf("delayMs(%v)=%d，期望 %d", tc.in, got, tc.want)
+		}
+	}
 }

@@ -28,7 +28,7 @@ func TestWatchdogFirstSafeUntilUsesReserveTime(t *testing.T) {
 	fs.renewFn = func() (bool, error) { return true, nil }
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	wd := q.newWatchdog("id-1", "tok-1", cancel)
+	wd := q.newWatchdog(&reservedTask{id: "id-1", pattern: "p", attempt: 1, maxAttempts: 3}, "tok-1", cancel, fc.now())
 	if !wd.start.Equal(fc.now()) {
 		t.Fatal("首次 safeUntil 应以 reserve 发令时刻为起点")
 	}
@@ -44,12 +44,39 @@ func TestWatchdogFirstSafeUntilUsesReserveTime(t *testing.T) {
 	e.leases.wait()
 }
 
+func TestWatchdogLostAtSafeUntil(t *testing.T) {
+	q, fs, fc, cl := newTestQueueWithSeams(t, WithLease(MinLease))
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	wd := q.newWatchdog(&reservedTask{id: "id-safe", pattern: "p", attempt: 1, maxAttempts: 3}, "tok-safe", cancel, fc.now())
+	e := newExecutor(q)
+	e.leases.start(wd)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	// 一次跨过 safeUntil：即使定时器刚到，也必须先判失租约，不能继续续期。
+	fc.advance(leaseBudget(MinLease))
+	select {
+	case <-ctx.Done():
+		if !errors.Is(context.Cause(ctx), ErrLeaseLost) {
+			t.Fatalf("safeUntil 到点取消原因应为 ErrLeaseLost，实际 %v", context.Cause(ctx))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("safeUntil 到点应判失租约")
+	}
+	e.leases.wait()
+	if fs.count("renew") != 0 {
+		t.Fatal("safeUntil 到点后不应再发起续期")
+	}
+	if !cl.Contains("租约安全截止时间已到") {
+		t.Fatalf("失租约日志缺少原因\n%s", cl.String())
+	}
+}
+
 func TestWatchdogLostOnRenewZero(t *testing.T) {
 	q, fs, fc, cl := newTestQueueWithSeams(t, WithLease(MinLease))
 	fs.renewFn = func() (bool, error) { return false, nil }
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	wd := q.newWatchdog("id-1", "tok-1", cancel)
+	wd := q.newWatchdog(&reservedTask{id: "id-1", pattern: "p", attempt: 1, maxAttempts: 3}, "tok-1", cancel, fc.now())
 	e := newExecutor(q)
 	e.leases.start(wd)
 	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
@@ -77,7 +104,7 @@ func TestWatchdogEndedSilencesRenewZero(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	wd = q.newWatchdog("id-1", "tok-1", cancel)
+	wd = q.newWatchdog(&reservedTask{id: "id-1", pattern: "p", attempt: 1, maxAttempts: 3}, "tok-1", cancel, fc.now())
 	e := newExecutor(q)
 	e.leases.start(wd)
 	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
@@ -93,7 +120,7 @@ func TestWatchdogConsecutiveFailures(t *testing.T) {
 	fs.renewFn = func() (bool, error) { return false, errors.New("redis timeout") }
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	wd := q.newWatchdog("id-1", "tok-1", cancel)
+	wd := q.newWatchdog(&reservedTask{id: "id-1", pattern: "p", attempt: 1, maxAttempts: 3}, "tok-1", cancel, fc.now())
 	e := newExecutor(q)
 	e.leases.start(wd)
 	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
@@ -108,6 +135,34 @@ func TestWatchdogConsecutiveFailures(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("连续 renewMaxFailures 次错误应判失租约")
+	}
+	e.leases.wait()
+}
+
+// TestLeaseSetReleasesFinishedWatchdogs 锁死：任务结束即把看门狗移出在途集合，
+// 避免长跑消费者进程内 leaseSet 无界增长，也让停机 cancelAll 只作用于真正的在途任务。
+func TestLeaseSetReleasesFinishedWatchdogs(t *testing.T) {
+	q, _, _, _ := newTestQueueWithSeams(t, WithLease(MinLease))
+	if err := q.Handle(&stubHandler{pattern: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	e := newExecutor(q)
+	for i := 0; i < 3; i++ {
+		if !e.tryAcquireSlot() {
+			t.Fatal("应取得槽位")
+		}
+		e.start(&reservedTask{id: TaskID("id"), pattern: "p", payload: []byte("{}"),
+			attempt: 1, maxAttempts: 3, createdAt: 1, runAt: 1}, "tok", time.Now())
+	}
+	<-e.handlersDone()
+	q.life.markStoppedForConfirm()
+	q.life.waitConfirm()
+
+	e.leases.mu.Lock()
+	n := len(e.leases.m)
+	e.leases.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("任务结束后看门狗应移出在途集合，实际残留 %d", n)
 	}
 	e.leases.wait()
 }

@@ -73,18 +73,6 @@ type TaskInfo struct {
 	RunAt       time.Time // 最近一次计划执行时刻
 }
 
-// DeadTask 是死信队列中的任务记录。
-type DeadTask struct {
-	ID          TaskID
-	Pattern     string
-	Payload     []byte // task.Encode 得到的原始字节，格式由任务自行解释
-	Attempts    int
-	MaxAttempts int
-	LastError   string
-	CreatedAt   time.Time
-	FailedAt    time.Time
-}
-
 // TaskHandler 是消费者侧任务契约：路由名 + 反序列化 + 处理逻辑。
 // 框架消费时先用注册原型调用 Decode 得到新任务实例，再在新实例上调用 Handle（receiver 即本次业务数据）。
 type TaskHandler interface {

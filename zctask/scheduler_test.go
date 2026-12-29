@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -69,6 +70,48 @@ func TestSchedulerRedisFailureKeepsRunning(t *testing.T) {
 	}
 	if fs.count("reserve") == 0 {
 		t.Fatal("Redis 故障不应使轮询循环退出")
+	}
+}
+
+type flakyPromoteScripts struct {
+	scriptRunner
+	failures atomic.Int32
+}
+
+func (s *flakyPromoteScripts) promote(ctx context.Context) (int, error) {
+	if s.failures.Add(-1) >= 0 {
+		return 0, errors.New("injected promote failure")
+	}
+	return s.scriptRunner.promote(ctx)
+}
+
+// TestSchedulerRedisFailureRecoveryIntegration 验证真实 Redis 链路故障持续时日志收敛，恢复后只输出一条 Info。
+func TestSchedulerRedisFailureRecoveryIntegration(t *testing.T) {
+	client := newTestRedis(t)
+	q := newTestQueue(t, client, WithPollInterval(5*time.Millisecond))
+	flaky := &flakyPromoteScripts{scriptRunner: q.scripts}
+	flaky.failures.Store(3)
+	q.scripts = flaky
+	cl := &captureLogger{}
+	q.logger = slog.New(cl.Handler())
+	if err := q.Handle(&stubHandler{pattern: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- q.Run(ctx) }()
+	waitUntil(t, func() bool { return cl.Count(slog.LevelInfo) == 1 })
+	if cl.Count(slog.LevelError) != 1 {
+		t.Fatalf("持续故障应只记录一次 ERROR\n%s", cl.String())
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run 未退出")
 	}
 }
 

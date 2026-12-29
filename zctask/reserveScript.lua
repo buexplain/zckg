@@ -24,7 +24,7 @@ for _ = 1, batch do
         return {}
     end
     local p = id .. ":"
-    if not redis.call("HEXISTS", KEYS[5], p .. "type") then
+    if redis.call("HEXISTS", KEYS[5], p .. "type") == 0 then
         -- 异常孤儿 ID：清索引与该 ID 可能残留的全部字段，继续取下一条。
         redis.call("ZREM", KEYS[2], id)
         redis.call("ZREM", KEYS[3], id)
