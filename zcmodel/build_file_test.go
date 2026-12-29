@@ -3,6 +3,7 @@ package zcmodel
 import (
 	"bytes"
 	"errors"
+	"go/scanner"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,6 +25,11 @@ func TestWriteGeneratedFile_SyntaxError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "生成代码存在语法错误") {
 		t.Errorf("错误信息应为语法自校验报错，实际: %v", err)
+	}
+	// 错误链须保留 go/parser 的 scanner.ErrorList，调用方可 errors.As 定位行列
+	var list scanner.ErrorList
+	if !errors.As(err, &list) {
+		t.Errorf("错误链未保留底层 scanner.ErrorList: %v", err)
 	}
 	if _, statErr := os.Stat(filePath); !os.IsNotExist(statErr) {
 		t.Errorf("语法非法产物不应落盘: %v", statErr)
@@ -137,6 +143,10 @@ func TestWriteFileAtomic_CreateTempFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "创建临时文件失败") {
 		t.Fatalf("期望创建临时文件失败错误，实际: %v", err)
 	}
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		t.Errorf("错误链未保留底层 *os.PathError: %v", err)
+	}
 	// 不存在的父目录不应被隐式创建（writeFileAtomic 不负责建目录）
 	if _, statErr := os.Stat(missingDir); !os.IsNotExist(statErr) {
 		t.Fatalf("父目录 no_such_dir 不应被隐式创建，os.Stat 返回: %v", statErr)
@@ -154,6 +164,10 @@ func TestWriteFileAtomic_RenameFails(t *testing.T) {
 	err := writeFileAtomic(target, []byte("package x"))
 	if err == nil || !strings.Contains(err.Error(), "替换目标文件失败") {
 		t.Fatalf("期望替换目标文件失败错误，实际: %v", err)
+	}
+	var linkErr *os.LinkError
+	if !errors.As(err, &linkErr) {
+		t.Errorf("错误链未保留底层 *os.LinkError: %v", err)
 	}
 
 	// rename 失败后 defer 应清理临时文件：父目录内只应剩下目标条目
@@ -222,6 +236,9 @@ func TestWriteFileAtomic_WriteChmodCloseFailures(t *testing.T) {
 			err := writeFileAtomicWithOps(target, []byte("package model\n\nconst Changed = 2\n"), ops)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), injected.Error()) {
 				t.Fatalf("期望 %s 且携带注入错误，实际: %v", tc.wantErr, err)
+			}
+			if !errors.Is(err, injected) {
+				t.Errorf("错误链未保留注入的底层错误 %v：%v", injected, err)
 			}
 			content, readErr := os.ReadFile(target)
 			if readErr != nil {

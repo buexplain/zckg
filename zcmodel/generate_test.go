@@ -2,11 +2,13 @@ package zcmodel
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/printer"
+	"go/scanner"
 	"go/token"
 	"os"
 	"path/filepath"
@@ -1064,6 +1066,10 @@ func TestGenerate_MkdirFail(t *testing.T) {
 	if !strings.Contains(err.Error(), "创建输出目录失败") {
 		t.Errorf("错误信息应为创建目录失败，实际: %v", err)
 	}
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		t.Errorf("错误链未保留底层 *os.PathError: %v", err)
+	}
 }
 
 // TestGenerate_ExistingFileSyntaxError 验证存量文件语法错误时报错且不覆盖原文件（用户代码保护红线）。
@@ -1091,6 +1097,11 @@ func TestGenerate_ExistingFileSyntaxError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "生成结构体失败") {
 		t.Errorf("错误信息应包含生成结构体失败，实际: %v", err)
+	}
+	// 两层包装（生成结构体失败 → 解析文件失败）均须保留底层 scanner.ErrorList
+	var list scanner.ErrorList
+	if !errors.As(err, &list) {
+		t.Errorf("错误链未保留底层 scanner.ErrorList: %v", err)
 	}
 	// 原文件内容不得被修改
 	content, readErr := os.ReadFile(filePath)

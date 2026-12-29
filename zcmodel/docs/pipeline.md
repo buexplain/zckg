@@ -68,7 +68,7 @@
 
 - 文件不存在或内容为空白：`buildFileContent` 生成 `package` + import + 生成代码，直接走落盘；
 - 存量文件：解析 + 骨架保持式合并（见 [skeleton-merge.md](skeleton-merge.md)）；
-- 所有写文件错误统一包裹为 `生成结构体失败: ...`。
+- 所有写文件错误统一以 `%w` 包裹为 `生成结构体失败: ...`，错误文本不变且保留底层错误链（`errors.As` 可穿透到 `*os.PathError` / `*os.LinkError` / `scanner.ErrorList`）。
 
 ### 落盘安全三重防线
 

@@ -11,7 +11,8 @@ func Generate(input Input) error
 唯一生成入口。根据 `Input` 生成 Entity/DO 结构体及互转方法，写入 `{OutputDir}/{文件名}.go`（文件名取 `Input.FileName`，为空时取 `TableName`）。
 
 - 成功返回 `nil`，产物保证通过 `go/format`，且以原子方式落盘。
-- 失败返回普通 `error`（`fmt.Errorf`/`errors.New` 构造，**没有**导出的哨兵错误，不适用 `errors.Is` 分类）；校验类错误文本稳定（见下方错误表）；写文件类错误在固定前缀 `生成结构体失败:` 后附带底层错误原文，随 OS/环境变化，请勿按完整文本匹配。
+- 失败返回普通 `error`（`fmt.Errorf`/`errors.New` 构造，**没有**导出的哨兵错误，不能用 `zcmodel` 自身哨兵做 `errors.Is` 分类）；校验类错误文本稳定（见下方错误表）；写文件类错误在固定前缀 `生成结构体失败:` 后附带底层错误原文，随 OS/环境变化，请勿按完整文本匹配。
+- 所有包裹底层 `error` 的包装均使用 `%w` 保留错误链：调用方可通过 `errors.Is` / `errors.As` 穿透到 OS 底层错误（如 `*os.PathError`、`*os.LinkError`）或解析器错误（`scanner.ErrorList`）；错误文本与 `%v` 包装时完全一致，不构成文本契约变更。
 - 校验/组装阶段失败不创建输出目录、不写文件；写文件阶段失败不覆盖原文件（详见 [生成流水线](pipeline.md) 与 [骨架保持式合并](skeleton-merge.md)）。
 
 ### 错误表

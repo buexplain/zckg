@@ -163,7 +163,7 @@ func Generate(input Input) error {
 		return errors.New("输出目录为空")
 	}
 	if err := os.MkdirAll(input.OutputDir, 0755); err != nil {
-		return fmt.Errorf("创建输出目录失败: %v", err)
+		return fmt.Errorf("创建输出目录失败: %w", err)
 	}
 
 	filePath := filepath.Join(input.OutputDir, fileName+".go")
@@ -183,7 +183,7 @@ func Generate(input Input) error {
 	}
 
 	if err := writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode, neededImports); err != nil {
-		return fmt.Errorf("生成结构体失败: %v", err)
+		return fmt.Errorf("生成结构体失败: %w", err)
 	}
 	return nil
 }

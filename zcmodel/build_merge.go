@@ -144,11 +144,11 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 	// 某段为空表示生成代码不含该声明（如调用方只传结构体）；此时该生成声明不写入，原文件中的旧槽位一并移除。
 	entStructText, toDOMethodText, err := splitGeneratedCode(entityCode, entityName, "ToDO")
 	if err != nil {
-		return fmt.Errorf("生成代码存在语法错误: %v", err)
+		return fmt.Errorf("生成代码存在语法错误: %w", err)
 	}
 	doStructText, _, err := splitGeneratedCode(doCode, doName, "")
 	if err != nil {
-		return fmt.Errorf("生成代码存在语法错误: %v", err)
+		return fmt.Errorf("生成代码存在语法错误: %w", err)
 	}
 	genText := map[genKind]string{
 		genEntType: entStructText,
@@ -165,7 +165,7 @@ func writeOrReplaceStruct(filePath, entityName, entityCode, doName, doCode strin
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filePath, origContent, parser.ParseComments)
 	if err != nil {
-		return fmt.Errorf("解析文件失败: %v", err)
+		return fmt.Errorf("解析文件失败: %w", err)
 	}
 	tf := fset.File(file.Pos())
 	off := func(p token.Pos) int { return tf.Offset(p) }

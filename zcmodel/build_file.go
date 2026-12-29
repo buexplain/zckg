@@ -59,7 +59,7 @@ func writeFileAtomicWithOps(filePath string, content []byte, ops atomicFileOps) 
 	}
 	tmp, err := ops.createTemp(dir, filepath.Base(filePath)+".tmp*")
 	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %v", err)
+		return fmt.Errorf("创建临时文件失败: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -67,17 +67,17 @@ func writeFileAtomicWithOps(filePath string, content []byte, ops atomicFileOps) 
 		_ = os.Remove(tmpName)
 	}()
 	if _, err := ops.write(tmp, content); err != nil {
-		return fmt.Errorf("写入临时文件失败: %v", err)
+		return fmt.Errorf("写入临时文件失败: %w", err)
 	}
 	if err := ops.chmod(tmp, mode); err != nil {
-		return fmt.Errorf("设置文件权限失败: %v", err)
+		return fmt.Errorf("设置文件权限失败: %w", err)
 	}
 	if err := ops.close(tmp); err != nil {
-		return fmt.Errorf("关闭临时文件失败: %v", err)
+		return fmt.Errorf("关闭临时文件失败: %w", err)
 	}
 	// Go 在 Windows 上使用 MOVEFILE_REPLACE_EXISTING，rename 可直接覆盖已存在的目标文件
 	if err := ops.rename(tmpName, filePath); err != nil {
-		return fmt.Errorf("替换目标文件失败: %v", err)
+		return fmt.Errorf("替换目标文件失败: %w", err)
 	}
 	return nil
 }
@@ -88,7 +88,7 @@ func writeFileAtomicWithOps(filePath string, content []byte, ops atomicFileOps) 
 func writeGeneratedFile(filePath string, content []byte) error {
 	formatted, err := format.Source(content)
 	if err != nil {
-		return fmt.Errorf("生成代码存在语法错误: %v", err)
+		return fmt.Errorf("生成代码存在语法错误: %w", err)
 	}
 	return writeFileAtomic(filePath, formatted)
 }

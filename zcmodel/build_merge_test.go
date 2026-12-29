@@ -2,10 +2,12 @@ package zcmodel
 
 import (
 	"bytes"
+	"errors"
 	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/printer"
+	"go/scanner"
 	"go/token"
 	"os"
 	"path/filepath"
@@ -1857,6 +1859,10 @@ func TestWriteOrReplaceStruct_InvalidGeneratedCode(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "生成代码存在语法错误") {
 				t.Fatalf("非法生成代码应报语法错误，实际 err=%v", err)
 			}
+			var list scanner.ErrorList
+			if !errors.As(err, &list) {
+				t.Errorf("错误链未保留底层 scanner.ErrorList: %v", err)
+			}
 			got, readErr := os.ReadFile(filePath)
 			if readErr != nil {
 				t.Fatalf("读取文件失败: %v", readErr)
@@ -1902,6 +1908,10 @@ func TestWriteOrReplaceStruct_GeneratedCodeImportAfterDecl(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "imports must appear before other declarations") {
 		t.Fatalf("错误应指出 import 声明顺序非法，实际 err=%v", err)
+	}
+	var list scanner.ErrorList
+	if !errors.As(err, &list) {
+		t.Errorf("错误链未保留底层 scanner.ErrorList: %v", err)
 	}
 
 	got, readErr := os.ReadFile(filePath)

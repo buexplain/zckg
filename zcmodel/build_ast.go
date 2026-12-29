@@ -207,7 +207,7 @@ func collectRegenerationRefs(file *ast.File, entityName, entityCode, doName, doC
 	}
 	genFile, err := parser.ParseFile(token.NewFileSet(), "", "package p\n\n"+entityCode+"\n\n"+doCode+"\n", 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("生成代码存在语法错误: %v", err)
+		return nil, nil, fmt.Errorf("生成代码存在语法错误: %w", err)
 	}
 	collectSelectorRefs(genFile, usedRefs)
 	return oldGenRefs, usedRefs, nil
