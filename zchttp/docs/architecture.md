@@ -162,7 +162,7 @@ responseWriter
 ## 五、并发与内存模型
 
 - **注册必须早于服务**：`Router.trees`/`routes` 不是并发安全的；运行期注册属于数据竞争。
-- **注册产物不可变**：`structMeta`、`routeEntry`、`defaultReq` 构建后只读；`structMetaCache` 用 `sync.Map` 缓存嵌套类型元信息。
+- **注册产物不可变**：`structMeta`、`routeEntry`、`defaultReq` 构建后只读；`structMetaCache` 用 `internal/boundedcache` 有界缓存嵌套类型元信息（上限 4096，达上限整表淘汰，只影响命中率、不影响正确性）。
 - **模板隔离**：请求时浅拷贝 `defaultReq`；若模板含非 nil 指针/切片/map 或数组元素内含引用，先 `deepCopyDefaults` 断开共享。
 - **对象池**：`responseWriter`、`chainRunner`、`json.Encoder`、默认值/校验的 visited map 都复用；归还前清空引用，避免池持有请求对象。
 - **错误路径低分配**：`isNilError` 先判 `err == nil`，非 nil 才反射；JSON 先编码到池化缓冲，成功后再写响应。

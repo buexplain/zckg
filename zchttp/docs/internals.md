@@ -46,7 +46,7 @@ structMeta
 
 - 注册期 `applyDefaults` 可达的值类型 struct、固定数组元素、切片/map 元素（含指针元素指向的 struct）会在注册阶段构建；
 - 直接 `*Struct` 字段（模板 nil）等延迟到请求期递归校验/默认值填充，或 OpenAPI 生成首次使用；
-- 构建结果进 `sync.Map`，之后跨请求共享。
+- 构建结果进有界缓存 `structMetaCache`（上限 4096，达上限整表淘汰），之后跨请求共享。
 
 ### 5. `fieldByIndex` 与模板
 

@@ -7,8 +7,9 @@ import (
 	"log/slog"
 	"reflect"
 	"strconv"
-	"sync"
 	"time"
+
+	"github.com/buexplain/zckg/internal/boundedcache"
 )
 
 // OpenAPIMeta 可嵌入到 handler 的 Req 结构体中，用于声明 OpenAPI 操作级元信息。
@@ -126,27 +127,23 @@ func derefValue(v reflect.Value) (reflect.Value, bool) {
 	return v, deref
 }
 
-// structMetaCache 全局缓存已构建的 structMeta（reflect.Type -> structMeta）。
+// maxStructMetaCacheEntries 是 structMetaCache 的条目上限；
+// 达上限时整表淘汰，保证内存有界（取值理由：请求期遇到的嵌套类型数量远小于此值）。
+const maxStructMetaCacheEntries = 4096
+
+// structMetaCache 有界缓存已构建的 structMeta（reflect.Type -> structMeta）。
 // 请求阶段的嵌套遍历（nonzero 校验 / 请求阶段默认值填充）会遇到注册期未预计算的
 // 嵌套类型，若每次请求都重新执行 buildStructMeta 会产生大量重复反射与标签解析；
 // structMeta 构建后只读、不可变，可安全跨 goroutine 共享。
-var structMetaCache sync.Map
+var structMetaCache = boundedcache.New[reflect.Type, structMeta](maxStructMetaCacheEntries)
 
 // cachedStructMeta 返回类型 t 的 structMeta，优先命中缓存，未命中时构建并写入缓存。
 // 请求阶段的嵌套类型元信息获取必须走本函数，避免每请求重复构建。
-// 写入用 LoadOrStore：并发首次构建同一类型时所有 goroutine 返回同一份缓存实例
+// 并发首次构建同一类型时所有调用方返回同一份缓存实例
 // （structMeta 为值类型、构建后只读，可安全共享；构建结果确定性相同，
 // 竞态窗口内的重复构建仅浪费少量反射开销，无正确性问题）。
 func cachedStructMeta(t reflect.Type) structMeta {
-	if v, ok := structMetaCache.Load(t); ok {
-		return v.(structMeta)
-	}
-	m := buildStructMeta(t)
-	if actual, loaded := structMetaCache.LoadOrStore(t, m); loaded {
-		// 并发 goroutine 已抢先写入，统一返回缓存中的实例
-		m = actual.(structMeta)
-	}
-	return m
+	return structMetaCache.GetOrBuild(t, func() structMeta { return buildStructMeta(t) })
 }
 
 var (
