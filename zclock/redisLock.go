@@ -1,16 +1,20 @@
-// Package zclock 提供基于 Redis 的租约锁：取锁时写入一个本周期唯一的 token，
+// Package zclock 提供租约锁：取锁时写入一个本周期唯一的 token，
 // 持锁期间由后台看门狗按 TTL/3 续期，调用方通过 Context 派生的 ctx 感知“失去锁”。
+// 提供两种实现，共同满足 Locker 接口：
+//   - RedisLock：基于 Redis 的跨进程锁，Lua 脚本在 Redis 端先校验 token 再续期或删除；
+//   - LocalLock：单机单进程锁，在包内按 key 分片的注册表中先校验 token 再续期或删除。
 //
-// 锁值是 token 而不是固定值：续期与删除都在 Redis 端先校验 token 再动手，
+// 锁值是 token 而不是固定值：续期与删除都在持有租约的存储端先校验 token 再动手，
 // 所以租约过期后被他人拿走的锁，不会被旧持有者误续或误删。
 //
-// 持锁期间一旦无法再确认独占（看门狗续期或重复取锁刷新现有租约），就关闭本周期的 lost
-// 通道，任务 ctx 以 ErrLockLost 取消，任务必须尽快停止写入。判定依据有五种：
-//   - 续期发现锁已不属于本实例（键不存在、已过期或已被他人持有）；
-//   - 重复取锁刷新现有租约时发现锁已不属于本实例；
-//   - 连续 renewMaxFailures 次续期失败（单次抖动不中止任务）；
-//   - 已到租约安全截止时间，即再续期成功也来不及在过期前停下任务；
-//   - 持锁超过最长时限（忘记 Release 的兜底，之后锁按 TTL 自然过期）。
+// 持锁期间一旦无法再确认独占，就关闭本周期的 lost 通道，任务 ctx 以 ErrLockLost 取消，
+// 任务必须尽快停止写入。两种实现的失锁判定不同：
+//   - RedisLock 有五种：续期发现锁已不属于本实例（键不存在、已过期或已被他人持有）；
+//     重复取锁刷新现有租约时发现锁已不属于本实例；连续 renewMaxFailures 次续期失败
+//     （单次抖动不中止任务）；已到租约安全截止时间，即再续期成功也来不及在过期前停下任务；
+//     持锁超过最长时限（忘记 Release 的兜底，之后锁按 TTL 自然过期）。
+//   - LocalLock 有三种：持锁超过最长时限；看门狗续期发现注册表中的租约已过期或已被他人持有；
+//     重复取锁刷新现有租约时发现租约已过期或已被他人持有。
 //
 // 正常释放不会取消任务 ctx：Release 只停止续期并按 token 删除。
 //
@@ -25,6 +29,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,7 +53,8 @@ var renewLuaScript string
 //go:embed delScript.lua
 var delLuaScript string
 
-// 时间预算与阈值。取锁、续期、释放的每一段等待都有上限：客户端不按 ctx 截止返回时
+// RedisLock 的时间预算与阈值（MinTTL 同时供 LocalLock 构造校验使用）。
+// RedisLock 取锁、续期、释放的每一段等待都有上限：客户端不按 ctx 截止返回时
 // 由库自己掐表（见 eval），所以预算必须显式给出，不能寄希望于客户端配置。
 const (
 	// renewTimeout 是单次 Redis 命令的默认预算。
@@ -118,7 +124,9 @@ type RedisLock struct {
 // 客户端为 nil、key 为空或 ttl < MinTTL 时 panic：这三项一旦有误，后续所有时序保证
 // 都不成立，静默兜底只会把问题推迟成更难查的双跑。
 func NewRedisLock(redis redis.UniversalClient, key string, ttl time.Duration) *RedisLock {
-	if redis == nil {
+	// interface == nil 拦不住 typed nil（如 var c *redis.Client; NewRedisLock(c, ...)），
+	// 后者会一路漏到 Eval 才 panic，把参数错误推迟成运行期故障
+	if redis == nil || (reflect.ValueOf(redis).Kind() == reflect.Pointer && reflect.ValueOf(redis).IsNil()) {
 		panic("zclock.NewRedisLock: redis client must not be nil")
 	}
 	if key == "" {

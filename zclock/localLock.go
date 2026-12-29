@@ -142,8 +142,9 @@ func (s *localLockStore) pttl(key string) time.Duration {
 //   - lost / markLost：本周期失去独占时关闭的通道，以及只关闭一次的关闭函数；
 //   - releasedByCaller：释放已开始时置位，使此后的“失锁”不再关闭 lost。
 //
-// 与 RedisLock 不同，续期、删除与查询都在进程内完成，不需要网络预算；失锁判定仅保留
-// 最长持锁时间（忘记 Release 的兜底）与续期发现租约已过期/已被他人持有。
+// 与 RedisLock 不同，续期、删除与查询都在进程内完成，不需要网络预算；失锁判定有三种：
+// 持锁超过最长时限（忘记 Release 的兜底）、看门狗续期发现租约已过期/已被他人持有、
+// 重复取锁刷新现有租约时发现租约已过期/已被他人持有。
 // 竞争同一 key 的阻塞取锁通过条目通知通道唤醒（释放或自然过期时立即重试），不按随机间隔轮询。
 type LocalLock struct {
 	key     string

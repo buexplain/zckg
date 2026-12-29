@@ -166,7 +166,7 @@ ZCLOCK_ENGINE_FUZZ=1 go test ./zclock -run '^$' -fuzz '^FuzzLockScriptsAgainstMo
 
 ## 8. 覆盖率与变异自检
 
-- 语句覆盖率：`zclock` 100.0%（2026-12-16 实测，Redis 可达时）。新增或修改 `redisLock.go` / `localLock.go` 后必须重跑 coverprofile，
+- 语句覆盖率：`zclock` 100.0%（2026-12-29 实测，Redis 可达时）。新增或修改 `redisLock.go` / `localLock.go` 后必须重跑 coverprofile，
   确认没有 `count=0` 的可执行块。
 - 变异自检（`go test -overlay` 注入单点变异，确认对应用例真的失败）已覆盖：
   刷新成功后仍接受已失锁周期、`markLost` 忽略 `releasedByCaller`、`renewTimeoutFor` 固定 5s、`leaseBudget` 去掉毫秒截断、
@@ -183,8 +183,8 @@ ZCLOCK_ENGINE_FUZZ=1 go test ./zclock -run '^$' -fuzz '^FuzzLockScriptsAgainstMo
 | 公开 API、常量、panic 条件 | `redisLock.go` / `localLock.go` / `locker.go` 注释、`docs/usage.md`、`redisLock_test.go` / `localLock_test.go`（`TestNewRedisLockPanics` / `TestNewRedisLockAcceptsMinTTL` / `TestLocalLockNewValidation` 等）、仓库 `README.md` |
 | 预算常量或派生公式 | `redisLock.go` 注释、`docs/usage.md` 预算表、`docs/maintainers.md` 第 3 节、`redisLock_test.go` 预算用例、`redisLock_fuzz_test.go` 不变量 |
 | Lua 脚本 | 脚本注释、`docs/maintainers.md` 第 5 节、对应脚本用例与 `FuzzLockScriptsAgainstModel` |
-| 失锁判定或日志 | `redisLock.go` 包注释与 `localLock.go` 看门狗注释、`docs/usage.md` 4.3 与第 7 节、`requireWatchdogLossLogOnly` 与相关用例，`LocalLock` 保持「先关闭 `watchdogDone` 再写失锁日志」的退出顺序 |
-| 测试门控或命名 | `docs/maintainers.md` 第 6 节、仓库 `agents.md` 测试约定、仓库 `README.md` 测试章节 |
+| 失锁判定或日志 | `redisLock.go` 包注释、`localLock.go` 类型与看门狗注释、`locker.go` 接口注释、`docs/usage.md` 第 3/4.3/7 节、`requireWatchdogLossLogOnly` 与相关用例，`LocalLock` 保持「先关闭 `watchdogDone` 再写失锁日志」的退出顺序 |
+| 测试门控或命名 | `docs/maintainers.md` 第 6 节、仓库 `AGENTS.md` 测试约定、仓库 `README.md` 测试章节 |
 | 覆盖率变化 | 仓库 `README.md` 覆盖率表与实测日期 |
 
 ## 10. 关键不变量（改动前务必确认）

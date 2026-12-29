@@ -194,6 +194,10 @@ func TestNewRedisLockPanics(t *testing.T) {
 		fn   func()
 	}{
 		{"nil redis", "redis client must not be nil", func() { NewRedisLock(nil, "k", time.Second) }},
+		{"typed nil redis", "redis client must not be nil", func() {
+			var typedNil *redis.Client
+			NewRedisLock(typedNil, "k", time.Second)
+		}},
 		{"empty key", "key must not be empty", func() { NewRedisLock(client, "", time.Second) }},
 		{"zero ttl", "is less than MinTTL", func() { NewRedisLock(client, "k", 0) }},
 		{"negative ttl", "is less than MinTTL", func() { NewRedisLock(client, "k", -time.Second) }},

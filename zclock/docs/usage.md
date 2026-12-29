@@ -76,7 +76,10 @@ func runJob(ctx context.Context) error {
 ### `type Locker interface`
 
 锁的完整公开契约，由 `*RedisLock`（跨进程）与 `*LocalLock`（单机单进程）实现（编译期断言保证）。
-除 `LocalLock` 无 Redis 故障、`PTTL` 不产生“key 无过期时间”错误外，方法签名与语义同下列方法完全一致：
+两者的核心方法语义一致；实现差异如下：`LocalLock` 不产生 Redis 故障、`PTTL` 不产生“key 无过期时间”
+错误且为纳秒精度（`RedisLock` 为毫秒精度）、`Release` 等待看门狗退出无超时上限、阻塞取锁在租约释放
+或自然过期时由通知唤醒而非 130~169ms 随机间隔轮询、失锁判定为三种而非五种。除这些差异外，
+方法签名与语义同下列方法一致：
 
 ```text
 Acquire(ctx context.Context, blocking time.Duration) bool
@@ -96,7 +99,7 @@ Release(ctx context.Context) bool
 
 | 条件 | panic 原因 |
 |---|---|
-| `redis == nil` | `zclock.NewRedisLock: redis client must not be nil` |
+| `redis == nil`（含 typed nil，如 `var c *redis.Client`） | `zclock.NewRedisLock: redis client must not be nil` |
 | `key == ""` | `zclock.NewRedisLock: key must not be empty` |
 | `ttl < MinTTL` | `zclock.NewRedisLock: ttl %v is less than MinTTL %v` |
 
@@ -163,7 +166,9 @@ Release(ctx context.Context) bool
 | `ReleaseTimeout` | `11s` | 覆盖「等看门狗退出（≤6s）+ 发送删除命令（≤5s）」两段预算，用作 `Release` 的 ctx 预算 |
 | `ErrLockLost` | `errors.New("zclock: 已失去锁")` | 任务 ctx 的失锁取消原因，用 `errors.Is(context.Cause(ctx), zclock.ErrLockLost)` 判断 |
 
-`LocalLock` 的失锁判定只有两种：持锁超过最长时限，以及续期时发现注册表中的租约已过期或已被他人持有。
+`LocalLock` 的失锁判定有三种：持锁超过最长时限；看门狗续期时发现注册表中的租约已过期或已被他人持有；
+重复取锁刷新现有租约时发现租约已过期或已被他人持有（对应 `RedisLock` 五种判定中的前两种与第五种，
+不含网络抖动带来的连续续期失败与租约安全截止时间）。
 
 ## 4. 语义
 
@@ -211,6 +216,9 @@ Release(ctx context.Context) bool
 
 所有 Redis 写操作都不依赖客户端是否遵守 ctx：`eval` 自己掐表，迟到的回包不会被采信；
 已发出但未确认的取锁写入会尽力按 token 清理，清理失败会记 WARN 并等待 TTL 过期。
+但「调用方有界返回」不等于「底层调用立刻结束」：若客户端不遵守 ctx（如 `ContextTimeoutEnabled=false`
+且未设置 `ReadTimeout`）且永不回包，发命令的 goroutine 会滞留到客户端返回为止。生产环境建议同时
+开启 `ContextTimeoutEnabled: true` 并设置合理的 `ReadTimeout`。
 
 ## 5. 正确用法与反模式
 
@@ -218,10 +226,11 @@ Release(ctx context.Context) bool
 |---|---|---|
 | 任务监听 `Context` 返回的 ctx，失锁后尽快停止写入 | 忽略任务 ctx 继续写 | 双跑：锁可能已被他人持有 |
 | `Release` 用独立 ctx（`context.WithTimeout(context.Background(), zclock.ReleaseTimeout)`） | 用可能已取消的父 ctx 释放 | 不发出删除命令，返回 `false` 且保留 token |
-| `Release` 返回 `false` 时换新 ctx 重试 | 释放失败后丢弃 | 锁残留到 TTL 过期 |
+| `Release` 返回 `false` 时换新 ctx 重试 `Release` | 释放失败后丢弃 | 锁残留到 TTL 过期 |
+| `Release` 返回 `false` 后继续重试 `Release`，不要直接再次 `Acquire` | 释放失败后直接换 token 重新取锁 | 旧 token 仍留在 Redis 中且看门狗已停，新 token 的 `SET NX` 会被挡住直到旧锁 TTL 过期，期间也不会再收到 `ErrLockLost` |
 | 需要区分竞争失败与 Redis 故障时用 `AcquireWithError` | 只用 `Acquire` 并把 `false` 当作「别人在跑」 | Redis 故障被当成正常竞争，缺少告警 |
 | 业务副作用自带幂等键 | 依赖锁实现 exactly-once | 持锁进程崩溃后接管者会再次执行副作用 |
-| 同一实例的取锁与释放串行调用 | 对同一实例并发取锁/释放 | 文档不允许；并发取锁会被实例互斥锁串行为「一个周期 + 一次刷新」 |
+| 同一实例的取锁与释放串行调用 | 对同一实例并发取锁/释放 | 文档不允许；并发取锁会被实例互斥锁串行为「一个周期 + 一次刷新」，多个调用方均得到 `true` 且共享同一周期，任一 `Release` 会一并释放 |
 | 竞争同一 key 的各方各自 `NewRedisLock` | 多个 goroutine 共享同一个 `*RedisLock` 各自取锁 | 只有一个周期，其余调用只刷新当前租约 |
 | 生产 TTL 取秒级 | TTL 贴近 `MinTTL`（300ms） | 调度抖动下更容易触及安全截止时间 |
 | 多租户使用不同 key | 所有租户共用一个 key | 租户之间互相阻塞 |
@@ -232,6 +241,9 @@ Release(ctx context.Context) bool
 - 客户端可被多个 `RedisLock` 实例共享（并发安全）。
 - 锁依赖 Redis 的 `SET NX PX`、`PEXPIRE` 与 Lua `EVAL`；Redis 重启或键被淘汰后，旧持有者会失锁，新实例可接管。
 - 不要对锁 key 使用会被业务代码主动删除/覆盖的命名空间；删除 key 等价于让持有者失锁。
+- 不要绕过 `zclock` 手动创建或改写锁 key：写入无过期时间的键会破坏租约约定（`PTTL` 会报错，
+  重复取锁刷新分支的 `PEXPIRE` 失败仍返回 `OK`，使锁永不过期），写入与持有者相同的 token
+  或覆盖他人 token 同样会破坏互斥。
 
 ## 7. 日志与可观测性
 
