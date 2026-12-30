@@ -16,7 +16,7 @@
 | `zcmodel` | 输入表结构生成 Entity/DO 结构体与 `ToDO` 转换方法，支持 AST 增量再生成 |
 | `zcquit` | 全局可取消上下文 + 信号监听 + 分级清理 handler |
 | `zclock` | 租约锁：`RedisLock` 与 `LocalLock` 双实现、看门狗续期、失锁取消任务 ctx；契约见 `zclock/docs/README.md` |
-| `zccorn` | 基于 `robfig/cron` 的多实例周期幂等调度：任务级单飞锁（`zclock`）+ 周期幂等标记；契约见 `zccorn/docs/README.md` |
+| `zccron` | 基于 `robfig/cron` 的多实例周期幂等调度：任务级单飞锁（`zclock`）+ 周期幂等标记；契约见 `zccron/docs/README.md` |
 | `zctask` | Redis 异步任务队列：Lua 原子状态迁移，延迟/重试/死信/租约/优雅停机；契约见 `zctask/docs/README.md` |
 
 Go Modules（新增依赖后 `go mod tidy`），Apache-2.0。
@@ -34,8 +34,8 @@ go vet ./... && gofmt -l .  # 输出应为空（假告警判读见「编码约�
 ### 集成测试环境
 
 - **门控原则**：外部数据库/Redis 不可达时 `t.Skip`，连通后的错误一律视为真实失败；SQLite 用纯 Go 驱动 `modernc.org/sqlite`，无需外部环境。
-- **环境变量**：`ZCDB_TEST_MYSQL_DSN` / `ZCDB_TEST_PG_DSN` / `ZCDB_REQUIRE_DB=1` / `ZCDB_ENGINE_FUZZ`、`REDIS_LOCK_TEST_ADDR` / `REDIS_LOCK_RESTART_IMAGE`、`ZCCORN_TEST_REDIS_ADDR`、`ZCTASK_TEST_REDIS_ADDR` / `ZCTASK_TEST_REDIS_CLUSTER_ADDR` / `ZCTASK_ENGINE_FUZZ`、`ZCLOCK_ENGINE_FUZZ`。完整门控、Skip/Fatal 差异、子进程与故障代理约定见各模块 `docs/` 与根 `README.md` 测试章节。
-- **例外**：`zccorn/integration` 要求 Redis 可达，不可达直接 `Fatal`；zclock `CLIENT PAUSE` 用例要求独占测试 Redis；全量测试建议 `-p 1` 串行执行，避免共享 Redis 干扰。
+- **环境变量**：`ZCDB_TEST_MYSQL_DSN` / `ZCDB_TEST_PG_DSN` / `ZCDB_REQUIRE_DB=1` / `ZCDB_ENGINE_FUZZ`、`REDIS_LOCK_TEST_ADDR` / `REDIS_LOCK_RESTART_IMAGE`、`ZCCRON_TEST_REDIS_ADDR`、`ZCTASK_TEST_REDIS_ADDR` / `ZCTASK_TEST_REDIS_CLUSTER_ADDR` / `ZCTASK_ENGINE_FUZZ`、`ZCLOCK_ENGINE_FUZZ`。完整门控、Skip/Fatal 差异、子进程与故障代理约定见各模块 `docs/` 与根 `README.md` 测试章节。
+- **例外**：`zccron/integration` 要求 Redis 可达，不可达直接 `Fatal`；zclock `CLIENT PAUSE` 用例要求独占测试 Redis；全量测试建议 `-p 1` 串行执行，避免共享 Redis 干扰。
 - **本地容器**：镜像版本、端口、启动命令与 Redis 版本要求见根 `README.md` 测试章节。
 
 ## 编码约定
@@ -80,7 +80,7 @@ go vet ./... && gofmt -l .  # 输出应为空（假告警判读见「编码约�
 
 ## 文档约定
 
-每个模块有 `docs/` 目录，主入口：`zcconfig/docs/README.md`、`zcdb/docs/README.md`、`zchttp/docs/README.md`、`zcmodel/docs/README.md`、`zcquit/docs/zcquit.md`、`zclock/docs/README.md`、`zccorn/docs/README.md`、`zctask/docs/README.md`（`zcconfig.md`、`zcmodel.md` 为兼容入口）。
+每个模块有 `docs/` 目录，主入口：`zcconfig/docs/README.md`、`zcdb/docs/README.md`、`zchttp/docs/README.md`、`zcmodel/docs/README.md`、`zcquit/docs/zcquit.md`、`zclock/docs/README.md`、`zccron/docs/README.md`、`zctask/docs/README.md`（`zcconfig.md`、`zcmodel.md` 为兼容入口）。
 
 **四者一致性原则（必须遵守）**：任何修复或功能变更涉及代码、注释、文档、测试的，必须同步修改对应部分，禁止只改其一。
 
