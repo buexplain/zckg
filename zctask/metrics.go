@@ -16,16 +16,12 @@ type Event struct {
 
 // Metrics 是可选的外部观测扩展点，由调用方适配 Prometheus / OpenTelemetry 等后端。
 // Record 在库内热路径同步调用，因此实现必须非阻塞、不加锁等待外部 I/O、
-// 不回调 Queue 方法（避免与停机窗口 C 的收尾时序互相拖累）；未注入时走 noopMetrics。
+// 不回调 Queue 方法（避免与停机窗口 C 的收尾时序互相拖累）；
+// 未注入时 q.metrics 为 nil，record 首行直接返回，不构造 Labels map。
 // 这是一个文档化的扩展点接口（而非测试 seam）：事件名与 label 取值构成稳定契约，只增不改。
 type Metrics interface {
 	Record(Event)
 }
-
-// noopMetrics 是默认零成本实现，无包级可变状态。
-type noopMetrics struct{}
-
-func (noopMetrics) Record(Event) {}
 
 // 事件名常量：所有事件均以 "zctask." 前缀命名，后续版本只增不改。
 const (
@@ -74,7 +70,7 @@ const (
 	OutcomeExpired    = "expired"
 )
 
-// WithMetrics 注入外部观测实现；m 为 nil 时维持默认 noopMetrics。
+// WithMetrics 注入外部观测实现；m 为 nil 时维持未注入状态（q.metrics 保持 nil，record 首行直接返回）。
 func WithMetrics(m Metrics) Option {
 	return func(c *queueConfig) { c.metrics = m }
 }
