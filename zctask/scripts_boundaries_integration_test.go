@@ -155,14 +155,14 @@ func TestSchedulerBatchLimits(t *testing.T) {
 	if _, err := pipe.Exec(ctx); err != nil {
 		t.Fatal(err)
 	}
-	q.runBatches(ctx, "promote", func() (int, error) { return q.scripts.promote(ctx) })
+	q.runBatches(ctx, "promote", EventPromote, func() (int, error) { return q.scripts.promote(ctx) })
 	if n, err := client.LLen(ctx, q.keys.ready).Result(); err != nil || n != int64(maxBatchesPerTick*batch) {
 		t.Fatalf("promote 单节拍应推进 %d 条，实际 %d (%v)", maxBatchesPerTick*batch, n, err)
 	}
 	if n, err := client.ZCard(ctx, q.keys.delayed).Result(); err != nil || n != 5 {
 		t.Fatalf("promote 应余 5 条，实际 %d (%v)", n, err)
 	}
-	q.runBatches(ctx, "reclaim", func() (int, error) {
+	q.runBatches(ctx, "reclaim", EventReclaim, func() (int, error) {
 		return q.scripts.reclaim(ctx, 1000, 1000, 1000, "test reclaim")
 	})
 	if n, err := client.ZCard(ctx, q.keys.processing).Result(); err != nil || n != 5 {

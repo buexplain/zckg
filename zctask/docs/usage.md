@@ -1,6 +1,6 @@
 # zctask 使用指南
 
-`zctask` 是基于 Redis 的异步任务队列：生产者用 `Pattern` + `Encode` 投递任务，消费者实现 `TaskHandler`（`Pattern` + `Decode` + `Handle`）并调用 `Run(ctx)` 消费。投递语义为 **at-least-once**，handler 必须自带幂等。
+`zctask` 是基于 Redis 的异步任务队列：生产者用 `Pattern` + `Encode` 投递任务，消费者实现 `TaskHandler`（`Pattern` + `Decode` + `Handle`）并调用 `Run(ctx)` 消费。投递语义为 **at-least-once**，handler 必须自带幂等。可通过 `WithMetrics` 注入外部观测实现，获取任务事件、故障计数、耗时与队列深度仪表。
 
 - 模块路径：`github.com/buexplain/zckg/zctask`
 - 依赖：`github.com/redis/go-redis/v9`（`v9.24.1`）与 Go 1.27 标准库 `uuid`；与其他 `zckg` 模块无依赖关系，可与 `zcquit` 组合使用
@@ -18,7 +18,7 @@
 | 租约与续期：任务取出后进入带可见性超时的租约状态，看门狗续期；失去租约以 `ErrLeaseLost` 取消 handler ctx | 周期调度（用 `zccron`）；非 Redis 存储后端 |
 | 优雅停机：收到退出信号后未开始的动作立即停止，已在跑的任务等待跑完（最多 `ShutdownTimeout`，超时后强制取消并进入有界收尾） | 进程信号接管：库不注册信号处理，由调用方把取消后的 ctx（通常为 `zcquit.GetCtx()`）交给 `Run`；也不干预任务内部是否响应退出信号 |
 | 自定义 `keyPrefix`：同一 Redis 同一 DB 下多个队列命名空间互不干扰，可共享同一个 Redis 客户端 | 自动分片：Cluster / `redis.Ring` 需调用方自行保证 5 个固定 key 同槽/同节点；不自动补 hash tag |
-| `slog.Default()` 日志按任务与阶段收敛 | metrics 接口、管理 UI、管理 HTTP API |
+| `slog.Default()` 日志按任务与阶段收敛；可选 `WithMetrics` 扩展点输出事件计数、耗时与队列深度仪表 | 内置指标导出器（Prometheus / OTel 由调用方自行对接）、管理 UI、管理 HTTP API |
 
 ## 快速开始：生产者 + 消费者 + zcquit 优雅退出
 
@@ -222,6 +222,7 @@ type DeadTask struct {
 | `WithDefaultMaxAttempts(n int)` | `3` | `n >= 1` | 默认最大尝试次数（含首次执行）；单个任务可用 `WithMaxAttempts` 覆盖 |
 | `WithRetryBackoff(base, cap time.Duration)` | `5s`, `5m` | `base > 0` 且 `cap >= base` | 第 k 次尝试失败后延迟 `min(base × 2^(k-1), cap)` 再试，倍增按饱和运算截断，不做随机抖动 |
 | `WithDeadLetterMaxLen(n int)` | `1000` | `n >= 0` | 死信队列最大条数；超出时淘汰最旧死信并同步删除其任务记录；`0` 表示不限 |
+| `WithMetrics(m Metrics)` | 不采集 | `m == nil` 等价不采集 | 注入外部观测扩展点；默认无成本，详见「可观测性与 metrics」 |
 
 ### 任务级 EnqueueOption
 
@@ -258,7 +259,7 @@ type DeadTask struct {
 - `WithMaxAttempts(1)` 可让普通业务错误首次失败即进死信，适合「不重试、人工处理」的任务。
 - 注册期 `Pattern()`、入队期 `Encode()` 的用户代码 panic 属于同步 API 调用方错误，不捕获、直接暴露；接口 nil 显式拒绝，typed nil 指针不反射判空，请勿传入。
 - 租约失效（`ErrLeaseLost`）或停机超时（`ErrShutdownTimeout`）会取消 handler ctx；此时 `Handle` 返回的 error 仍按普通错误走 `fail`，若 token 已易主则脚本返回 0、不改任务状态。
-- 日志级别：进入死信、执行 panic、失租约判定、停机等待超时、确认命令失败记 ERROR；handler 错误但将重试、未注册 `Pattern` 退避重试、单次续期失败、旧持有者迟到确认被拒、迟到 handler 跳过确认记 WARN；Redis 故障恢复记 INFO。持续 Redis 故障按阶段收敛，不逐节拍刷屏。
+- 日志级别：进入死信、执行 panic、失租约判定、停机等待超时、确认命令失败记 ERROR；handler 错误但将重试、未注册 `Pattern` 退避重试、单次续期失败、旧持有者迟到确认被拒、迟到 handler 跳过确认记 WARN；Redis 故障恢复记 INFO。持续 Redis 故障按阶段收敛，不逐节拍刷屏；注入 `WithMetrics` 时 `EventStorageFailure` 不受该收敛影响，逐次计数。
 
 ### 未注册 Pattern 与滚动发布
 
@@ -299,6 +300,114 @@ type DeadTask struct {
 
 `ShutdownTimeout` 应大于 handler 响应取消并收尾所需时间；handler 应检查 `errors.Is(context.Cause(ctx), zctask.ErrShutdownTimeout)` 尽快退出。Go 无法强制终止 goroutine，超时后仍可能有不响应 ctx 的 handler 访问业务下游，level 1 关闭资源时必须容忍，并由业务幂等兜底重复执行。
 
+## 可观测性与 metrics
+
+通过 `WithMetrics` 注入外部观测实现，由调用方转发到 Prometheus / OpenTelemetry 等后端；库本身不引入第三方指标依赖，未注入时热路径零堆分配。
+
+```text
+type Event struct {
+    Name     string
+    Count    int64
+    Duration time.Duration
+    Gauge    float64
+    Labels   map[string]string
+}
+type Metrics interface { Record(Event) }
+func WithMetrics(m Metrics) Option
+```
+
+**契约与约束**：
+
+- `Record` 在库内热路径同步调用，实现必须**非阻塞**、不等待外部 I/O、不回调 `Queue` 方法，否则会拖长停机窗口 C；`Event.Labels` 每次独立构造，调用方不得就地修改。
+- `Labels` 至少包含 `LabelQueue`（`keyPrefix`）；可选 `LabelPattern`（任务路由名）、`LabelStage`、`LabelOutcome`。`LabelStage` 在 `EventStorageFailure` 取存储阶段名（`promote`/`reclaim`/`reserve`/`renew`/`ack`/`fail`/`deadTasks`/`metrics:*`），在 `EventTaskFinished` 取 `none`/`decode`/`handle`/`panic`/`unregistered`；`LabelOutcome` 取 `ok`/`error`/`empty`/`hit`/`miss`/`success`/`retry`/`dead_letter`/`lease_lost`/`expired`。事件名与 label 取值是稳定契约，后续版本只增不改。
+- 不要把 `task_id`、`last_error` 等高基数字段作为 label 值；单任务失败细节仍由 slog 日志提供。
+- `EventStorageFailure` 在故障日志收敛**之前**逐次发出：持续故障下日志只记第一条 ERROR，metrics 仍逐次计数，可用于错误率告警与恢复确认。
+
+**事件表**（计数事件填 `Count`，耗时事件填 `Count=1` 与 `Duration`，仪表事件填 `Gauge`）：
+
+| 事件常量 | 值 | 语义与字段 |
+|---|---|---|
+| `EventEnqueue` | `zctask.enqueue` | 投递，Count=1；带 `LabelPattern`、`LabelOutcome`（`ok`/`error`） |
+| `EventPromote` | `zctask.promote` | 延迟晋级，Count=本次晋级条数；带 `LabelOutcome`（`ok`/`error`） |
+| `EventReclaim` | `zctask.reclaim` | 过期租约回收，Count=本次扫描条数；带 `LabelOutcome`（`ok`/`error`） |
+| `EventReserve` | `zctask.reserve` | 取任务，Count=1；带 `LabelOutcome`（`hit`/`empty`/`error`） |
+| `EventRenew` | `zctask.renew` | 看门狗续期，Count=1；带 `LabelOutcome`（`ok`/`expired`/`error`） |
+| `EventTaskFinished` | `zctask.task_finished` | 执行并确认结束，Count=1、Duration=handler 耗时；带 `LabelPattern`、`LabelStage`、`LabelOutcome`（`success`/`retry`/`dead_letter`/`lease_lost`/`error`） |
+| `EventDeadReplay` | `zctask.dead_replay` | 死信重放，Count=1；带 `LabelOutcome`（`hit`/`miss`/`error`） |
+| `EventDeadDelete` | `zctask.dead_delete` | 死信删除，Count=1；带 `LabelOutcome`（`hit`/`miss`/`error`） |
+| `EventDeadList` | `zctask.dead_list` | 死信列表查询，Count=1；带 `LabelOutcome`（`ok`/`error`）；存储失败时另发 `EventStorageFailure`（`stage=deadTasks`） |
+| `EventStorageFailure` | `zctask.storage_failure` | 单次存储命令失败，Count=1；带 `LabelStage`（逐次计数，不随日志收敛） |
+| `EventLeaseLost` | `zctask.lease_lost` | 看门狗判定失租约，Count=1；带 `LabelPattern` |
+| `EventConfirmSkipped` | `zctask.confirm_skipped` | 停机后迟到 handler 跳过确认，Count=1；带 `LabelPattern` |
+| `EventShutdownTimeout` | `zctask.shutdown_timeout` | 停机等待超时，Count=1 |
+| `EventQueueDepthReady` | `zctask.queue_depth.ready` | Gauge=ready 待执行条数 |
+| `EventQueueDepthDelayed` | `zctask.queue_depth.delayed` | Gauge=delayed 延迟/重试条数 |
+| `EventQueueDepthProcessing` | `zctask.queue_depth.processing` | Gauge=processing 在途租约条数 |
+| `EventQueueDepthDead` | `zctask.queue_depth.dead` | Gauge=dead 死信条数 |
+| `EventQueueDelayedLagMs` | `zctask.queue_delayed_lag_ms` | Gauge=最早到期任务已逾期毫秒（无到期任务为 0） |
+| `EventQueueExpiredProcessing` | `zctask.queue_expired_processing` | Gauge=processing 中租约已过期条数 |
+
+**队列深度采集成本**：6 项仪表事件仅在注入 Metrics 时按轮询节拍采集，每节拍额外执行 `TIME` + `LLEN`×2 + `ZCARD`×2 + `ZCOUNT` + `ZRANGEBYSCORE` 共 7 条 Redis 命令（默认 1s 节拍即约 7 QPS/实例），到期时刻统一取 Redis 服务端时间，与 delayed/processing 的 score 同源。同一 `keyPrefix` 的多实例会重复采集同一全局 key 的状态，告警规则应按队列聚合而非按实例累加。
+
+**接入示例**（演示把 `Event` 转发到 `slog`，生产环境改为对接指标后端）：
+
+```go
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/buexplain/zckg/zctask"
+	"github.com/redis/go-redis/v9"
+)
+
+// printMetrics 仅作演示：生产环境应转发到 Prometheus / OpenTelemetry 等后端。
+type printMetrics struct{}
+
+func (printMetrics) Record(e zctask.Event) {
+	slog.Default().Info("zctask metric",
+		"name", e.Name,
+		"count", e.Count,
+		"duration_ms", e.Duration.Milliseconds(),
+		"gauge", e.Gauge,
+		"labels", e.Labels)
+}
+
+type Ping struct{}
+
+func (p *Ping) Pattern() string                                 { return "ping" }
+func (p *Ping) Encode() ([]byte, error)                          { return zctask.EncodeJSON(p) }
+func (p *Ping) Decode([]byte) (zctask.TaskHandler, error)       { return &Ping{}, nil }
+func (p *Ping) Handle(context.Context, zctask.TaskInfo) error   { return nil }
+
+func main() {
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
+	defer func() { _ = client.Close() }()
+	q, err := zctask.New(client, "myapp:orders", zctask.WithMetrics(printMetrics{}))
+	if err != nil {
+		slog.Default().Error("构造队列失败", "error", err)
+		os.Exit(1)
+	}
+	if err := q.Handle(&Ping{}); err != nil {
+		slog.Default().Error("注册任务失败", "error", err)
+		os.Exit(1)
+	}
+	if _, err := q.Enqueue(context.Background(), &Ping{}, zctask.WithDelay(time.Second)); err != nil {
+		slog.Default().Error("投递失败", "error", err)
+		os.Exit(1)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := q.Run(ctx); err != nil && err != zctask.ErrShutdownTimeout {
+		slog.Default().Error("消费退出", "error", err)
+		os.Exit(1)
+	}
+}
+```
+
 ## 接入要点与常见问题
 
 - **前缀隔离**：`keyPrefix` 必填，派生该队列的全部 5 个 Redis key；不同前缀在同一 Redis DB 下互不竞争、互不可见。前缀一旦投入使用应保持稳定，改名等于换成全新空队列。同一个 `redis.UniversalClient` 可被多个 `*Queue` 与多个 goroutine 共享。
@@ -307,4 +416,4 @@ type DeadTask struct {
 - **生命周期**：`New` 之后即可 `Enqueue`；`Handle` 必须在 `Run` 启动前完成；`Run` 每个 `*Queue` 只能成功调用一次，不可重启（需重启时重新 `New`）。`Run` 的 ctx 为 nil 或未注册 handler 时返回 error 且不消耗生命周期；Redis 临时故障不使 `Run` 退出，只按节拍重试。
 - **顺序与精度**：`ready` 为 FIFO，但延迟/重试任务到期后进入队尾；多消费者并发下不保证全局执行顺序；只保证「不早于 `runAt`」，实际执行受轮询节拍与并发槽位影响。
 - **投递重试**：`Enqueue` 返回错误时无法区分「未写入」与「写入成功但回包丢失」，调用方重放投递同样需要业务幂等或业务键去重。
-- **日志与巡检**：框架日志使用 `slog.Default()`，携带 `"zckg", "zctask"` 及 `task_id`、`pattern`、`attempt` 等字段；不提供 metrics 接口，队列深度与滞后用 Redis 命令巡检，见 [maintainers.md](maintainers.md#推荐巡检命令)。
+- **日志与巡检**：框架日志使用 `slog.Default()`，携带 `"zckg", "zctask"` 及 `task_id`、`pattern`、`attempt` 等字段，按阶段收敛；故障次数、任务耗时与队列深度通过 `WithMetrics` 获取（见「可观测性与 metrics」），未接入时的临时人工巡检命令见 [maintainers.md](maintainers.md#无-metrics-时的巡检命令)。

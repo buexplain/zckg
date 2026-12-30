@@ -145,3 +145,129 @@ func TestSchedulerContinuousReserveUntilEmpty(t *testing.T) {
 	q.life.markStoppedForConfirm()
 	q.life.waitConfirm()
 }
+
+// TestRunBatchesMetrics 验证 promote/reclaim 的批次条数、结果与关联故障计数。
+func TestRunBatchesMetrics(t *testing.T) {
+	q, fs, _, _ := newTestQueueWithSeams(t)
+	m := newFakeMetrics()
+	q.metrics = m
+	ctx := context.Background()
+
+	fs.promoteFn = func() (int, error) { return 3, nil }
+	q.runBatches(ctx, "promote", EventPromote, func() (int, error) { return q.scripts.promote(ctx) })
+	fs.promoteFn = func() (int, error) { return 0, errors.New("redis down") }
+	q.runBatches(ctx, "promote", EventPromote, func() (int, error) { return q.scripts.promote(ctx) })
+	fs.reclaimFn = func() (int, error) { return 2, nil }
+	q.runBatches(ctx, "reclaim", EventReclaim, func() (int, error) {
+		return q.scripts.reclaim(ctx, 1000, 1000, 1000, "test")
+	})
+
+	evs := m.list()
+	if len(evs) != 4 {
+		t.Fatalf("应发出 3 条批次事件 + 1 条存储故障，实际 %d: %+v", len(evs), evs)
+	}
+	find := func(name, outcome string) (Event, bool) {
+		for _, e := range evs {
+			if e.Name == name && e.Labels[LabelOutcome] == outcome {
+				return e, true
+			}
+		}
+		return Event{}, false
+	}
+	if e, ok := find(EventPromote, OutcomeOK); !ok || e.Count != 3 {
+		t.Fatalf("promote 成功事件不符: %+v", e)
+	}
+	if e, ok := find(EventPromote, OutcomeError); !ok || e.Count != 0 {
+		t.Fatalf("promote 失败事件不符: %+v", e)
+	}
+	if e, ok := find(EventReclaim, OutcomeOK); !ok || e.Count != 2 {
+		t.Fatalf("reclaim 成功事件不符: %+v", e)
+	}
+	if e, ok := m.find(EventStorageFailure); !ok || e.Labels[LabelStage] != "promote" {
+		t.Fatalf("关联存储故障事件不符: %+v", e)
+	}
+}
+
+// TestReserveMetrics 验证 reserve 的 empty/error/hit 三种 outcome 与关联故障计数。
+// schedule 在 empty/error 后即退出本轮，故三种 outcome 各自独立驱动，避免依赖节拍推进。
+func TestReserveMetrics(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reserveFn  func() (*reservedTask, error)
+		wantEvents []string
+		wantFail   int
+	}{
+		{
+			name:       "empty",
+			reserveFn:  func() (*reservedTask, error) { return nil, nil },
+			wantEvents: []string{OutcomeEmpty},
+		},
+		{
+			name:       "error",
+			reserveFn:  func() (*reservedTask, error) { return nil, errors.New("redis down") },
+			wantEvents: []string{OutcomeError},
+			wantFail:   1,
+		},
+		{
+			name: "hit then empty",
+			reserveFn: func() func() (*reservedTask, error) {
+				calls := 0
+				return func() (*reservedTask, error) {
+					calls++
+					if calls == 1 {
+						return &reservedTask{id: "id-1", pattern: "p", payload: []byte("{}"),
+							attempt: 1, maxAttempts: 3, createdAt: 1, runAt: 1}, nil
+					}
+					return nil, nil
+				}
+			}(),
+			wantEvents: []string{OutcomeHit, OutcomeEmpty},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, fs, _, _ := newTestQueueWithSeams(t, WithPollInterval(time.Hour))
+			if err := q.Handle(&stubHandler{pattern: "p"}); err != nil {
+				t.Fatal(err)
+			}
+			m := newFakeMetrics()
+			q.metrics = m
+			fs.reserveFn = tc.reserveFn
+			ctx, cancel := context.WithCancel(context.Background())
+			e := newExecutor(q)
+			done := make(chan struct{})
+			go func() {
+				q.schedule(ctx, e)
+				close(done)
+			}()
+			waitUntil(t, func() bool { return m.count(EventReserve) >= len(tc.wantEvents) })
+			cancel()
+			<-done
+			q.life.markStoppedForConfirm()
+			q.life.waitConfirm()
+
+			var outcomes []string
+			for _, e := range m.list() {
+				if e.Name == EventReserve {
+					outcomes = append(outcomes, e.Labels[LabelOutcome])
+				}
+			}
+			// hit 后 handler 释放槽位会再次唤醒轮询，因此只锁死前缀序列（后续均为 empty）。
+			if len(outcomes) < len(tc.wantEvents) {
+				t.Fatalf("reserve outcome 数量不足: %v，期望前缀 %v", outcomes, tc.wantEvents)
+			}
+			for i, want := range tc.wantEvents {
+				if outcomes[i] != want {
+					t.Fatalf("reserve outcome 前缀不符: %v，期望 %v", outcomes, tc.wantEvents)
+				}
+			}
+			for i := len(tc.wantEvents); i < len(outcomes); i++ {
+				if outcomes[i] != OutcomeEmpty {
+					t.Fatalf("后续 reserve 应为空，实际 %v", outcomes)
+				}
+			}
+			if got := m.count(EventStorageFailure); got != tc.wantFail {
+				t.Fatalf("关联存储故障事件应为 %d，实际 %d", tc.wantFail, got)
+			}
+		})
+	}
+}

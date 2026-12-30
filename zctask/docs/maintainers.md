@@ -7,12 +7,14 @@
 按职责拆分，与 `doc.go` 包注释保持一致：
 
 ```text
-queue.go      Queue 类型、New 与 Run 装配（只转发到各子系统）
+queue.go      Queue 类型、New 与 Run 装配（只转发到各子系统）、故障日志收敛与 metrics 转发
 lifecycle.go  生命周期状态机唯一 owner（new → running → stopped、注册期锁、确认准入与预算 ctx 原子登记）
 task.go       Task/TaskHandler/TaskInfo、Permanent、EncodeJSON/DecodeJSON
 config.go     Option/EnqueueOption、默认值与校验、时长→毫秒换算
 keys.go       5 个固定 key、9 个固定字段后缀、<id>:<field> 拼接
 scripts.go    9 个 Lua 的 go:embed 与 typed wrapper（脚本契约单一事实来源）
+metrics.go    Metrics 扩展点契约、Event 与事件/label 常量、record 转发（默认零成本）
+queue_metrics.go 按轮询节拍采集队列深度与滞后仪表
 enqueue.go    Enqueue、任务 ID 生成、payload 软上限校验
 handler.go    Handle 注册表与原型查表
 scheduler.go  轮询循环、节拍、batch/maxBatchesPerTick 上限、clock seam
@@ -22,11 +24,11 @@ lease.go      看门狗续期、safeUntil、失租约判定、leaseSet
 finalize.go   ack/fail 确认路径，使用 lifecycle 原子登记的独立 5s 预算 ctx
 textutil.go   last_error 的 UTF-8 rune 边界截断纯函数
 dead.go       DeadTask 类型、DeadTasks/ReplayDead/DeleteDead
-errors.go     导出错误、MinLease、classify(stage, err) 分类纯函数
+errors.go     导出错误、MinLease、classify(stage, err) 分类纯函数、failureStage.String
 *Script.lua   9 个独立脚本，按脚本名拼 Script.lua
 ```
 
-包内测试按被测源码一一对应命名（`queue_test.go`、`lifecycle_test.go`、`scripts_test.go` 等），`testhelpers_test.go` 放 Redis 门控与 seam 替身，`scripts_fuzz_test.go` 放 Lua 差分 fuzz 与进程内参考状态机，`docs_examples_compile_test.go` 校验 `usage.md` 示例编译；`integration/` 是独立测试包。
+包内测试按被测源码一一对应命名（`queue_test.go`、`lifecycle_test.go`、`scripts_test.go`、`metrics_test.go`、`queue_metrics_test.go` 等），`testhelpers_test.go` 放 Redis 门控与 seam 替身（含 `fakeMetrics`），`scripts_fuzz_test.go` 放 Lua 差分 fuzz 与进程内参考状态机，`docs_examples_compile_test.go` 校验 `usage.md` 示例编译；`integration/` 是独立测试包。
 
 ## Redis 数据模型
 
@@ -125,13 +127,24 @@ errors.go     导出错误、MinLease、classify(stage, err) 分类纯函数
 | WARN | handler 错误但将重试、未注册 Pattern 退避重试、单次续期失败、旧持有者迟到确认被拒、停机超时后迟到 handler 跳过确认 |
 | INFO | Redis 轮询故障恢复（收敛后的恢复日志） |
 
-Redis 故障按阶段收敛（同阶段首次 ERROR，持续故障不刷屏，恢复后一条 INFO），不退出 `Run`。
+Redis 故障按阶段收敛（同阶段首次 ERROR，持续故障不刷屏，恢复后一条 INFO），不退出 `Run`。metrics 与日志分工：日志用于单任务排错细节，metrics 用于规模、比率与告警；故障事件 `EventStorageFailure` 在收敛判断之前逐次发出，不受日志收敛影响。
+
+## metrics 埋点与不变量
+
+`metrics.go` 的 `Metrics` 是公开扩展点接口（非测试 seam）：由 `WithMetrics` 注入，默认 nil 时 `q.record` 直接返回，热路径零堆分配。事件名、label 键与取值的完整契约见 `usage.md`「可观测性与 metrics」，后续版本只增不改。
+
+1. **锁外与非阻塞**：`Metrics.Record` 是用户回调，所有埋点位于 `e.mu`、`l.confirm.mu`、`l.regMu` 之外；`reportRedis` 先发 `EventStorageFailure` 再加 `q.failures.mu`，避免把回调带进锁内。`Record` 不得阻塞，否则会拖长停机窗口 C 与确认预算 ctx。
+2. **故障计数与日志收敛分离**：`reportRedis` 对同一阶段只记第一条 ERROR，但 `EventStorageFailure` 每次失败都计数；`queue_test.go` 的 `TestReportRedisConvergenceWithMetrics` 锁死该分离。
+3. **耗时口径**：`EventTaskFinished.Duration` 由 `executor.go` 在 `runTask` 前后用可注入 `clockFace` 测得，与 `finalize` 的确认结果合并发出；`LabelStage` 取 `failureStage.String()`，`deadLetter` 判定与日志级别共用 `finalize.go` 的同一布尔值。
+4. **深度采集**：`queue_metrics.go` 的 `collectDepth` 仅在注入 Metrics 且轮询节拍到期时由 `scheduler.go` 调用，随 `schedDone` 退出，不破坏「Run 返回后无后台 Redis 调用」不变量。`now` 统一取 Redis `TIME`，与 delayed/processing 的 score 同源；单项命令失败按 `metrics:<stage>` 收敛日志并跳过该仪表。
+5. **高基数与多实例**：`task_id`、`last_error` 不进 label；同一 `keyPrefix` 多实例采集的是同一全局 key 的 gauge，告警按队列聚合而非按实例累加。
 
 ## 测试布局与门控
 
 | 层次 | 位置与门控 |
 |---|---|
 | 包内单元 / Redis 集成 | `zctask/*_test.go`，按被测源码一一对应；共享门控与 seam 替身在 `testhelpers_test.go`。默认 `127.0.0.1:6379`，`ZCTASK_TEST_REDIS_ADDR` 可覆盖；TCP 不可达 `t.Skip`，连通后的错误一律视为真实失败 |
+| metrics 契约与埋点 | `metrics_test.go` 校验 Option 装配、Event 字段与阶段名；`queue_metrics_test.go` 校验深度采集（含 Redis 门控集成）；各埋点所在模块的既有 `*_test.go` 补事件断言，`fakeMetrics` 放 `testhelpers_test.go` |
 | 文档编译校验 | `docs_examples_compile_test.go`：`usage.md` 的 `go` 块必须是完整可编译程序；`maintainers.md` 只使用 `text`/`shell` 片段块 |
 | 脚本契约静态校验与 fuzz | `scripts_test.go` 的 `scriptContracts` 是上表 ARGV/返回值契约的可执行副本，并用 AST 校验 `scripts.go` wrapper 入参与 embed 文件；`scripts_fuzz_test.go` 以 Redis 命令语义与状态机不变量为权威 oracle，`ZCTASK_ENGINE_FUZZ=1` 开启 Redis 差分执行，普通 `go test` 只跑种子 |
 | 端到端与故障注入 | 独立包 `zctask/integration/`：`harness_test.go` 真 Redis 守卫与命令计数，`faultproxy_test.go` 本地 TCP 故障代理按命令名或 EVAL 脚本内容注入延迟/挂起，其余按主题拆分（`zcquit` 引用属测试依赖）。故障注入用例禁 `t.Parallel()`、使用独立 `keyPrefix`，不对共用实例执行全局 `CLIENT PAUSE` |
@@ -160,10 +173,11 @@ docker run -d -p 6379:6379 --name zclock_test_redis redis:7-alpine
 4. Lua 中 `HEXISTS` 返回整数 `0/1`，而 `0` 在 Lua 中为真值：判断字段缺失必须显式写 `== 0`，不得写 `not redis.call("HEXISTS", ...)`。
 5. 需要 `now` 的脚本只在开头 `redis.call("TIME")` 取一次并全脚本复用；Go 侧时间值只传时长，不传绝对时间戳。
 6. 修改公开 API、默认值、错误分类、停机窗口或新增源码文件时，同步更新 `usage.md`、`doc.go`、对应测试文件与根 `README.md`。
+7. 新增或修改存储阶段、错误分类阶段、埋点事件时，同步更新 `metrics.go` 的事件/label 常量、`usage.md`「可观测性与 metrics」事件表、本文「metrics 埋点与不变量」及对应测试断言（四者一致性）。
 
-## 推荐巡检命令
+## 无 metrics 时的巡检命令
 
-初版不提供 metrics 接口，队列深度与滞后用下列命令观察，`keyPrefix` 需替换为实际前缀：
+未注入 `WithMetrics` 时，队列深度与滞后可用下列命令临时观察，`keyPrefix` 需替换为实际前缀；生产监控与告警应改用 metrics 事件：
 
 ```shell
 LLEN <prefix>:tq:ready               # 待执行积压

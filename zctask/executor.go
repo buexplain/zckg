@@ -107,12 +107,15 @@ func (e *executor) start(t *reservedTask, token string, issuedAt time.Time) {
 		defer e.leases.remove(wd)
 		defer wd.stop()
 
+		runStart := e.q.clock.now()
 		err, stage := runTask(taskCtx, e.q, t)
+		elapsed := e.q.clock.now().Sub(runStart)
 		wd.stop() // 置「任务已结束」+ 停看门狗，屏蔽 renew 返回 0 的竞态
 		e.leases.remove(wd)
 
 		ticket := e.q.life.tryBeginConfirm()
 		if ticket == nil {
+			e.q.record(EventConfirmSkipped, 1, 0, 0, LabelPattern, t.pattern)
 			e.q.logger.Warn("zctask: 停机超时后迟到完成的 handler 跳过确认",
 				append(e.q.taskAttrs(t.id, t.pattern), "attempt", t.attempt)...)
 			return
@@ -121,7 +124,7 @@ func (e *executor) start(t *reservedTask, token string, issuedAt time.Time) {
 			defer e.q.life.finishConfirm()
 			defer e.q.life.untrackConfirm(ticket)
 			defer ticket.cancel()
-			e.q.finalize(ticket.ctx, t, token, err, stage)
+			e.q.finalize(ticket.ctx, t, token, err, stage, elapsed)
 		}()
 	}()
 }

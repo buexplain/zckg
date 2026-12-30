@@ -187,6 +187,52 @@ func assertInvariants(t *testing.T, c redis.UniversalClient, k queueKeys) {
 
 // ---------------- 测试 seam 替身 ----------------
 
+// fakeMetrics 记录库发出的全部 Event，供 metrics 埋点断言；不自动注入
+// newTestQueueWithSeams，避免依赖 fakeScripts 的单元测试触发 collectDepth 访问真实 Redis。
+type fakeMetrics struct {
+	mu     sync.Mutex
+	events []Event
+}
+
+func newFakeMetrics() *fakeMetrics { return &fakeMetrics{} }
+
+func (f *fakeMetrics) Record(e Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, e)
+}
+
+func (f *fakeMetrics) list() []Event {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]Event, len(f.events))
+	copy(out, f.events)
+	return out
+}
+
+func (f *fakeMetrics) count(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, e := range f.events {
+		if e.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fakeMetrics) find(name string) (Event, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, e := range f.events {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return Event{}, false
+}
+
 type fakeWaiter struct {
 	at time.Time
 	ch chan time.Time

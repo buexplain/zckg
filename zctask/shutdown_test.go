@@ -35,6 +35,8 @@ func TestShutdownNormalDrain(t *testing.T) {
 
 func TestShutdownTimeoutPath(t *testing.T) {
 	q, fs, fc, cl := newTestQueueWithSeams(t, WithShutdownTimeout(2*time.Second), WithLease(MinLease))
+	m := newFakeMetrics()
+	q.metrics = m
 	release := make(chan struct{})
 	if err := q.Handle(&stubHandler{pattern: "p", handle: func(context.Context, TaskInfo) error {
 		<-release // 顽固 handler：不响应 ctx，W 窗口内不返回
@@ -80,6 +82,12 @@ func TestShutdownTimeoutPath(t *testing.T) {
 	}
 	if cl.Count(slog.LevelWarn) == 0 {
 		t.Fatalf("迟到 handler 应记 WARN\n%s", cl.String())
+	}
+	if ev, ok := m.find(EventShutdownTimeout); !ok || ev.Count != 1 || ev.Labels[LabelQueue] != q.keyPrefix {
+		t.Fatalf("停机超时事件不符: %+v", ev)
+	}
+	if ev, ok := m.find(EventConfirmSkipped); !ok || ev.Labels[LabelPattern] != "p" {
+		t.Fatalf("迟到 handler 跳过确认事件不符: %+v", ev)
 	}
 }
 

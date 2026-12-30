@@ -26,6 +26,22 @@ const (
 	stageUnregistered
 )
 
+// String 返回稳定的阶段名，供 metrics 的 LabelStage 使用。
+func (s failureStage) String() string {
+	switch s {
+	case stageDecode:
+		return "decode"
+	case stageHandle:
+		return "handle"
+	case stagePanic:
+		return "panic"
+	case stageUnregistered:
+		return "unregistered"
+	default:
+		return "none"
+	}
+}
+
 // classify 是错误分类、日志级别与 last_error 文本的单一判定点：
 // 返回 permanent（是否 fail(permanent=1)）、日志级别与 last_error 文本（截断由 textutil.go 负责）。
 //

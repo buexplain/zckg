@@ -150,3 +150,32 @@ func TestReportRedisConvergence(t *testing.T) {
 		t.Fatalf("不同阶段各自首次记 ERROR，实际 %d", cl.Count(slog.LevelError))
 	}
 }
+
+// TestReportRedisConvergenceWithMetrics 锁死日志收敛与指标计数的分离：
+// 持续故障日志只记一次，但 metrics 必须每次失败都计数，否则监控看不到故障规模。
+func TestReportRedisConvergenceWithMetrics(t *testing.T) {
+	q, _, _, cl := newTestQueueWithSeams(t)
+	m := newFakeMetrics()
+	q.metrics = m
+	boom := errors.New("connection reset")
+	for i := 0; i < 5; i++ {
+		q.reportRedis("promote", boom)
+	}
+	if cl.Count(slog.LevelError) != 1 {
+		t.Fatalf("日志仍应收敛为 1 条 ERROR，实际 %d", cl.Count(slog.LevelError))
+	}
+	evs := m.list()
+	if len(evs) != 5 {
+		t.Fatalf("metrics 应逐次计数 5 条，实际 %d", len(evs))
+	}
+	for _, e := range evs {
+		if e.Name != EventStorageFailure || e.Count != 1 ||
+			e.Labels[LabelStage] != "promote" || e.Labels[LabelQueue] != q.keyPrefix {
+			t.Fatalf("存储故障事件不符: %+v", e)
+		}
+	}
+	q.reportRedis("promote", nil)
+	if got := m.count(EventStorageFailure); got != 5 {
+		t.Fatalf("恢复不应新增失败事件，实际 %d", got)
+	}
+}

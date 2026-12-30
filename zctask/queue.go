@@ -21,6 +21,7 @@ type Queue struct {
 	scripts  scriptRunner // 包内可注入 seam
 	clock    clockFace    // 包内可注入
 	logger   *slog.Logger // 包内可注入，默认 slog.Default()
+	metrics  Metrics      // 可选观测扩展点，nil 时热路径零成本
 
 	failures struct {
 		mu     sync.Mutex
@@ -56,6 +57,7 @@ func New(client redis.UniversalClient, keyPrefix string, opts ...Option) (*Queue
 		scripts:   newRedisScripts(client, keys),
 		clock:     realClock{},
 		logger:    slog.Default().With("zckg", "zctask"),
+		metrics:   cfg.metrics,
 	}
 	q.failures.active = make(map[string]bool)
 	return q, nil
@@ -90,7 +92,12 @@ func (q *Queue) runQueue(ctx context.Context) error {
 }
 
 // reportRedis 收敛 Redis 故障日志：同一阶段首次 Error、持续故障不刷屏、恢复后一条 Info。
+// metrics 计数必须在收敛判断之前逐次发出：持续故障下日志只记一次，但监控需要真实失败次数。
 func (q *Queue) reportRedis(stage string, err error) {
+	if err != nil {
+		// 锁外发事件：Metrics.Record 属于用户回调，不得在 q.failures.mu 内调用。
+		q.record(EventStorageFailure, 1, 0, 0, LabelStage, stage)
+	}
 	q.failures.mu.Lock()
 	defer q.failures.mu.Unlock()
 	if err != nil {

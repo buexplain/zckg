@@ -18,7 +18,7 @@ Web 应用开发链路。
 | [zcquit](zcquit)     | 优雅退出：全局可取消上下文 + 信号监听（SIGTERM/SIGINT/SIGQUIT）+ 分级清理 handler，支持 `Shutdown()` 主动触发                        | [zcquit.md](zcquit/docs/zcquit.md)       |
 | [zclock](zclock)     | 租约锁：`RedisLock` 基于 Redis（Lua 脚本在服务端原子校验 token），另有单机单进程实现 `LocalLock`；看门狗按 TTL/3 续期，失锁以 `ErrLockLost` 取消任务 ctx，支持重复取锁刷新租约 | [zclock/docs](zclock/docs/README.md)   |
 | [zccron](zccron) | 定时任务调度：基于 `robfig/cron` 表达式的多实例周期幂等调度，任务级单飞任务锁（`zclock`）与周期幂等标记双重闸门，失锁以 `ErrLockLost` 取消任务 ctx，支持运行期注册/移除与两段式停止 | [zccron/docs](zccron/docs/README.md) |
-| [zctask](zctask) | 基于 Redis 的异步任务队列：固定 5 个 key + 单 HASH、Lua 原子状态迁移，延迟任务、指数退避重试、死信管理、租约续期与优雅停机，投递语义 at-least-once | [zctask/docs](zctask/docs/README.md) |
+| [zctask](zctask) | 基于 Redis 的异步任务队列：固定 5 个 key + 单 HASH、Lua 原子状态迁移，延迟任务、指数退避重试、死信管理、租约续期、优雅停机与可选 metrics 扩展点，投递语义 at-least-once | [zctask/docs](zctask/docs/README.md) |
 
 ## 安装
 
@@ -216,7 +216,7 @@ defer scheduler.Stop()           // 等待在跑任务退出，最多 stopTimeou
 defer scheduler.StopScheduling() // 立即停止后续触发，不等待在跑任务
 ```
 
-- **zctask**：异步任务队列（`New` / `Enqueue` / `Handle` / `Run` / `DeadTasks` / `ReplayDead` / `DeleteDead`，以及 `Task`、`TaskHandler`、`TaskInfo`、`Permanent`、`ErrLeaseLost`、`ErrShutdownTimeout` 详见 [zctask/docs/usage.md](zctask/docs/usage.md)）：
+- **zctask**：异步任务队列（`New` / `Enqueue` / `Handle` / `Run` / `DeadTasks` / `ReplayDead` / `DeleteDead`，以及 `Task`、`TaskHandler`、`TaskInfo`、`Permanent`、`WithMetrics`、`Metrics`、`Event`、`ErrLeaseLost`、`ErrShutdownTimeout` 详见 [zctask/docs/usage.md](zctask/docs/usage.md)）：
 
 ```go
 type SendEmail struct {

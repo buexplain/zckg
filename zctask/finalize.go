@@ -14,20 +14,28 @@ var confirmBudget = 5 * time.Second
 //
 // 「是否进死信」除 classify 裁决的 permanent 外还取决于尝试次数是否耗尽
 // （fail 脚本按 attempts >= max_attempts 判定），因此日志级别在耗尽时提升为 ERROR（见 docs/maintainers.md「日志分级」）。
-func (q *Queue) finalize(ctx context.Context, t *reservedTask, token string, err error, stage failureStage) {
+func (q *Queue) finalize(ctx context.Context, t *reservedTask, token string, err error, stage failureStage, elapsed time.Duration) {
 	// ctx 是 lifecycle 在确认准入时原子登记过的独立预算 ctx；窗口 C 到点可统一取消。
 	attrs := append(q.taskAttrs(t.id, t.pattern), "attempt", t.attempt)
+	record := func(outcome string) {
+		q.record(EventTaskFinished, 1, elapsed, 0,
+			LabelPattern, t.pattern, LabelStage, stage.String(), LabelOutcome, outcome)
+	}
 
 	if err == nil && stage == stageNone {
 		ok, redisErr := q.scripts.ack(ctx, t.id, token)
 		q.reportRedis("ack", redisErr)
 		if redisErr != nil {
+			record(OutcomeError)
 			q.logger.Error("zctask: 确认命令失败", append(attrs, "error", redisErr)...)
 			return
 		}
 		if !ok {
+			record(OutcomeLeaseLost)
 			q.logger.Warn("zctask: 确认时发现租约已不归自己", attrs...)
+			return
 		}
+		record(OutcomeSuccess)
 		return
 	}
 
@@ -37,16 +45,23 @@ func (q *Queue) finalize(ctx context.Context, t *reservedTask, token string, err
 	q.reportRedis("fail", redisErr)
 	attrs = append(attrs, "error", text, "permanent", permanent)
 	if redisErr != nil {
+		record(OutcomeError)
 		q.logger.Error("zctask: 确认命令失败", append(attrs, "cause", redisErr)...)
 		return
 	}
 	if !ok {
+		record(OutcomeLeaseLost)
 		q.logger.Warn("zctask: 确认时发现租约已不归自己", attrs...)
 		return
 	}
 
 	// 尝试次数耗尽同样进死信：任务进入死信（含原因：重试耗尽）记 ERROR。
 	deadLetter := permanent || t.attempt >= t.maxAttempts
+	if deadLetter {
+		record(OutcomeDeadLetter)
+	} else {
+		record(OutcomeRetry)
+	}
 	msg := "zctask: handler 返回错误但将重试"
 	switch {
 	case deadLetter:

@@ -98,6 +98,7 @@ func (w *watchdog) run() {
 		}
 		w.q.reportRedis("renew", err)
 		if err != nil {
+			w.q.record(EventRenew, 1, 0, 0, LabelOutcome, OutcomeError)
 			failures++
 			if failures >= renewMaxFailures {
 				w.lost("zctask: 续期连续失败 " + err.Error())
@@ -107,9 +108,11 @@ func (w *watchdog) run() {
 			continue
 		}
 		if !ok {
+			w.q.record(EventRenew, 1, 0, 0, LabelOutcome, OutcomeExpired)
 			w.lost("zctask: 续期返回 0（token 不匹配或 processing 成员缺失）")
 			return
 		}
+		w.q.record(EventRenew, 1, 0, 0, LabelOutcome, OutcomeOK)
 		failures = 0
 		safeUntil = issued.Add(budget)
 	}
@@ -121,6 +124,7 @@ func (w *watchdog) attrs() []any {
 }
 
 func (w *watchdog) lost(reason string) {
+	w.q.record(EventLeaseLost, 1, 0, 0, LabelPattern, w.pattern)
 	w.q.logger.Error("zctask: 判定失租约", append(w.attrs(), "reason", reason)...)
 	w.cancel(ErrLeaseLost)
 }

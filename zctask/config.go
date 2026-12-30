@@ -53,6 +53,7 @@ type queueConfig struct {
 	backoffBase     time.Duration
 	backoffCap      time.Duration
 	deadMaxLen      int
+	metrics         Metrics // 可选外部观测扩展点，nil 表示不采集
 }
 
 func defaultQueueConfig() queueConfig {

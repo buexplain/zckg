@@ -2,6 +2,8 @@ package zctask
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +49,140 @@ func TestReplayDeadOptionsValidatedBeforeRedis(t *testing.T) {
 	}
 	if p, ok := fs.lastArgs("replayDead")[2].(*int); !ok || p != nil {
 		t.Fatalf("未传时不应覆盖 max_attempts，实际 %v", fs.lastArgs("replayDead")[2])
+	}
+}
+
+// TestDeadManagementMetrics 验证死信重放/删除的 hit/miss/error 事件。
+func TestDeadManagementMetrics(t *testing.T) {
+	q, fs, _, _ := newTestQueueWithSeams(t)
+	m := newFakeMetrics()
+	q.metrics = m
+	ctx := context.Background()
+
+	if _, err := q.ReplayDead(ctx, "id-1", WithDelay(-1)); err == nil {
+		t.Fatal("非法选项应返回 error")
+	}
+	fs.replayFn = func() (bool, error) { return true, nil }
+	if ok, err := q.ReplayDead(ctx, "id-1"); err != nil || !ok {
+		t.Fatalf("ReplayDead hit: %v %v", ok, err)
+	}
+	fs.replayFn = func() (bool, error) { return false, nil }
+	if ok, err := q.ReplayDead(ctx, "id-2"); err != nil || ok {
+		t.Fatalf("ReplayDead miss: %v %v", ok, err)
+	}
+	fs.replayFn = func() (bool, error) { return false, errors.New("redis down") }
+	if _, err := q.ReplayDead(ctx, "id-3"); err == nil {
+		t.Fatal("ReplayDead 存储失败应返回 error")
+	}
+
+	fs.deleteFn = func() (bool, error) { return true, nil }
+	if ok, err := q.DeleteDead(ctx, "id-4"); err != nil || !ok {
+		t.Fatalf("DeleteDead hit: %v %v", ok, err)
+	}
+	fs.deleteFn = func() (bool, error) { return false, nil }
+	if ok, err := q.DeleteDead(ctx, "id-5"); err != nil || ok {
+		t.Fatalf("DeleteDead miss: %v %v", ok, err)
+	}
+	fs.deleteFn = func() (bool, error) { return false, errors.New("redis down") }
+	if _, err := q.DeleteDead(ctx, "id-6"); err == nil {
+		t.Fatal("DeleteDead 存储失败应返回 error")
+	}
+
+	var replays, deletes []string
+	for _, e := range m.list() {
+		if e.Labels[LabelQueue] != q.keyPrefix {
+			t.Fatalf("缺少 queue label: %+v", e)
+		}
+		switch e.Name {
+		case EventDeadReplay:
+			replays = append(replays, e.Labels[LabelOutcome])
+		case EventDeadDelete:
+			deletes = append(deletes, e.Labels[LabelOutcome])
+		}
+	}
+	wantReplays := []string{OutcomeError, OutcomeHit, OutcomeMiss, OutcomeError}
+	wantDeletes := []string{OutcomeHit, OutcomeMiss, OutcomeError}
+	if strings.Join(replays, ",") != strings.Join(wantReplays, ",") ||
+		strings.Join(deletes, ",") != strings.Join(wantDeletes, ",") {
+		t.Fatalf("死信事件 outcome 序列不符: replay=%v delete=%v", replays, deletes)
+	}
+}
+
+// TestDeadTasksMetrics 验证死信列表查询的 ok/error 事件、两类 Redis 失败的
+// EventStorageFailure（stage=deadTasks）计数与日志收敛分离。
+func TestDeadTasksMetrics(t *testing.T) {
+	client := newTestRedis(t)
+	m := newFakeMetrics()
+	cl := &captureLogger{}
+	q := newTestQueue(t, client, WithMetrics(m))
+	q.logger = slog.New(cl.Handler())
+	ctx := context.Background()
+
+	// 参数非法：仅 EventDeadList error，不产生存储故障。
+	if _, err := q.DeadTasks(ctx, 0); err == nil {
+		t.Fatal("limit=0 应返回 error")
+	}
+	if m.count(EventStorageFailure) != 0 {
+		t.Fatalf("参数校验失败不应计入存储故障，实际 %d", m.count(EventStorageFailure))
+	}
+	// 空列表成功：ok。
+	empty, err := q.DeadTasks(ctx, 10)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("空列表应返回空切片: %v %v", empty, err)
+	}
+
+	// LRange 失败（WRONGTYPE）：EventDeadList error + EventStorageFailure。
+	if err := client.Set(ctx, q.keys.dead, "wrong", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.DeadTasks(ctx, 10); err == nil {
+		t.Fatal("dead key 类型错误应返回 error")
+	}
+	// pipeline HMGET 失败（WRONGTYPE）：再次双埋点。
+	if err := client.Del(ctx, q.keys.dead).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.LPush(ctx, q.keys.dead, "id-missing").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Set(ctx, q.keys.tasks, "wrong", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.DeadTasks(ctx, 10); err == nil {
+		t.Fatal("tasks key 类型错误应返回 error")
+	}
+	// 恢复成功路径。
+	if err := client.Del(ctx, q.keys.dead, q.keys.tasks).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.DeadTasks(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	var listOutcomes []string
+	for _, e := range m.list() {
+		if e.Labels[LabelQueue] != q.keyPrefix {
+			t.Fatalf("缺少 queue label: %+v", e)
+		}
+		if e.Name == EventDeadList {
+			if e.Count != 1 {
+				t.Fatalf("EventDeadList Count 应为 1，实际 %d", e.Count)
+			}
+			listOutcomes = append(listOutcomes, e.Labels[LabelOutcome])
+		}
+		if e.Name == EventStorageFailure && e.Labels[LabelStage] != "deadTasks" {
+			t.Fatalf("EventStorageFailure stage 应为 deadTasks，实际 %+v", e)
+		}
+	}
+	want := []string{OutcomeError, OutcomeOK, OutcomeError, OutcomeError, OutcomeOK}
+	if strings.Join(listOutcomes, ",") != strings.Join(want, ",") {
+		t.Fatalf("EventDeadList outcome 序列不符: %v，期望 %v", listOutcomes, want)
+	}
+	if got := m.count(EventStorageFailure); got != 2 {
+		t.Fatalf("两类 Redis 失败应各计 1 次 EventStorageFailure，实际 %d", got)
+	}
+	if got := cl.Count(slog.LevelError); got != 1 {
+		t.Fatalf("同阶段故障日志应收敛为 1 条 ERROR，实际 %d", got)
 	}
 }
 

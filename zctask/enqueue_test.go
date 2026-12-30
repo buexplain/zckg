@@ -127,3 +127,41 @@ func TestEnqueueRedisIntegration(t *testing.T) {
 	assertNoFieldResidue(t, client, q, string(id))
 	assertInvariants(t, client, q.keys)
 }
+
+// TestEnqueueMetrics 验证成功、Encode 失败与存储失败三条路径的 EventEnqueue 计数与 label。
+func TestEnqueueMetrics(t *testing.T) {
+	q, fs, _, _ := newTestQueueWithSeams(t)
+	m := newFakeMetrics()
+	q.metrics = m
+	ctx := context.Background()
+
+	if _, err := q.Enqueue(ctx, &stubTask{pattern: "p:ok", payload: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Enqueue(ctx, &stubTask{pattern: "p:bad", err: errors.New("encode boom")}); err == nil {
+		t.Fatal("Encode 失败应返回 error")
+	}
+	fs.enqueueFn = func() error { return errors.New("redis down") }
+	if _, err := q.Enqueue(ctx, &stubTask{pattern: "p:down", payload: []byte("x")}); err == nil {
+		t.Fatal("存储失败应返回 error")
+	}
+
+	evs := m.list()
+	if len(evs) != 3 {
+		t.Fatalf("应发出 3 条事件，实际 %d", len(evs))
+	}
+	for _, e := range evs {
+		if e.Name != EventEnqueue || e.Count != 1 || e.Labels[LabelQueue] != q.keyPrefix {
+			t.Fatalf("EventEnqueue 公共字段不符: %+v", e)
+		}
+	}
+	if evs[0].Labels[LabelPattern] != "p:ok" || evs[0].Labels[LabelOutcome] != OutcomeOK {
+		t.Fatalf("成功事件不符: %+v", evs[0])
+	}
+	if evs[1].Labels[LabelPattern] != "p:bad" || evs[1].Labels[LabelOutcome] != OutcomeError {
+		t.Fatalf("Encode 失败事件不符: %+v", evs[1])
+	}
+	if evs[2].Labels[LabelPattern] != "p:down" || evs[2].Labels[LabelOutcome] != OutcomeError {
+		t.Fatalf("存储失败事件不符: %+v", evs[2])
+	}
+}

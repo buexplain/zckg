@@ -37,11 +37,14 @@ func (q *Queue) schedule(ctx context.Context, e *executor) {
 		}
 		if !q.clock.now().Before(nextTick) {
 			nextTick = q.clock.now().Add(q.cfg.pollInterval)
-			q.runBatches(ctx, "promote", func() (int, error) { return q.scripts.promote(ctx) })
-			q.runBatches(ctx, "reclaim", func() (int, error) {
+			q.runBatches(ctx, "promote", EventPromote, func() (int, error) { return q.scripts.promote(ctx) })
+			q.runBatches(ctx, "reclaim", EventReclaim, func() (int, error) {
 				return q.scripts.reclaim(ctx, durationMs(q.cfg.backoffBase), durationMs(q.cfg.backoffCap),
 					q.cfg.deadMaxLen, truncateLastError(reclaimReasonText))
 			})
+			if q.metrics != nil && ctx.Err() == nil {
+				q.collectDepth(ctx)
+			}
 		}
 
 		// 有空闲槽位就连续 reserve；空队列或槽位满时退出本轮。
@@ -55,13 +58,16 @@ func (q *Queue) schedule(ctx context.Context, e *executor) {
 			res, err := q.scripts.reserve(ctx, token, durationMs(q.cfg.lease))
 			if err != nil {
 				e.releaseSlot(false)
+				q.record(EventReserve, 1, 0, 0, LabelOutcome, OutcomeError)
 				q.reportRedis("reserve", err)
 				break
 			}
 			if res == nil {
 				e.releaseSlot(false)
+				q.record(EventReserve, 1, 0, 0, LabelOutcome, OutcomeEmpty)
 				break
 			}
+			q.record(EventReserve, 1, 0, 0, LabelOutcome, OutcomeHit)
 			e.start(res, token, issued) // 槽位已由本次 tryAcquireSlot 持有
 		}
 
@@ -79,12 +85,17 @@ func (q *Queue) schedule(ctx context.Context, e *executor) {
 }
 
 // runBatches 每类脚本每节拍最多 maxBatchesPerTick 次 EVAL，返回不足 batch 立即停止。
-func (q *Queue) runBatches(ctx context.Context, stage string, fn func() (int, error)) {
+func (q *Queue) runBatches(ctx context.Context, stage, event string, fn func() (int, error)) {
 	for i := 0; i < maxBatchesPerTick; i++ {
 		if ctx.Err() != nil {
 			return
 		}
 		n, err := fn()
+		if err != nil {
+			q.record(event, 0, 0, 0, LabelOutcome, OutcomeError)
+		} else {
+			q.record(event, int64(n), 0, 0, LabelOutcome, OutcomeOK)
+		}
 		q.reportRedis(stage, err)
 		if err != nil || n < batch {
 			return

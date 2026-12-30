@@ -139,6 +139,79 @@ func TestWatchdogConsecutiveFailures(t *testing.T) {
 	e.leases.wait()
 }
 
+// TestWatchdogMetrics 验证续期成功/过期与失租约事件及其 pattern label。
+func TestWatchdogMetrics(t *testing.T) {
+	q, fs, fc, _ := newTestQueueWithSeams(t, WithLease(MinLease))
+	m := newFakeMetrics()
+	q.metrics = m
+	calls := 0
+	fs.renewFn = func() (bool, error) {
+		calls++
+		return calls == 1, nil
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	wd := q.newWatchdog(&reservedTask{id: "id-1", pattern: "p:m", attempt: 1, maxAttempts: 3}, "tok-1", cancel, fc.now())
+	e := newExecutor(q)
+	e.leases.start(wd)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	waitUntil(t, func() bool { return fs.count("renew") == 1 })
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("renew 返回 0 应判失租约")
+	}
+	e.leases.wait()
+
+	evs := m.list()
+	if len(evs) != 3 {
+		t.Fatalf("应发出 2 条 renew + 1 条失租约事件，实际 %d: %+v", len(evs), evs)
+	}
+	if evs[0].Name != EventRenew || evs[0].Labels[LabelOutcome] != OutcomeOK ||
+		evs[1].Name != EventRenew || evs[1].Labels[LabelOutcome] != OutcomeExpired {
+		t.Fatalf("renew outcome 顺序不符: %+v", evs[:2])
+	}
+	if evs[2].Name != EventLeaseLost || evs[2].Labels[LabelPattern] != "p:m" ||
+		evs[2].Labels[LabelQueue] != q.keyPrefix {
+		t.Fatalf("失租约事件不符: %+v", evs[2])
+	}
+}
+
+// TestWatchdogRenewErrorMetrics 验证续期命令失败同时计入 EventRenew 与 EventStorageFailure。
+func TestWatchdogRenewErrorMetrics(t *testing.T) {
+	q, fs, fc, _ := newTestQueueWithSeams(t, WithLease(MinLease))
+	m := newFakeMetrics()
+	q.metrics = m
+	fs.renewFn = func() (bool, error) { return false, errors.New("redis timeout") }
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	wd := q.newWatchdog(&reservedTask{id: "id-1", pattern: "p:e", attempt: 1, maxAttempts: 3}, "tok-1", cancel, fc.now())
+	e := newExecutor(q)
+	e.leases.start(wd)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	waitUntil(t, func() bool { return fs.count("renew") == 1 })
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	e.leases.wait()
+	if !errors.Is(context.Cause(ctx), ErrLeaseLost) {
+		t.Fatalf("连续失败应判失租约，实际取消原因 %v", context.Cause(ctx))
+	}
+
+	if got := m.count(EventRenew); got != 2 {
+		t.Fatalf("应有 2 条 renew error 事件，实际 %d", got)
+	}
+	if got := m.count(EventStorageFailure); got != 2 {
+		t.Fatalf("应有 2 条存储故障事件，实际 %d", got)
+	}
+	if ev, ok := m.find(EventRenew); !ok || ev.Labels[LabelOutcome] != OutcomeError {
+		t.Fatalf("renew 失败 outcome 不符: %+v", ev)
+	}
+}
+
 // TestLeaseSetReleasesFinishedWatchdogs 锁死：任务结束即把看门狗移出在途集合，
 // 避免长跑消费者进程内 leaseSet 无界增长，也让停机 cancelAll 只作用于真正的在途任务。
 func TestLeaseSetReleasesFinishedWatchdogs(t *testing.T) {

@@ -20,6 +20,7 @@ func (q *Queue) shutdown(e *executor, schedDone <-chan struct{}) error {
 		// 正常排空：先置「已停机」，再在 C 内等已发起的确认退出才返回 nil。
 	case <-q.clock.after(q.cfg.shutdownTimeout):
 		result = ErrShutdownTimeout
+		q.record(EventShutdownTimeout, 1, 0, 0)
 		q.logger.Error("zctask: 停机等待超时", "timeout", q.cfg.shutdownTimeout)
 		e.leases.cancelAll(ErrShutdownTimeout)
 		select {

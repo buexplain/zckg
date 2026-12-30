@@ -26,16 +26,16 @@ type DeadTask struct {
 // 先 LRANGE，再按 batch 分批 PIPELINE 批量 HMGET 读取任务记录（不逐 ID 往返，也不把 limit 条塞进单次 pipeline）。
 func (q *Queue) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 	if limit <= 0 {
+		q.record(EventDeadList, 1, 0, 0, LabelOutcome, OutcomeError)
 		return nil, fmt.Errorf("zctask: DeadTasks 的 limit 必须 > 0，实际 %d", limit)
 	}
 	ids, err := q.client.LRange(ctx, q.keys.dead, 0, int64(limit)-1).Result()
 	if err != nil {
+		q.record(EventDeadList, 1, 0, 0, LabelOutcome, OutcomeError)
+		q.reportRedis("deadTasks", err)
 		return nil, fmt.Errorf("zctask: 读取死信列表失败: %w", err)
 	}
 	out := make([]DeadTask, 0, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
 
 	step := batch
 	if step <= 0 {
@@ -51,6 +51,8 @@ func (q *Queue) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 		_, execErr := pipe.Exec(ctx)
 		pipe.Discard()
 		if execErr != nil && !errors.Is(execErr, redis.Nil) {
+			q.record(EventDeadList, 1, 0, 0, LabelOutcome, OutcomeError)
+			q.reportRedis("deadTasks", execErr)
 			return nil, fmt.Errorf("zctask: 批量读取死信记录失败: %w", execErr)
 		}
 		for i, cmd := range cmds {
@@ -59,6 +61,7 @@ func (q *Queue) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 			}
 		}
 	}
+	q.record(EventDeadList, 1, 0, 0, LabelOutcome, OutcomeOK)
 	return out, nil
 }
 
@@ -134,6 +137,7 @@ func hgetInt(v any) (int64, bool) {
 func (q *Queue) ReplayDead(ctx context.Context, id TaskID, opts ...EnqueueOption) (bool, error) {
 	ec, err := parseEnqueueOptions(opts...)
 	if err != nil {
+		q.record(EventDeadReplay, 1, 0, 0, LabelOutcome, OutcomeError)
 		return false, err
 	}
 	var maxAttempts *int
@@ -143,7 +147,13 @@ func (q *Queue) ReplayDead(ctx context.Context, id TaskID, opts ...EnqueueOption
 	}
 	ok, err := q.scripts.replayDead(ctx, id, delayMs(ec.delay), maxAttempts)
 	if err != nil {
+		q.record(EventDeadReplay, 1, 0, 0, LabelOutcome, OutcomeError)
 		return false, fmt.Errorf("zctask: 重放死信失败 id=%s: %w", id, err)
+	}
+	if ok {
+		q.record(EventDeadReplay, 1, 0, 0, LabelOutcome, OutcomeHit)
+	} else {
+		q.record(EventDeadReplay, 1, 0, 0, LabelOutcome, OutcomeMiss)
 	}
 	return ok, nil
 }
@@ -152,7 +162,13 @@ func (q *Queue) ReplayDead(ctx context.Context, id TaskID, opts ...EnqueueOption
 func (q *Queue) DeleteDead(ctx context.Context, id TaskID) (bool, error) {
 	ok, err := q.scripts.deleteDead(ctx, id)
 	if err != nil {
+		q.record(EventDeadDelete, 1, 0, 0, LabelOutcome, OutcomeError)
 		return false, fmt.Errorf("zctask: 删除死信失败 id=%s: %w", id, err)
+	}
+	if ok {
+		q.record(EventDeadDelete, 1, 0, 0, LabelOutcome, OutcomeHit)
+	} else {
+		q.record(EventDeadDelete, 1, 0, 0, LabelOutcome, OutcomeMiss)
 	}
 	return ok, nil
 }

@@ -19,7 +19,7 @@ func finalizeForTest(t *testing.T, q *Queue, task *reservedTask, token string, e
 	defer q.life.finishConfirm()
 	defer q.life.untrackConfirm(ticket)
 	defer ticket.cancel()
-	q.finalize(ticket.ctx, task, token, err, stage)
+	q.finalize(ticket.ctx, task, token, err, stage, 0)
 }
 
 // task 构造确认路径所需的最小任务快照。
@@ -155,7 +155,7 @@ func TestFinalizeTracksConfirmTicket(t *testing.T) {
 		defer q.life.finishConfirm()
 		defer q.life.untrackConfirm(ticket)
 		defer ticket.cancel()
-		q.finalize(ticket.ctx, task("id-10", "p:a", 1, 3), "tok-10", nil, stageNone)
+		q.finalize(ticket.ctx, task("id-10", "p:a", 1, 3), "tok-10", nil, stageNone, 0)
 	}()
 	<-started
 	q.life.cancelPendingConfirms() // 模拟窗口 C 到点：取消在飞确认的预算 ctx
@@ -166,5 +166,56 @@ func TestFinalizeTracksConfirmTicket(t *testing.T) {
 	}
 	if n := len(q.life.confirm.tickets); n != 0 {
 		t.Fatalf("确认返回后应注销登记，实际残留 %d", n)
+	}
+}
+
+// TestFinalizeMetrics 验证确认路径四类 outcome、阶段 label 与 handler 耗时透传。
+func TestFinalizeMetrics(t *testing.T) {
+	q, fs, _, _ := newTestQueueWithSeams(t)
+	m := newFakeMetrics()
+	q.metrics = m
+
+	finalizeForTest(t, q, task("id-1", "p:ok", 1, 3), "tok-1", nil, stageNone)
+	finalizeForTest(t, q, task("id-2", "p:retry", 1, 3), "tok-2", errors.New("retry me"), stageHandle)
+	finalizeForTest(t, q, task("id-3", "p:dead", 1, 3), "tok-3", errors.New("bad json"), stageDecode)
+	fs.ackFn = func() (bool, error) { return false, nil }
+	finalizeForTest(t, q, task("id-4", "p:lost", 1, 3), "tok-4", nil, stageNone)
+
+	evs := m.list()
+	if len(evs) != 4 {
+		t.Fatalf("应发出 4 条 EventTaskFinished，实际 %d", len(evs))
+	}
+	for _, e := range evs {
+		if e.Name != EventTaskFinished || e.Count != 1 || e.Labels[LabelQueue] != q.keyPrefix {
+			t.Fatalf("公共字段不符: %+v", e)
+		}
+	}
+	for i, want := range []struct{ pattern, stage, outcome string }{
+		{"p:ok", "none", OutcomeSuccess},
+		{"p:retry", "handle", OutcomeRetry},
+		{"p:dead", "decode", OutcomeDeadLetter},
+		{"p:lost", "none", OutcomeLeaseLost},
+	} {
+		e := evs[i]
+		if e.Labels[LabelPattern] != want.pattern || e.Labels[LabelStage] != want.stage ||
+			e.Labels[LabelOutcome] != want.outcome {
+			t.Fatalf("第 %d 条事件不符: %+v，期望 %+v", i+1, e.Labels, want)
+		}
+	}
+
+	ticket := q.life.tryBeginConfirm()
+	if ticket == nil {
+		t.Fatal("确认准入失败")
+	}
+	defer q.life.finishConfirm()
+	defer q.life.untrackConfirm(ticket)
+	defer ticket.cancel()
+	q.finalize(ticket.ctx, task("id-5", "p:dur", 1, 3), "tok-5", nil, stageNone, 123*time.Millisecond)
+	got := m.list()
+	if len(got) != 5 {
+		t.Fatalf("应发出 5 条事件，实际 %d", len(got))
+	}
+	if got[4].Duration != 123*time.Millisecond {
+		t.Fatalf("handler 耗时应透传，实际 %v", got[4].Duration)
 	}
 }
