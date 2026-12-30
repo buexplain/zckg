@@ -288,9 +288,9 @@ gofmt -l .   # 输出应为空；Windows CRLF 工作区需逐文件剥 \r 复判
 | zcquit   | 98.4% |
 | zclock   | 100.0% |
 | zccron   | 94.7% |
-| zctask   | 90.9% |
+| zctask   | 93.1% |
 
-> 语句覆盖率：2026-12-29 全环境实测（`go test ./... -count=1 -cover`，zchttp / zclock / zctask 另经 `-p 1` 串行复测确认）。zclock 100.0% 需 Redis 可达，zcdb 99.0% 需 MySQL / PostgreSQL 可达；zccron 94.7% 与 zctask 90.9% 均为各自包内 `-cover` 口径，独立包 `zccron/integration`、`zctask/integration` 未计入。复现时 MySQL / PostgreSQL / Redis 均需可达，建议加 `-p 1` 串行执行以避免 zclock 的 `CLIENT PAUSE` 用例干扰共用 Redis 上的并发测试；尤其 `zccron/integration` 在 Redis 不可达时会直接失败而非跳过。zcconfig 未覆盖语句仅剩 `config.go` 中 1 条不可达的 `return def`（`Config` 循环之后）；数值转换安全子集与 `.env` 解析（dotenv 常用语法、fail-fast、脱敏错误）均已由测试锁死。
+> 语句覆盖率：2026-12-30 全环境实测（`go test -p 1 ./... -count=1 -cover`）。zclock 100.0% 需 Redis 可达，zcdb 99.0% 需 MySQL / PostgreSQL 可达；zccron 94.7% 与 zctask 93.1% 均为各自包内 `-cover` 口径，独立包 `zccron/integration`、`zctask/integration` 未计入。复现时 MySQL / PostgreSQL / Redis 均需可达，须加 `-p 1` 串行执行以避免 zclock 的 `CLIENT PAUSE` 用例干扰共用 Redis 上的并发测试（zctask 在并行模式下因共享 Redis 与时序抖动会有 93.1% ~ 93.6% 的浮动，本表以串行口径为准）；尤其 `zccron/integration` 在 Redis 不可达时会直接失败而非跳过。zcconfig 未覆盖语句仅剩 `config.go` 中 1 条不可达的 `return def`（`Config` 循环之后）；数值转换安全子集与 `.env` 解析（dotenv 常用语法、fail-fast、脱敏错误）均已由测试锁死。
 
 本地准备 MySQL / PostgreSQL / Redis 测试环境：
 
