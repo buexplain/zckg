@@ -24,6 +24,9 @@ type DeadTask struct {
 
 // DeadTasks 按最新在前返回最多 limit 条死信；limit <= 0 返回 error，列表为空返回空切片。
 // 先 LRANGE，再按 batch 分批 PIPELINE 批量 HMGET 读取任务记录（不逐 ID 往返，也不把 limit 条塞进单次 pipeline）。
+// 存储故障按 deadTasks 阶段整体收敛：任一命令失败即 reportRedis(err) 并返回，
+// 整操作成功才 reportRedis(nil) 清除收敛标记——只报失败会让标记永久驻留，
+// 该阶段后续故障不再记 ERROR、恢复 INFO 永不触发（见 dead_test.go 的 TestDeadTasksStageRecovery）。
 func (q *Queue) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 	if limit <= 0 {
 		q.record(EventDeadList, 1, 0, 0, LabelOutcome, OutcomeError)
@@ -61,6 +64,7 @@ func (q *Queue) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 			}
 		}
 	}
+	q.reportRedis("deadTasks", nil)
 	q.record(EventDeadList, 1, 0, 0, LabelOutcome, OutcomeOK)
 	return out, nil
 }

@@ -186,6 +186,56 @@ func TestDeadTasksMetrics(t *testing.T) {
 	}
 }
 
+// TestDeadTasksStageRecovery 锁死死信列表阶段的收敛状态可恢复：
+// 失败后成功必须清除 active 标记，再次失败必须重新记 ERROR。
+// 依赖 Redis：默认 127.0.0.1:6379（ZCTASK_TEST_REDIS_ADDR 可覆盖），不可达时 t.Skip。
+func TestDeadTasksStageRecovery(t *testing.T) {
+	client := newTestRedis(t)
+	cl := &captureLogger{}
+	q := newTestQueue(t, client)
+	q.logger = slog.New(cl.Handler())
+	ctx := context.Background()
+
+	// LRange 失败（WRONGTYPE）：首次记 ERROR 并置收敛标记。
+	if err := client.Set(ctx, q.keys.dead, "wrong", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.DeadTasks(ctx, 10); err == nil {
+		t.Fatal("dead key 类型错误应返回 error")
+	}
+	if cl.Count(slog.LevelError) != 1 {
+		t.Fatalf("首次失败应记 1 条 ERROR，实际 %d", cl.Count(slog.LevelError))
+	}
+	if !q.failures.active["deadTasks"] {
+		t.Fatal("失败后应置 deadTasks 收敛标记")
+	}
+
+	// 成功路径必须过 reportRedis(nil)：清除标记并记恢复 INFO。
+	if err := client.Del(ctx, q.keys.dead).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.DeadTasks(ctx, 10); err != nil {
+		t.Fatalf("恢复后应成功: %v", err)
+	}
+	if q.failures.active["deadTasks"] {
+		t.Fatal("成功后应清除 deadTasks 收敛标记，否则该阶段后续故障被永久静默")
+	}
+	if cl.Count(slog.LevelInfo) != 1 {
+		t.Fatalf("恢复应记 1 条 INFO，实际 %d\n%s", cl.Count(slog.LevelInfo), cl.String())
+	}
+
+	// 再次失败必须重新记 ERROR（回归锁死：修复前此处为 0）。
+	if err := client.Set(ctx, q.keys.dead, "wrong", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.DeadTasks(ctx, 10); err == nil {
+		t.Fatal("dead key 类型错误应返回 error")
+	}
+	if cl.Count(slog.LevelError) != 2 {
+		t.Fatalf("恢复后再次失败应重新记 ERROR，实际 %d\n%s", cl.Count(slog.LevelError), cl.String())
+	}
+}
+
 func TestDeadTasksRedisIntegration(t *testing.T) {
 	client := newTestRedis(t)
 	q := newTestQueue(t, client, WithDeadLetterMaxLen(1000))

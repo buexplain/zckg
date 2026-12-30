@@ -136,8 +136,9 @@ Redis 故障按阶段收敛（同阶段首次 ERROR，持续故障不刷屏，�
 1. **锁外与非阻塞**：`Metrics.Record` 是用户回调，所有埋点位于 `e.mu`、`l.confirm.mu`、`l.regMu` 之外；`reportRedis` 先发 `EventStorageFailure` 再加 `q.failures.mu`，避免把回调带进锁内。`Record` 不得阻塞，否则会拖长停机窗口 C 与确认预算 ctx。
 2. **故障计数与日志收敛分离**：`reportRedis` 对同一阶段只记第一条 ERROR，但 `EventStorageFailure` 每次失败都计数；`queue_test.go` 的 `TestReportRedisConvergenceWithMetrics` 锁死该分离。
 3. **耗时口径**：`EventTaskFinished.Duration` 由 `executor.go` 在 `runTask` 前后用可注入 `clockFace` 测得，与 `finalize` 的确认结果合并发出；`LabelStage` 取 `failureStage.String()`，`deadLetter` 判定与日志级别共用 `finalize.go` 的同一布尔值。
-4. **深度采集**：`queue_metrics.go` 的 `collectDepth` 仅在注入 Metrics 且轮询节拍到期时由 `scheduler.go` 调用，随 `schedDone` 退出，不破坏「Run 返回后无后台 Redis 调用」不变量。`now` 统一取 Redis `TIME`，与 delayed/processing 的 score 同源；单项命令失败按 `metrics:<stage>` 收敛日志并跳过该仪表。
-5. **高基数与多实例**：`task_id`、`last_error` 不进 label；同一 `keyPrefix` 多实例采集的是同一全局 key 的 gauge，告警按队列聚合而非按实例累加。
+4. **深度采集**：`queue_metrics.go` 的 `collectDepth` 仅在注入 Metrics 且轮询节拍到期时由 `scheduler.go` 调用，随 `schedDone` 退出，不破坏「Run 返回后无后台 Redis 调用」不变量。`now` 统一取 Redis `TIME`，与 delayed/processing 的 score 同源；单项命令失败按 `metrics:<stage>` 收敛日志并跳过该仪表，成功则清除该阶段收敛状态。
+5. **收敛状态必须可恢复**：`reportRedis` 靠 `q.failures.active[stage]` 收敛，因此每个上报阶段**必须在成功路径也调 `reportRedis(stage, nil)`**——只在失败路径上报会让标记永久驻留，该阶段后续故障不再记 ERROR、恢复 INFO 永不触发。`deadTasks` 按整操作粒度收敛（任一命令失败即上报并返回，整操作成功才清除），避免「LRange 成功、pipeline 失败」交替输出 INFO/ERROR 破坏收敛；`dead_test.go` 的 `TestDeadTasksStageRecovery` 与 `queue_metrics_test.go` 的 `TestDepthSampleStageRecovery` 锁死该语义。
+6. **高基数与多实例**：`task_id`、`last_error` 不进 label；同一 `keyPrefix` 多实例采集的是同一全局 key 的 gauge，告警按队列聚合而非按实例累加。
 
 ## 测试布局与门控
 

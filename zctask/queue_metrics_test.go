@@ -2,6 +2,8 @@ package zctask
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -94,5 +96,41 @@ func TestCollectDepthStorageFailure(t *testing.T) {
 	}
 	if ev, _ := m.find(EventStorageFailure); ev.Labels[LabelStage] != "metrics:time" {
 		t.Fatalf("故障阶段不符: %+v", ev.Labels)
+	}
+}
+
+// TestDepthSampleStageRecovery 锁死深度采集阶段的收敛状态可恢复：
+// 失败后成功必须清除 active 标记，再次失败必须重新记 ERROR。
+// 只在失败路径调 reportRedis 会让标记永久驻留，该阶段后续故障被永久静默。
+func TestDepthSampleStageRecovery(t *testing.T) {
+	q, _, _, cl := newTestQueueWithSeams(t)
+	m := newFakeMetrics()
+	q.metrics = m
+	boom := errors.New("connection reset")
+
+	q.depthSample("ready", EventQueueDepthReady, 0, boom)
+	if cl.Count(slog.LevelError) != 1 {
+		t.Fatalf("首次失败应记 1 条 ERROR，实际 %d", cl.Count(slog.LevelError))
+	}
+	// 成功路径必须过 reportRedis(nil)：清除标记并记恢复 INFO。
+	q.depthSample("ready", EventQueueDepthReady, 3, nil)
+	if q.failures.active["metrics:ready"] {
+		t.Fatal("成功后应清除 metrics:ready 收敛标记，否则该阶段后续故障被永久静默")
+	}
+	if cl.Count(slog.LevelInfo) != 1 {
+		t.Fatalf("恢复应记 1 条 INFO，实际 %d", cl.Count(slog.LevelInfo))
+	}
+	// 再次失败必须重新记 ERROR（回归锁死：修复前此处为 0）。
+	q.depthSample("ready", EventQueueDepthReady, 0, boom)
+	if cl.Count(slog.LevelError) != 2 {
+		t.Fatalf("恢复后再次失败应重新记 ERROR，实际 %d\n%s", cl.Count(slog.LevelError), cl.String())
+	}
+	if got := m.count(EventStorageFailure); got != 2 {
+		t.Fatalf("两次失败应各计 1 次 EventStorageFailure，实际 %d", got)
+	}
+	// 各阶段互不干扰：processing 首次失败独立记 ERROR。
+	q.depthSample("processing", EventQueueDepthProcessing, 0, boom)
+	if cl.Count(slog.LevelError) != 3 {
+		t.Fatalf("不同阶段各自首次记 ERROR，实际 %d", cl.Count(slog.LevelError))
 	}
 }
