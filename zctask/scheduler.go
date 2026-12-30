@@ -62,6 +62,9 @@ func (q *Queue) schedule(ctx context.Context, e *executor) {
 				q.reportRedis("reserve", err)
 				break
 			}
+			// 成功路径必须过 reportRedis(nil)：只报失败会让收敛标记永久驻留，
+			// 该阶段后续故障不再记 ERROR、恢复 INFO 永不触发（见 scheduler_test.go 的 TestReserveStageRecovery）。
+			q.reportRedis("reserve", nil)
 			if res == nil {
 				e.releaseSlot(false)
 				q.record(EventReserve, 1, 0, 0, LabelOutcome, OutcomeEmpty)

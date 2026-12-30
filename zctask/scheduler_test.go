@@ -271,3 +271,54 @@ func TestReserveMetrics(t *testing.T) {
 		})
 	}
 }
+
+// TestReserveStageRecovery 锁死 reserve 阶段的收敛状态可恢复：
+// 失败后成功必须清除 active 标记，再次失败必须重新记 ERROR。
+// 只在失败路径调 reportRedis 会让标记永久驻留，该阶段后续故障被永久静默。
+// 不注入 Metrics，避免节拍到期时 collectDepth 访问真实 Redis 干扰断言。
+func TestReserveStageRecovery(t *testing.T) {
+	q, fs, fc, cl := newTestQueueWithSeams(t, WithPollInterval(10*time.Millisecond))
+	boom := errors.New("redis down")
+	var calls atomic.Int32
+	fs.reserveFn = func() (*reservedTask, error) {
+		switch calls.Add(1) {
+		case 1, 3:
+			return nil, boom
+		default:
+			return nil, nil // empty：reserve 成功路径
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	e := newExecutor(q)
+	done := make(chan struct{})
+	go func() {
+		q.schedule(ctx, e)
+		close(done)
+	}()
+
+	// 第一次 reserve 失败：记 ERROR 并置收敛标记，随后进入等待。
+	waitUntil(t, func() bool { return fs.count("reserve") >= 1 })
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(10 * time.Millisecond) })
+	fc.advance(10 * time.Millisecond)
+
+	// 第二次 reserve 成功（empty）：必须过 reportRedis(nil) 清除标记并记恢复 INFO。
+	waitUntil(t, func() bool { return fs.count("reserve") >= 2 })
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(10 * time.Millisecond) })
+	fc.advance(10 * time.Millisecond)
+
+	// 第三次 reserve 再次失败：必须重新记 ERROR（回归锁死：修复前此处为 0）。
+	waitUntil(t, func() bool { return fs.count("reserve") >= 3 })
+	cancel()
+	<-done
+
+	if got := cl.Count(slog.LevelError); got != 2 {
+		t.Fatalf("两次失败应各记 1 条 ERROR，实际 %d\n%s", got, cl.String())
+	}
+	if got := cl.Count(slog.LevelInfo); got != 1 {
+		t.Fatalf("恢复应记 1 条 INFO，实际 %d\n%s", got, cl.String())
+	}
+	if !q.failures.active["reserve"] {
+		t.Fatal("末次失败后应重新置 reserve 收敛标记")
+	}
+}
