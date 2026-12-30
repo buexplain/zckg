@@ -322,3 +322,55 @@ func TestReserveStageRecovery(t *testing.T) {
 		t.Fatal("末次失败后应重新置 reserve 收敛标记")
 	}
 }
+
+// TestReserveRealRedisErrorMetrics 锁死真实 Redis 故障经 reserve wrapper 透传后，
+// scheduler 会发 EventReserve(error) 与 EventStorageFailure(stage=reserve)。
+// 修复前 wrapper 吞错，本用例等不到任何事件；无 Redis 时按门控 Skip。
+func TestReserveRealRedisErrorMetrics(t *testing.T) {
+	client := newTestRedis(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := newTestQueue(t, client, WithPollInterval(time.Hour))
+	// 让 reserve 读 KEYS[5] 时命中 WRONGTYPE；promote/reclaim 在空队列下不碰 KEYS[5]。
+	if err := client.Set(ctx, q.keys.tasks, "not-a-hash", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.RPush(ctx, q.keys.ready, "ghost-id").Err(); err != nil {
+		t.Fatal(err)
+	}
+	m := newFakeMetrics()
+	q.metrics = m
+	done := make(chan struct{})
+	go func() {
+		q.schedule(ctx, newExecutor(q))
+		close(done)
+	}()
+	waitUntil(t, func() bool {
+		for _, ev := range m.list() {
+			if ev.Name == EventReserve && ev.Labels[LabelOutcome] == OutcomeError {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	<-done
+	q.life.markStoppedForConfirm()
+	q.life.waitConfirm()
+
+	var gotReserveError, gotStorageFailure bool
+	for _, ev := range m.list() {
+		if ev.Name == EventReserve && ev.Labels[LabelOutcome] == OutcomeError {
+			gotReserveError = true
+		}
+		if ev.Name == EventStorageFailure && ev.Labels[LabelStage] == "reserve" {
+			gotStorageFailure = true
+		}
+	}
+	if !gotReserveError {
+		t.Fatal("真实 Redis 故障下应记 EventReserve(error)")
+	}
+	if !gotStorageFailure {
+		t.Fatal("真实 Redis 故障下应发 EventStorageFailure(stage=reserve)")
+	}
+}

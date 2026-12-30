@@ -2,6 +2,7 @@ package zctask
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -27,7 +28,7 @@ type scriptContract struct {
 var scriptContracts = []scriptContract{
 	{"enqueue", []string{"id", "type", "payload", "delayMs", "maxAttempts"}, "nil", 6},
 	{"promote", nil, "0 ~ batch 条数", 1},
-	{"reserve", []string{"token", "leaseMs"}, "7 项数组 / 空", 3},
+	{"reserve", []string{"token", "leaseMs"}, "7 项数组 / 空 / Redis 错误原样返回", 3},
 	{"renew", []string{"id", "token", "leaseMs"}, "0/1", 4},
 	{"ack", []string{"id", "token"}, "0/1", 3},
 	{"fail", []string{"id", "token", "permanent", "lastError", "baseMs", "capMs", "deadMaxLen"}, "0/1", 8},
@@ -358,4 +359,78 @@ func TestScriptsRedisIntegration(t *testing.T) {
 		}
 		assertInvariants(t, client, k)
 	})
+}
+
+// TestReserveErrorPropagation 锁死 reserve wrapper 不吞真实 Redis 错误。
+// 修复前判断顺序为 `errors.Is(err, redis.Nil) || v == nil` 先于 `err != nil`，
+// 而 go-redis 出错时 v 恰为 nil，导致连接错误与 context 取消都返回 (nil, nil)，
+// scheduler 因而把存储故障当作空队列静默跳过（不记 EventStorageFailure）。
+func TestReserveErrorPropagation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		addr     string
+		canceled bool
+		wantErr  error
+	}{
+		{name: "connection_error", addr: "127.0.0.1:1"},
+		{name: "context_canceled", addr: testRedisAddr(), canceled: true, wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := redis.NewClient(&redis.Options{Addr: tc.addr, MaxRetries: 0})
+			t.Cleanup(func() {
+				if err := client.Close(); err != nil {
+					t.Errorf("关闭 Redis 客户端: %v", err)
+				}
+			})
+			ctx := context.Background()
+			if tc.canceled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			s := newRedisScripts(client, newQueueKeys("{zctask:test}:reserve_err"))
+			task, err := s.reserve(ctx, "tok", 30000)
+			if err == nil {
+				t.Fatalf("真实 Redis 错误不应被吞成 (nil, nil)，实际 task=%+v", task)
+			}
+			if errors.Is(err, redis.Nil) {
+				t.Fatalf("非 redis.Nil 错误不应归一化为 redis.Nil: %v", err)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("错误链应包含 %v，实际 %v", tc.wantErr, err)
+			}
+			if task != nil {
+				t.Fatalf("出错时 task 应为 nil，实际 %+v", task)
+			}
+		})
+	}
+}
+
+// TestReserveErrorPropagationRedisIntegration 用 WRONGTYPE 验证真实 EVAL 脚本错误原样透传，
+// 并以空队列 (nil, nil) 作对照。无 Redis 时按门控 Skip，连通后的错误视为真实失败。
+func TestReserveErrorPropagationRedisIntegration(t *testing.T) {
+	client := newTestRedis(t)
+	ctx := context.Background()
+	q := newTestQueue(t, client)
+
+	if task, err := q.scripts.reserve(ctx, "tok-empty", 30000); err != nil || task != nil {
+		t.Fatalf("空队列应返回 (nil, nil)，实际 %+v %v", task, err)
+	}
+	// 让 reserve 脚本读 KEYS[5] 时命中 WRONGTYPE，且 ready 中有条目触发读取。
+	if err := client.Set(ctx, q.keys.tasks, "not-a-hash", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.RPush(ctx, q.keys.ready, "ghost-id").Err(); err != nil {
+		t.Fatal(err)
+	}
+	task, err := q.scripts.reserve(ctx, "tok-wrong", 30000)
+	if err == nil || errors.Is(err, redis.Nil) {
+		t.Fatalf("WRONGTYPE 应透传真实 Redis 错误，实际 task=%+v err=%v", task, err)
+	}
+	if !strings.Contains(err.Error(), "WRONGTYPE") {
+		t.Fatalf("错误文本应含 WRONGTYPE，实际 %v", err)
+	}
+	if task != nil {
+		t.Fatalf("出错时 task 应为 nil，实际 %+v", task)
+	}
 }

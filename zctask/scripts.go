@@ -112,13 +112,19 @@ func (s *redisScripts) promote(ctx context.Context) (int, error) {
 }
 
 // reserve：ARGV token, leaseMs；返回 7 项数组或空数组（未取到有效任务）。
+// 仅 redis.Nil（或 err == nil 且 v == nil）代表未取到；其余 Redis 错误必须原样返回，
+// 否则 scheduler 会把真实存储故障当作空队列静默跳过，既不记 EventStorageFailure
+// 也不发 EventReserve 的 error outcome（见 scripts_test.go 的 TestReserveErrorPropagation）。
 func (s *redisScripts) reserve(ctx context.Context, token string, leaseMs int64) (*reservedTask, error) {
 	v, err := s.eval(ctx, reserveScriptSource, token, leaseMs).Result()
-	if errors.Is(err, redis.Nil) || v == nil {
+	if errors.Is(err, redis.Nil) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if v == nil {
+		return nil, nil
 	}
 	items, ok := v.([]interface{})
 	if !ok {

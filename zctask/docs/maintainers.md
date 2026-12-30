@@ -92,7 +92,7 @@ errors.go     导出错误、MinLease、classify(stage, err) 分类纯函数、f
 |---|---|---|
 | `enqueue` | `id`、`type`、`payload`、`delayMs`、`maxAttempts` | 无（nil，`redis.Nil` 视为成功） |
 | `promote` | 无 | 本次晋级条数 `0 ~ batch` |
-| `reserve` | `token`、`leaseMs` | 命中时 7 项数组 `id/type/payload/attempts/max_attempts/created_at/run_at`，空数组或 nil 表示未取到 |
+| `reserve` | `token`、`leaseMs` | 命中时 7 项数组 `id/type/payload/attempts/max_attempts/created_at/run_at`，空数组或 `redis.Nil` 表示未取到；其余 Redis 错误原样返回，不得当作空队列静默吞掉 |
 | `renew` | `id`、`token`、`leaseMs` | `1` 续期成功 / `0` 不匹配 |
 | `ack` | `id`、`token` | `1` 确认生效 / `0` 校验未通过 |
 | `fail` | `id`、`token`、`permanent`、`lastError`、`baseMs`、`capMs`、`deadMaxLen` | `1` 确认生效 / `0` 校验未通过 |
