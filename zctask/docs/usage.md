@@ -327,7 +327,7 @@ func WithMetrics(m Metrics) Option
 
 | 事件常量 | 值 | 语义与字段 |
 |---|---|---|
-| `EventEnqueue` | `zctask.enqueue` | 投递，Count=1；带 `LabelPattern`、`LabelOutcome`（`ok`/`error`） |
+| `EventEnqueue` | `zctask.enqueue` | 投递，Count=1；带 `LabelOutcome`（`ok`/`error`）；`LabelPattern` 仅在 Pattern 可得时携带（选项非法或任务为 nil 的前置校验失败发生在读取 Pattern 之前，此时无该 label） |
 | `EventPromote` | `zctask.promote` | 延迟晋级，Count=本次晋级条数；带 `LabelOutcome`（`ok`/`error`） |
 | `EventReclaim` | `zctask.reclaim` | 过期租约回收，Count=本次扫描条数；带 `LabelOutcome`（`ok`/`error`） |
 | `EventReserve` | `zctask.reserve` | 取任务，Count=1；带 `LabelOutcome`（`hit`/`empty`/`error`） |

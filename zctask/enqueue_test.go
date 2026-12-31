@@ -164,4 +164,23 @@ func TestEnqueueMetrics(t *testing.T) {
 	if evs[2].Labels[LabelPattern] != "p:down" || evs[2].Labels[LabelOutcome] != OutcomeError {
 		t.Fatalf("存储失败事件不符: %+v", evs[2])
 	}
+
+	// 前置校验失败（任务 nil / Pattern 为空）发生在读取 Pattern 之前：
+	// EventEnqueue 只带 queue 与 outcome，不携带 LabelPattern（与 usage.md 事件表一致）。
+	if _, err := q.Enqueue(ctx, nil); err == nil {
+		t.Fatal("任务为 nil 应返回 error")
+	}
+	if _, err := q.Enqueue(ctx, &stubTask{pattern: ""}); err == nil {
+		t.Fatal("Pattern 为空应返回 error")
+	}
+	evs = m.list()[len(evs):]
+	if len(evs) != 2 {
+		t.Fatalf("前置校验失败应发出 2 条事件，实际 %d", len(evs))
+	}
+	for _, e := range evs {
+		if e.Name != EventEnqueue || e.Count != 1 || e.Labels[LabelQueue] != q.keyPrefix ||
+			e.Labels[LabelOutcome] != OutcomeError || len(e.Labels) != 2 {
+			t.Fatalf("前置校验失败事件应仅含 queue 与 outcome、无 LabelPattern: %+v", e)
+		}
+	}
 }
