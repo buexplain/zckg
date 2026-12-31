@@ -240,6 +240,66 @@ func TestLeaseSetReleasesFinishedWatchdogs(t *testing.T) {
 	e.leases.wait()
 }
 
+// TestWatchdogExitClearsRenewStage 锁死：看门狗退出时若最近一次续期上报为失败，
+// 必须静默清除 renew 阶段收敛标记（不记恢复 INFO，故障并未恢复而是阶段流量随任务终止）。
+// 否则队列空闲后标记滞留，后续任务的首次续期失败不再记 ERROR
+// （EventStorageFailure 逐次计数不受收敛影响，本缺陷只影响日志）。
+func TestWatchdogExitClearsRenewStage(t *testing.T) {
+	q, fs, fc, cl := newTestQueueWithSeams(t, WithLease(MinLease))
+	fs.renewFn = func() (bool, error) { return false, errors.New("redis timeout") }
+	renewStageActive := func() bool {
+		q.failures.mu.Lock()
+		defer q.failures.mu.Unlock()
+		return q.failures.active["renew"]
+	}
+
+	// 第一只看门狗：两轮失败后判失租约退出。
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	wd := q.newWatchdog(&reservedTask{id: "id-1", pattern: "p", attempt: 1, maxAttempts: 3}, "tok-1", cancel, fc.now())
+	e := newExecutor(q)
+	e.leases.start(wd)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	waitUntil(t, func() bool { return fs.count("renew") == 1 })
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("连续失败应判失租约")
+	}
+	e.leases.wait()
+
+	// 收敛下两轮续期失败只记 1 条 ERROR，失租约判定另记 1 条，共 2 条。
+	if got := cl.Count(slog.LevelError); got != 2 {
+		t.Fatalf("首轮续期失败 + 失租约应共 2 条 ERROR，实际 %d\n%s", got, cl.String())
+	}
+	if renewStageActive() {
+		t.Fatal("看门狗退出后 renew 收敛标记应被清除，否则后续任务的首次续期失败被静默")
+	}
+	if got := cl.Count(slog.LevelInfo); got != 0 {
+		t.Fatalf("退出清除是静默的，不应记恢复 INFO，实际 %d\n%s", got, cl.String())
+	}
+
+	// 后续新任务的看门狗：首轮续期失败必须重新按首次 ERROR 收敛
+	// （修复前滞留标记会吞掉这条 ERROR，只记失租约 1 条）。
+	wd2 := q.newWatchdog(&reservedTask{id: "id-2", pattern: "p", attempt: 1, maxAttempts: 3}, "tok-2", cancel, fc.now())
+	e.leases.start(wd2)
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	waitUntil(t, func() bool { return fs.count("renew") == 3 })
+	waitUntil(t, func() bool { return fc.hasWaiterFromNow(MinLease / 3) })
+	fc.advance(MinLease / 3)
+	e.leases.wait()
+	if got := cl.Count(slog.LevelError); got != 4 {
+		t.Fatalf("新任务首轮续期失败应重新记 ERROR（2+2=4 条），实际 %d\n%s", got, cl.String())
+	}
+	if renewStageActive() {
+		t.Fatal("第二只看门狗退出后 renew 收敛标记同样应被清除")
+	}
+}
+
 // waitUntil 给 fakeClock 驱动的 goroutine 留出执行时间，带硬超时避免挂住套件。
 func waitUntil(t *testing.T, cond func() bool) {
 	t.Helper()

@@ -113,6 +113,15 @@ func (q *Queue) reportRedis(stage string, err error) {
 	}
 }
 
+// clearRedisStage 静默清除阶段的收敛标记，不记恢复 INFO：
+// 供「上报失败后该阶段流量随任务终止」的路径（看门狗退出，见 lease.go）使用。
+// 故障并未恢复而是不再有调用，清除后下一次故障重新按首次 ERROR 收敛。
+func (q *Queue) clearRedisStage(stage string) {
+	q.failures.mu.Lock()
+	defer q.failures.mu.Unlock()
+	delete(q.failures.active, stage)
+}
+
 func (q *Queue) taskAttrs(id TaskID, pattern string) []any {
 	return []any{"task_id", string(id), "pattern", pattern}
 }

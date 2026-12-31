@@ -40,6 +40,9 @@ type watchdog struct {
 	ended   atomic.Bool
 	stopCh  chan struct{}
 	once    sync.Once
+	// lastReportFailed 记录最近一次 reportRedis("renew", …) 是否为失败：
+	// 看门狗退出时据此静默清除 renew 阶段收敛标记，避免标记滞留导致后续任务的首次续期失败被静默。
+	lastReportFailed bool
 }
 
 // newWatchdog 以 reservedTask 携带日志字段（task_id/pattern/attempt）；
@@ -65,6 +68,14 @@ func (w *watchdog) stop() {
 }
 
 func (w *watchdog) run() {
+	// 退出路径统一收口：看门狗退出后 renew 阶段可能再无流量（任务终止且队列空闲），
+	// 最近一次上报为失败时滞留的 active 标记会让后续任务的首次续期失败不再记 ERROR。
+	// 静默清除（不记恢复 INFO）：故障并未恢复，见 lease_test.go 的 TestWatchdogExitClearsRenewStage。
+	defer func() {
+		if w.lastReportFailed {
+			w.q.clearRedisStage("renew")
+		}
+	}()
 	lease := w.q.cfg.lease
 	interval := lease / 3
 	if interval <= 0 {
@@ -97,6 +108,7 @@ func (w *watchdog) run() {
 			return // handler 已结束并确认：静默退出，既不取消 ctx 也不记 ERROR
 		}
 		w.q.reportRedis("renew", err)
+		w.lastReportFailed = err != nil
 		if err != nil {
 			w.q.record(EventRenew, 1, 0, 0, LabelOutcome, OutcomeError)
 			failures++
